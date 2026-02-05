@@ -80,6 +80,61 @@ export interface EditorContent {
     updated_at: string | null;
 }
 
+export interface Podcast {
+    id: number;
+    title: string;
+    podcast_transcript?: Array<Record<string, unknown>> | null;
+    file_location?: string | null;
+    search_space_id: number;
+    created_at: string;
+}
+
+export interface RoleRead {
+    id: number;
+    name: string;
+    description?: string | null;
+    permissions: string[];
+    is_default: boolean;
+    is_system_role: boolean;
+    search_space_id: number;
+    created_at: string;
+}
+
+export interface MembershipRead {
+    id: number;
+    user_id: string;
+    search_space_id: number;
+    role_id: number | null;
+    is_owner: boolean;
+    joined_at: string;
+    created_at: string;
+    role?: RoleRead | null;
+    user_email?: string | null;
+}
+
+export interface InviteRead {
+    id: number;
+    invite_code: string;
+    search_space_id: number;
+    created_by_id?: string | null;
+    uses_count: number;
+    is_active: boolean;
+    created_at: string;
+    name?: string | null;
+    role_id?: number | null;
+    expires_at?: string | null;
+    max_uses?: number | null;
+    role?: RoleRead | null;
+}
+
+export interface UserSearchSpaceAccess {
+    search_space_id: number;
+    search_space_name: string;
+    is_owner: boolean;
+    role_name?: string | null;
+    permissions: string[];
+}
+
 export function getAuthToken(): string | null {
     if (typeof window !== "undefined") {
         const stored = window.localStorage.getItem("auth_token");
@@ -369,6 +424,131 @@ export async function saveEditorContent(
     );
     if (!res.ok) {
         throw new Error("Failed to save document");
+    }
+    return res.json();
+}
+
+export async function getPodcasts(
+    searchSpaceId: number,
+): Promise<Podcast[]> {
+    const res = await fetch(
+        `${BACKEND_URL}/podcasts?search_space_id=${searchSpaceId}`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to fetch podcasts");
+    }
+    return res.json();
+}
+
+export async function getPodcast(podcastId: number): Promise<Podcast> {
+    const res = await fetch(`${BACKEND_URL}/podcasts/${podcastId}`, {
+        cache: "no-store",
+        headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+        throw new Error("Failed to fetch podcast");
+    }
+    return res.json();
+}
+
+export async function deletePodcast(podcastId: number): Promise<void> {
+    const res = await fetch(`${BACKEND_URL}/podcasts/${podcastId}`, {
+        method: "DELETE",
+        headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+        throw new Error("Failed to delete podcast");
+    }
+}
+
+export function getPodcastAudioUrl(podcastId: number): string {
+    return `${BACKEND_URL}/podcasts/${podcastId}/audio`;
+}
+
+export async function getMyAccess(
+    searchSpaceId: number,
+): Promise<UserSearchSpaceAccess> {
+    const res = await fetch(
+        `${BACKEND_URL}/searchspaces/${searchSpaceId}/my-access`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to fetch access info");
+    }
+    return res.json();
+}
+
+export async function getMembers(
+    searchSpaceId: number,
+): Promise<MembershipRead[]> {
+    const res = await fetch(
+        `${BACKEND_URL}/searchspaces/${searchSpaceId}/members`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to fetch members");
+    }
+    return res.json();
+}
+
+export async function getRoles(
+    searchSpaceId: number,
+): Promise<RoleRead[]> {
+    const res = await fetch(
+        `${BACKEND_URL}/searchspaces/${searchSpaceId}/roles`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to fetch roles");
+    }
+    return res.json();
+}
+
+export async function getInvites(
+    searchSpaceId: number,
+): Promise<InviteRead[]> {
+    const res = await fetch(
+        `${BACKEND_URL}/searchspaces/${searchSpaceId}/invites`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to fetch invites");
+    }
+    return res.json();
+}
+
+export async function createInvite(
+    searchSpaceId: number,
+): Promise<InviteRead> {
+    const res = await fetch(
+        `${BACKEND_URL}/searchspaces/${searchSpaceId}/invites`,
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...getAuthHeaders(),
+            },
+            body: JSON.stringify({}),
+        },
+    );
+    if (!res.ok) {
+        throw new Error("Failed to create invite");
     }
     return res.json();
 }
