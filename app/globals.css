@@ -1,26 +1,175 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f5efe6;
+  --foreground: #1a1b18;
+  --card: #fff9f2;
+  --card-foreground: #1a1b18;
+  --popover: #fffdf8;
+  --popover-foreground: #1a1b18;
+  --primary: #0e6b65;
+  --primary-foreground: #f7f4ee;
+  --secondary: #efe5d8;
+  --secondary-foreground: #2b2a25;
+  --muted: #f1e9dd;
+  --muted-foreground: #6f6257;
+  --accent: #f0d3a6;
+  --accent-foreground: #4a3a2b;
+  --destructive: #c1443a;
+  --destructive-foreground: #fff4ef;
+  --border: #e2d6c8;
+  --input: #e2d6c8;
+  --ring: #26302c;
+  --radius: 0.9rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #161412;
+    --foreground: #f6f1e8;
+    --card: #1d1a17;
+    --card-foreground: #f6f1e8;
+    --popover: #1d1a17;
+    --popover-foreground: #f6f1e8;
+    --primary: #8ed0c8;
+    --primary-foreground: #0b1816;
+    --secondary: #2a2520;
+    --secondary-foreground: #f6f1e8;
+    --muted: #2a2520;
+    --muted-foreground: #b5a99a;
+    --accent: #3a2f24;
+    --accent-foreground: #f6e2c5;
+    --destructive: #e56a5b;
+    --destructive-foreground: #2a140f;
+    --border: #2a2520;
+    --input: #2a2520;
+    --ring: #c9b9a8;
+  }
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: calc(var(--radius) - 0px);
+  --radius-lg: calc(var(--radius) + 2px);
+
+  --font-sans: var(--font-body);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+body {
+  @apply bg-background text-foreground;
+  font-family: var(--font-sans), "Atkinson Hyperlegible", sans-serif;
+  height: 100vh;
+  overflow: hidden;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 35%, transparent);
+  color: var(--foreground);
+}
+
+.font-display {
+  font-family: var(--font-display), "Fraunces", serif;
+}
+
+.app-shell {
+  background-image:
+    radial-gradient(circle at top left, rgba(14, 107, 101, 0.18), transparent 55%),
+    radial-gradient(circle at 12% 85%, rgba(239, 212, 166, 0.25), transparent 45%),
+    linear-gradient(120deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0));
+  position: relative;
+}
+
+.app-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(26, 27, 24, 0.06) 0px,
+      rgba(26, 27, 24, 0.06) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(26, 27, 24, 0.04) 0px,
+      rgba(26, 27, 24, 0.04) 1px,
+      transparent 1px,
+      transparent 12px
+    );
+  opacity: 0.22;
+}
+
+@keyframes lift-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@keyframes float-slow {
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Custom scrollbar to mimic sleek feels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 80%, transparent);
+  opacity: 0.2;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--foreground);
 }
