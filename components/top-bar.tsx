@@ -4,12 +4,11 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+    BookOpen,
     Headphones,
     Layers,
     PanelLeft,
     PanelRight,
-    Plus,
-    Search,
     Settings,
     Users,
 } from "lucide-react"
@@ -30,17 +29,13 @@ interface TopBarProps {
 
 export function TopBar({
     searchSpaces,
-    activeSpaceId,
-    onSelectSpace,
-    onCreateSpace,
-    searchQuery,
-    onSearchQueryChange,
     onToggleSources,
     onToggleNotes,
 }: TopBarProps) {
     const pathname = usePathname()
     const navItems = [
         { href: "/", label: "概览" },
+        { href: "/reader", label: "阅读" },
         { href: "/podcasts", label: "播客" },
         { href: "/team", label: "团队" },
     ]
@@ -69,14 +64,17 @@ export function TopBar({
                                 Taiyi Notebook
                             </p>
                             <h1 className="font-display text-xl text-foreground">
-                                太一智库
+                                戊真 @太一智库
                             </h1>
                         </div>
                     </div>
                 </div>
                 <nav className="hidden items-center gap-2 rounded-full border border-border/70 bg-background/70 px-2 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground md:flex">
                     {navItems.map((item) => {
-                        const active = pathname === item.href
+                        const active =
+                            item.href === "/"
+                                ? pathname === "/"
+                                : pathname.startsWith(item.href)
                         return (
                             <Link
                                 key={item.href}
@@ -95,6 +93,26 @@ export function TopBar({
                     })}
                 </nav>
                 <div className="flex items-center gap-2">
+                    <div
+                        className={cn(
+                            "rounded-full border border-border/70 bg-primary/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-primary",
+                            !searchSpaces.length && "opacity-0"
+                        )}
+                    >
+                        Workspace Online
+                    </div>
+                    <Link
+                        href="/reader"
+                        className={cn(
+                            "inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition hover:bg-muted/60 hover:text-foreground",
+                            pathname.startsWith("/reader") &&
+                                "bg-primary/15 text-primary"
+                        )}
+                        aria-label="阅读与书库"
+                        title="阅读与书库"
+                    >
+                        <BookOpen className="h-4 w-4" />
+                    </Link>
                     <Link
                         href="/podcasts"
                         className={cn(
@@ -140,54 +158,6 @@ export function TopBar({
                 </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-2 rounded-full border border-border/70 bg-background/80 px-3 py-2 text-sm text-muted-foreground shadow-inner">
-                    <Search className="h-4 w-4" />
-                    <input
-                        className="h-6 w-44 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground sm:w-64"
-                        placeholder="搜索资料标题"
-                        value={searchQuery}
-                        onChange={(event) => onSearchQueryChange(event.target.value)}
-                    />
-                </div>
-                <div className="flex items-center gap-2 rounded-full border border-border/70 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
-                    <span className="font-semibold uppercase tracking-[0.2em]">Space</span>
-                    <select
-                        className="bg-transparent text-xs font-semibold text-foreground outline-none"
-                        value={
-                            activeSpaceId ??
-                            (searchSpaces.length > 0 ? searchSpaces[0].id : "")
-                        }
-                        onChange={(event) => onSelectSpace(Number(event.target.value))}
-                    >
-                        {searchSpaces.length === 0 && (
-                            <option value="">暂无知识库</option>
-                        )}
-                        {searchSpaces.map((space) => (
-                            <option key={space.id} value={space.id}>
-                                {space.name}
-                            </option>
-                        ))}
-                    </select>
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 rounded-full"
-                        onClick={onCreateSpace}
-                        aria-label="创建知识库"
-                    >
-                        <Plus className="h-3.5 w-3.5" />
-                    </Button>
-                </div>
-                <div
-                    className={cn(
-                        "rounded-full border border-border/70 bg-primary/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-primary",
-                        !searchSpaces.length && "opacity-0"
-                    )}
-                >
-                    Workspace Online
-                </div>
-            </div>
         </header>
     )
 }

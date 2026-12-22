@@ -1,15 +1,18 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import {
+    BookOpen,
     Check,
+    Database,
+    Eye,
     FileText,
     Loader2,
     MoreHorizontal,
     Plus,
     Search,
     Trash2,
-    Eye,
     X,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -18,8 +21,11 @@ import {
     deleteDocument,
     getDocument,
     getDocuments,
+    getZenKBDocuments,
     uploadFile,
     type Document,
+    type ZenKBDocumentItem,
+    type ZenKBDocumentListResponse,
 } from "@/lib/api"
 
 interface SourcePanelProps {
@@ -32,11 +38,65 @@ interface SourcePanelProps {
 
 const FILTERS = [
     { key: "ALL", label: "全部" },
-    { key: "FILE", label: "文件" },
+    { key: "FILE", label: "本地" },
     { key: "NOTE", label: "笔记" },
+    { key: "ZENKB", label: "ZenKB" },
 ] as const
 
 type FilterKey = (typeof FILTERS)[number]["key"]
+
+const NON_RETRYABLE_ZENKB_REASONS = new Set([
+    "disabled_globally",
+    "disabled_for_space",
+    "unsupported_contract",
+])
+
+function zenkbNoticeText(reason: string): string {
+    if (reason === "disabled_globally" || reason === "disabled_for_space") {
+        return "当前空间未启用 ZenKB，可在对话区上方点击「ZenKB」徽标配置绑定集合"
+    }
+    if (reason === "unsupported_contract") {
+        return "当前 ZenKB 服务为 3.1 契约，暂不支持文档目录列表（升级至 3.2 后自动启用），对话检索不受影响"
+    }
+    if (reason === "client_not_ready") {
+        return "ZenKB 服务尚未就绪，请稍后重试。"
+    }
+    if (reason === "no_authorized_collections") {
+        return "当前 Token 未授权任何 ZenKB 集合，请检查 ZenKB 凭据配置。"
+    }
+    if (reason === "no_matching_collections") {
+        return "当前空间绑定的集合不在 ZenKB 授权范围内，请调整空间集合绑定。"
+    }
+    return "ZenKB 资料暂不可用，请稍后重试。"
+}
+
+function formatShortDate(value?: string | null): string {
+    if (!value) return ""
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return value
+    return date.toLocaleDateString()
+}
+
+function ZenKBRetryCard({
+    message,
+    onRetry,
+}: {
+    message: string
+    onRetry: () => void
+}) {
+    return (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+            <span className="min-w-0 flex-1 break-words">{message}</span>
+            <button
+                type="button"
+                onClick={onRetry}
+                className="shrink-0 rounded-full border border-amber-500/40 bg-background/70 px-2.5 py-1 font-semibold text-amber-900 transition hover:bg-background"
+            >
+                重试
+            </button>
+        </div>
+    )
+}
 
 export function SourcePanel({
     searchSpaceId,
@@ -56,30 +116,130 @@ export function SourcePanel({
     const [deletingId, setDeletingId] = React.useState<number | null>(null)
     const [actionOpenId, setActionOpenId] = React.useState<number | null>(null)
 
-    const fetchDocs = React.useCallback(async () => {
-        if (!searchSpaceId) return
-        setLoading(true)
-        try {
-            const docs = await getDocuments(searchSpaceId, {
-                query,
-                documentTypes: filter === "ALL" ? undefined : [filter],
-                pageSize: 200,
-            })
-            setDocuments(docs)
-        } catch (error) {
-            console.error("Failed to fetch documents", error)
-        } finally {
-            setLoading(false)
-        }
-    }, [filter, query, searchSpaceId])
+    const [zenkbResponse, setZenkbResponse] =
+        React.useState<ZenKBDocumentListResponse | null>(null)
+    const [zenkbItems, setZenkbItems] = React.useState<ZenKBDocumentItem[]>([])
+    const [zenkbLoading, setZenkbLoading] = React.useState(true)
+    const [zenkbLoadingMore, setZenkbLoadingMore] = React.useState(false)
+    const [zenkbError, setZenkbError] = React.useState<string | null>(null)
+    const [selectedCollectionId, setSelectedCollectionId] = React.useState<
+        string | null
+    >(null)
+    const [zenkbDetail, setZenkbDetail] =
+        React.useState<ZenKBDocumentItem | null>(null)
+    const [localReloadToken, setLocalReloadToken] = React.useState(0)
+    const [zenkbReloadToken, setZenkbReloadToken] = React.useState(0)
+    const spaceRef = React.useRef(searchSpaceId)
+    const zenkbRequestVersionRef = React.useRef(0)
 
     React.useEffect(() => {
+        spaceRef.current = searchSpaceId
+    }, [searchSpaceId])
+
+    React.useEffect(() => {
+        setDocuments([])
+        setLoading(Boolean(searchSpaceId))
+        setSelectedCollectionId(null)
+        setZenkbDetail(null)
+        setZenkbResponse(null)
+        setZenkbItems([])
+        setZenkbError(null)
+        setZenkbLoading(Boolean(searchSpaceId))
+        setZenkbLoadingMore(false)
+    }, [searchSpaceId])
+
+    React.useEffect(() => {
+        const handleScopeUpdated = (event: Event) => {
+            const detail = (
+                event as CustomEvent<{ searchSpaceId?: number }>
+            ).detail
+            if (!searchSpaceId || detail?.searchSpaceId !== searchSpaceId) {
+                return
+            }
+            setSelectedCollectionId(null)
+            setZenkbDetail(null)
+            setZenkbReloadToken((value) => value + 1)
+        }
+        window.addEventListener("ty:zenkb-scope-updated", handleScopeUpdated)
+        return () => {
+            window.removeEventListener(
+                "ty:zenkb-scope-updated",
+                handleScopeUpdated,
+            )
+        }
+    }, [searchSpaceId])
+
+    React.useEffect(() => {
+        const version = ++zenkbRequestVersionRef.current
         if (!searchSpaceId) return
+        let cancelled = false
+        const isCurrent = () =>
+            !cancelled && version === zenkbRequestVersionRef.current
+
         const timer = window.setTimeout(() => {
-            fetchDocs()
+            if (filter !== "ZENKB") {
+                setLoading(true)
+                void getDocuments(searchSpaceId, {
+                    query,
+                    documentTypes:
+                        filter === "ALL" ? undefined : [filter],
+                    pageSize: 200,
+                })
+                    .then((docs) => {
+                        if (!cancelled) {
+                            setDocuments(docs)
+                        }
+                    })
+                    .finally(() => {
+                        if (!cancelled) {
+                            setLoading(false)
+                        }
+                    })
+            }
+
+            if (filter === "ALL" || filter === "ZENKB") {
+                setZenkbLoading(true)
+                setZenkbError(null)
+                void getZenKBDocuments(searchSpaceId, {
+                    collectionId: selectedCollectionId,
+                    query,
+                    limit: 50,
+                })
+                    .then((response) => {
+                        if (!isCurrent()) return
+                        setZenkbResponse(response)
+                        setZenkbItems(response.items ?? [])
+                    })
+                    .catch((error: unknown) => {
+                        if (!isCurrent()) return
+                        setZenkbResponse(null)
+                        setZenkbItems([])
+                        setZenkbError(
+                            error instanceof Error
+                                ? error.message
+                                : "加载 ZenKB 资料失败",
+                        )
+                    })
+                    .finally(() => {
+                        if (isCurrent()) {
+                            setZenkbLoading(false)
+                        }
+                    })
+            }
         }, 220)
-        return () => window.clearTimeout(timer)
-    }, [fetchDocs, searchSpaceId])
+
+        return () => {
+            cancelled = true
+            window.clearTimeout(timer)
+        }
+    }, [
+        filter,
+        localReloadToken,
+        query,
+        searchSpaceId,
+        selectedCollectionId,
+        zenkbReloadToken,
+    ])
 
     React.useEffect(() => {
         if (actionOpenId === null) return
@@ -112,7 +272,7 @@ export function SourcePanel({
         try {
             setUploading(true)
             await uploadFile(file, searchSpaceId)
-            await fetchDocs()
+            setLocalReloadToken((value) => value + 1)
         } catch (error) {
             console.error("Upload failed", error)
             alert("上传失败")
@@ -180,24 +340,108 @@ export function SourcePanel({
     }
 
     const handleDocumentKeyDown = (event: React.KeyboardEvent, docId: number) => {
+        if (event.target !== event.currentTarget) return
         if (event.key === "Enter" || event.key === " ") {
             event.preventDefault()
             toggleDocumentSelection(docId)
         }
     }
 
+    const handleZenKBKeyDown = (
+        event: React.KeyboardEvent,
+        item: ZenKBDocumentItem,
+    ) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault()
+            setActionOpenId(null)
+            setZenkbDetail(item)
+        }
+    }
+
+    const handleLoadMoreZenkb = async () => {
+        if (
+            !searchSpaceId ||
+            !zenkbResponse?.next_cursor ||
+            zenkbLoadingMore ||
+            zenkbLoading
+        ) {
+            return
+        }
+        const version = zenkbRequestVersionRef.current
+        setZenkbLoadingMore(true)
+        setZenkbError(null)
+        try {
+            const next = await getZenKBDocuments(searchSpaceId, {
+                collectionId: selectedCollectionId,
+                query,
+                cursor: zenkbResponse.next_cursor,
+                limit: 50,
+            })
+            if (version !== zenkbRequestVersionRef.current) return
+            setZenkbItems((previous) => {
+                const seen = new Set(
+                    previous.map((item) => item.document_id),
+                )
+                return [
+                    ...previous,
+                    ...(next.items ?? []).filter(
+                        (item) => !seen.has(item.document_id),
+                    ),
+                ]
+            })
+            setZenkbResponse((previous) =>
+                previous ? { ...next, items: previous.items } : next,
+            )
+        } catch (error) {
+            if (version !== zenkbRequestVersionRef.current) return
+            setZenkbError(
+                error instanceof Error
+                    ? error.message
+                    : "加载更多 ZenKB 资料失败",
+            )
+        } finally {
+            setZenkbLoadingMore(false)
+        }
+    }
+
+    const showLocal = filter !== "ZENKB"
+    const showZenkb = filter === "ALL" || filter === "ZENKB"
+    const zenkbSupported = zenkbResponse?.supported === true
+    const collections = zenkbResponse?.collections ?? []
+    const normalizedCollectionId = selectedCollectionId?.toLowerCase() ?? null
+    const visibleZenkbItems =
+        showZenkb && zenkbSupported
+            ? zenkbItems.filter(
+                  (item) =>
+                      !normalizedCollectionId ||
+                      item.collection_id.toLowerCase() ===
+                          normalizedCollectionId,
+              )
+            : []
+    const visibleTotal =
+        (showLocal ? documents.length : 0) + visibleZenkbItems.length
+
     return (
         <div className="flex h-full w-full animate-[lift-in_0.45s_ease] flex-col rounded-3xl border border-border/70 bg-card/60 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
-            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 pb-4 pt-5">
+            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
                 <div>
                     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                         Sources
                     </p>
-                    <h2 className="font-display text-lg text-foreground">资料库</h2>
+                    <h2 className="font-display text-base text-foreground">资料库</h2>
                 </div>
-                <span className="rounded-full border border-border/70 bg-background/70 px-3 py-1 text-xs text-muted-foreground">
-                    {documents.length} 项
-                </span>
+                <div className="flex items-center gap-2">
+                    <Link
+                        href="/reader"
+                        className="text-xs font-semibold text-primary underline-offset-2 hover:underline"
+                    >
+                        书库 ↗
+                    </Link>
+                    <span className="rounded-full border border-border/70 bg-background/70 px-3 py-1 text-xs text-muted-foreground">
+                        {visibleTotal} 项
+                    </span>
+                </div>
             </div>
 
             <div className="px-5 pt-4">
@@ -230,6 +474,52 @@ export function SourcePanel({
                         )
                     })}
                 </div>
+                {filter === "ZENKB" &&
+                    zenkbSupported &&
+                    collections.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="px-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                                集合
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setSelectedCollectionId(null)}
+                                aria-pressed={selectedCollectionId === null}
+                                className={cn(
+                                    "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition",
+                                    selectedCollectionId === null
+                                        ? "border-primary/40 bg-primary/15 text-primary"
+                                        : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+                                )}
+                            >
+                                全部集合
+                            </button>
+                            {collections.map((collection) => {
+                                const active =
+                                    selectedCollectionId === collection.id
+                                return (
+                                    <button
+                                        key={collection.id}
+                                        type="button"
+                                        onClick={() =>
+                                            setSelectedCollectionId(
+                                                collection.id,
+                                            )
+                                        }
+                                        aria-pressed={active}
+                                        className={cn(
+                                            "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition",
+                                            active
+                                                ? "border-primary/40 bg-primary/15 text-primary"
+                                                : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+                                        )}
+                                    >
+                                        {collection.title}
+                                    </button>
+                                )
+                            })}
+                        </div>
+                    )}
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 pb-4 pt-4">
@@ -237,107 +527,327 @@ export function SourcePanel({
                     <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                         请选择或创建知识库
                     </div>
-                ) : loading ? (
-                    <div className="flex items-center justify-center py-8">
-                        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                    </div>
-                ) : documents.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 p-6 text-sm text-muted-foreground">
-                        暂无资料。你可以上传文件或在右侧创建笔记。
-                    </div>
                 ) : (
                     <div className="space-y-3">
-                        {documents.map((doc) => {
-                            const isSelected = selectedDocumentIds.includes(doc.id)
-                            const isDeleting = deletingId === doc.id
-                            return (
-                                <div
-                                    key={doc.id}
-                                    role="button"
-                                    tabIndex={0}
-                                    onClick={() => toggleDocumentSelection(doc.id)}
-                                    onKeyDown={(event) => handleDocumentKeyDown(event, doc.id)}
-                                    aria-pressed={isSelected}
-                                    className={cn(
-                                        "group flex w-full items-start gap-3 rounded-2xl border border-transparent bg-background/80 px-4 py-3 text-left text-card-foreground shadow-sm transition-all hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                        isSelected && "border-primary/40 bg-primary/10"
-                                    )}
-                                >
-                                    <div className={cn(
-                                        "flex h-10 w-10 items-center justify-center rounded-2xl border border-border/70 bg-background/80",
-                                        isSelected && "border-primary/40 bg-primary/15 text-primary"
-                                    )}>
-                                        <FileText className="h-4 w-4" />
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                        <p className="truncate text-sm font-semibold text-foreground">
-                                            {doc.title}
-                                        </p>
-                                        <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                                            <span className="rounded-full bg-muted/60 px-2 py-0.5">
-                                                {doc.document_type ?? "未知"}
-                                            </span>
-                                            <span>
-                                                {new Date(doc.created_at).toLocaleDateString()}
-                                            </span>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        {isSelected && (
-                                            <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-primary/20 text-primary">
-                                                <Check className="h-4 w-4" />
+                        {showLocal &&
+                            (loading && documents.length === 0 ? (
+                                <div className="flex items-center justify-center py-8">
+                                    <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                                </div>
+                            ) : documents.length === 0 ? (
+                                <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                                    暂无资料。你可以上传文件或在右侧创建笔记。
+                                </div>
+                            ) : (
+                                <div className="space-y-3">
+                                    {documents.map((doc) => {
+                                        const isSelected = selectedDocumentIds.includes(doc.id)
+                                        const isDeleting = deletingId === doc.id
+                                        return (
+                                            <div
+                                                key={doc.id}
+                                                role="button"
+                                                tabIndex={0}
+                                                onClick={() => toggleDocumentSelection(doc.id)}
+                                                onKeyDown={(event) => handleDocumentKeyDown(event, doc.id)}
+                                                aria-pressed={isSelected}
+                                                className={cn(
+                                                    "group flex w-full items-start gap-3 rounded-2xl border border-transparent bg-background/80 px-4 py-3 text-left text-card-foreground shadow-sm transition-all hover:-translate-y-0.5 hover:border-border/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                                    isSelected && "border-primary/40 bg-primary/10"
+                                                )}
+                                            >
+                                                <div className={cn(
+                                                    "flex h-10 w-10 items-center justify-center rounded-2xl border border-border/70 bg-background/80",
+                                                    isSelected && "border-primary/40 bg-primary/15 text-primary"
+                                                )}>
+                                                    <FileText className="h-4 w-4" />
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="truncate text-sm font-semibold text-foreground">
+                                                        {doc.title}
+                                                    </p>
+                                                    <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                                                        <span className="rounded-full bg-muted/60 px-2 py-0.5">
+                                                            {doc.document_type ?? "未知"}
+                                                        </span>
+                                                        <span>
+                                                            {new Date(doc.created_at).toLocaleDateString()}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    {isSelected && (
+                                                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-primary/20 text-primary">
+                                                            <Check className="h-4 w-4" />
+                                                        </span>
+                                                    )}
+                                                    <Link
+                                                        href={`/reader?source=local&doc_id=${doc.id}`}
+                                                        onClick={(event) => {
+                                                            event.stopPropagation()
+                                                            setActionOpenId(null)
+                                                        }}
+                                                        className="inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition hover:bg-primary/15 hover:text-primary"
+                                                        aria-label={`在书库中查看 ${doc.title}`}
+                                                        title="在书库中查看"
+                                                    >
+                                                        <BookOpen className="h-4 w-4" />
+                                                    </Link>
+                                                    <div className="relative">
+                                                        <button
+                                                            type="button"
+                                                            className="rounded-full p-2 text-muted-foreground transition hover:bg-muted/60 hover:text-foreground"
+                                                            data-action-trigger={doc.id}
+                                                            onClick={(event) => {
+                                                                event.stopPropagation()
+                                                                setActionOpenId((prev) => (prev === doc.id ? null : doc.id))
+                                                            }}
+                                                            aria-label="文档操作"
+                                                        >
+                                                            <MoreHorizontal className="h-4 w-4" />
+                                                        </button>
+                                                        {actionOpenId === doc.id && (
+                                                            <div
+                                                                className="absolute right-0 top-full z-20 mt-2 w-36 rounded-2xl border border-border/70 bg-popover p-2 text-sm shadow-xl"
+                                                                data-action-menu={doc.id}
+                                                            >
+                                                                <button
+                                                                    type="button"
+                                                                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm hover:bg-muted/60"
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation()
+                                                                        openDetail(doc.id)
+                                                                    }}
+                                                                >
+                                                                    <Eye className="h-4 w-4" />
+                                                                    查看详情
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm text-destructive hover:bg-destructive/10"
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation()
+                                                                        handleDelete(doc.id)
+                                                                    }}
+                                                                    disabled={isDeleting}
+                                                                >
+                                                                    {isDeleting ? (
+                                                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                                                    ) : (
+                                                                        <Trash2 className="h-4 w-4" />
+                                                                    )}
+                                                                    删除
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )
+                                    })}
+                                </div>
+                            ))}
+
+                        {showZenkb && (
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between gap-2 px-1">
+                                    <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                                        <Database className="h-3.5 w-3.5 text-primary" />
+                                        ZenKB 资料
+                                        {zenkbSupported && (
+                                            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold tracking-normal text-primary">
+                                                {visibleZenkbItems.length}
                                             </span>
                                         )}
-                                        <button
-                                            type="button"
-                                            className="relative rounded-full p-2 text-muted-foreground transition hover:bg-muted/60 hover:text-foreground"
-                                            data-action-trigger={doc.id}
-                                            onClick={(event) => {
-                                                event.stopPropagation()
-                                                setActionOpenId((prev) => (prev === doc.id ? null : doc.id))
-                                            }}
-                                            aria-label="文档操作"
-                                        >
-                                            <MoreHorizontal className="h-4 w-4" />
-                                            {actionOpenId === doc.id && (
-                                                <div
-                                                    className="absolute right-0 top-full z-20 mt-2 w-36 rounded-2xl border border-border/70 bg-popover p-2 text-sm shadow-xl"
-                                                    data-action-menu={doc.id}
-                                                >
-                                                    <button
-                                                        type="button"
-                                                        className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm hover:bg-muted/60"
-                                                        onClick={(event) => {
-                                                            event.stopPropagation()
-                                                            openDetail(doc.id)
-                                                        }}
-                                                    >
-                                                        <Eye className="h-4 w-4" />
-                                                        查看详情
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm text-destructive hover:bg-destructive/10"
-                                                        onClick={(event) => {
-                                                            event.stopPropagation()
-                                                            handleDelete(doc.id)
-                                                        }}
-                                                        disabled={isDeleting}
-                                                    >
-                                                        {isDeleting ? (
-                                                            <Loader2 className="h-4 w-4 animate-spin" />
-                                                        ) : (
-                                                            <Trash2 className="h-4 w-4" />
-                                                        )}
-                                                        删除
-                                                    </button>
+                                    </p>
+                                    {zenkbLoading && (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                                    )}
+                                </div>
+
+                                {zenkbError && !zenkbResponse ? (
+                                    <ZenKBRetryCard
+                                        message={`ZenKB 资料加载失败：${zenkbError}`}
+                                        onRetry={() =>
+                                            setZenkbReloadToken(
+                                                (value) => value + 1,
+                                            )
+                                        }
+                                    />
+                                ) : zenkbResponse &&
+                                  !zenkbResponse.supported ? (
+                                    NON_RETRYABLE_ZENKB_REASONS.has(
+                                        zenkbResponse.reason,
+                                    ) ? (
+                                        filter === "ZENKB" ? (
+                                            <div className="rounded-2xl border border-amber-500/30 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+                                                {zenkbNoticeText(
+                                                    zenkbResponse.reason,
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 px-3 py-2 text-[11px] text-muted-foreground">
+                                                ZenKB 资料暂不可用，当前仅展示本地资料。
+                                            </div>
+                                        )
+                                    ) : (
+                                        <ZenKBRetryCard
+                                            message={zenkbNoticeText(
+                                                zenkbResponse.reason,
+                                            )}
+                                            onRetry={() =>
+                                                setZenkbReloadToken(
+                                                    (value) => value + 1,
+                                                )
+                                            }
+                                        />
+                                    )
+                                ) : zenkbLoading &&
+                                  visibleZenkbItems.length === 0 ? (
+                                    <div className="flex items-center justify-center rounded-2xl border border-primary/20 bg-primary/5 py-6">
+                                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                                    </div>
+                                ) : zenkbResponse && zenkbResponse.supported ? (
+                                    <>
+                                        {zenkbError && (
+                                            <ZenKBRetryCard
+                                                message={`ZenKB 资料加载失败：${zenkbError}`}
+                                                onRetry={() =>
+                                                    setZenkbReloadToken(
+                                                        (value) => value + 1,
+                                                    )
+                                                }
+                                            />
+                                        )}
+                                        {zenkbLoading &&
+                                            visibleZenkbItems.length > 0 && (
+                                                <div className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+                                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                                    正在更新 ZenKB 资料…
                                                 </div>
                                             )}
-                                        </button>
+                                        {visibleZenkbItems.length === 0 ? (
+                                            <div className="rounded-2xl border border-dashed border-primary/25 bg-primary/5 p-4 text-xs text-muted-foreground">
+                                                {selectedCollectionId
+                                                    ? "该集合下暂无文档。"
+                                                    : "当前空间暂无可用的 ZenKB 文档。"}
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-3">
+                                                {visibleZenkbItems.map((item) => {
+                                                    const isBook =
+                                                        item.source_kind === "book"
+                                                    const updatedLabel =
+                                                        formatShortDate(
+                                                            item.updated_at,
+                                                        )
+                                                    return (
+                                                        <div
+                                                            key={item.document_id}
+                                                            role="button"
+                                                            tabIndex={0}
+                                                            onClick={() => {
+                                                                setActionOpenId(null)
+                                                                setZenkbDetail(item)
+                                                            }}
+                                                            onKeyDown={(event) =>
+                                                                handleZenKBKeyDown(
+                                                                    event,
+                                                                    item,
+                                                                )
+                                                            }
+                                                            className="group flex w-full cursor-pointer items-start gap-3 rounded-2xl border border-primary/25 bg-primary/10 px-4 py-3 text-left text-card-foreground shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                                        >
+                                                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-primary/30 bg-primary/15 text-primary">
+                                                                {isBook ? (
+                                                                    <BookOpen className="h-4 w-4" />
+                                                                ) : (
+                                                                    <Database className="h-4 w-4" />
+                                                                )}
+                                                            </div>
+                                                            <div className="min-w-0 flex-1">
+                                                                <p className="truncate text-sm font-semibold text-foreground">
+                                                                    {item.title}
+                                                                </p>
+                                                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                                                    <span className="rounded-full border border-primary/25 bg-background/70 px-2 py-0.5 font-semibold text-primary">
+                                                                        ZenKB
+                                                                    </span>
+                                                                    {item.collection_title && (
+                                                                        <span className="rounded-full bg-background/70 px-2 py-0.5">
+                                                                            {item.collection_title}
+                                                                        </span>
+                                                                    )}
+                                                                    {typeof item.page_count === "number" && (
+                                                                        <span>
+                                                                            {item.page_count} 页
+                                                                        </span>
+                                                                    )}
+                                                                    {updatedLabel && (
+                                                                        <span>{updatedLabel}</span>
+                                                                    )}
+                                                                </div>
+                                                                {item.tags &&
+                                                                    item.tags.length > 0 && (
+                                                                        <div className="mt-1.5 flex flex-wrap gap-1">
+                                                                            {item.tags
+                                                                                .slice(0, 3)
+                                                                                .map((tag) => (
+                                                                                    <span
+                                                                                        key={tag}
+                                                                                        className="rounded-full border border-border/60 bg-background/50 px-2 py-0.5 text-[10px] text-muted-foreground"
+                                                                                    >
+                                                                                        #{tag}
+                                                                                    </span>
+                                                                                ))}
+                                                                        </div>
+                                                                    )}
+                                                            </div>
+                                                            <Link
+                                                                href={`/reader?source=zenkb&doc_id=${encodeURIComponent(item.document_id)}`}
+                                                                onClick={(event) => {
+                                                                    event.stopPropagation()
+                                                                    setActionOpenId(null)
+                                                                }}
+                                                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-primary transition hover:bg-primary/15"
+                                                                aria-label={`在书库中查看 ${item.title}`}
+                                                                title="在书库中查看"
+                                                            >
+                                                                <BookOpen className="h-4 w-4" />
+                                                            </Link>
+                                                        </div>
+                                                    )
+                                                })}
+                                            </div>
+                                        )}
+                                        {zenkbResponse.next_cursor && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    void handleLoadMoreZenkb()
+                                                }
+                                                disabled={
+                                                    zenkbLoadingMore ||
+                                                    zenkbLoading
+                                                }
+                                                className="flex w-full items-center justify-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-semibold text-primary transition hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
+                                            >
+                                                {zenkbLoadingMore && (
+                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                )}
+                                                {zenkbLoadingMore
+                                                    ? "正在加载更多…"
+                                                    : "加载更多 ZenKB 资料"}
+                                            </button>
+                                        )}
+                                    </>
+                                ) : (
+                                    <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                                        当前空间暂无可用的 ZenKB 文档。
                                     </div>
-                                </div>
-                            )
-                        })}
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
@@ -364,6 +874,136 @@ export function SourcePanel({
                 </div>
             </div>
 
+            {zenkbDetail && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+                    onClick={() => setZenkbDetail(null)}
+                >
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="ZenKB 资料元数据"
+                        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-border/70 bg-background shadow-2xl"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 py-3">
+                            <div className="min-w-0">
+                                <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">
+                                    ZenKB · 只读元数据
+                                </p>
+                                <h3 className="mt-0.5 break-words font-display text-lg text-foreground">
+                                    {zenkbDetail.title}
+                                </h3>
+                                <p className="text-xs text-muted-foreground">
+                                    只读预览不会影响本地资料的问答勾选
+                                </p>
+                            </div>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 shrink-0 rounded-full"
+                                onClick={() => setZenkbDetail(null)}
+                            >
+                                <X className="h-4 w-4" />
+                                <span className="sr-only">关闭</span>
+                            </Button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto px-6 py-4 text-sm">
+                            <div className="grid gap-4 sm:grid-cols-2">
+                                <div>
+                                    <p className="text-xs text-muted-foreground">集合</p>
+                                    <p className="font-semibold text-foreground">
+                                        {zenkbDetail.collection_title ?? "未知集合"}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-muted-foreground">类型</p>
+                                    <p className="font-semibold text-foreground">
+                                        {zenkbDetail.source_kind === "book"
+                                            ? "书籍"
+                                            : "文章"}
+                                        {zenkbDetail.media_type
+                                            ? ` · ${zenkbDetail.media_type}`
+                                            : ""}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-muted-foreground">页数 / 字数</p>
+                                    <p className="font-semibold text-foreground">
+                                        {typeof zenkbDetail.page_count === "number"
+                                            ? `${zenkbDetail.page_count} 页`
+                                            : "页数未知"}
+                                        {" · "}
+                                        {typeof zenkbDetail.char_count === "number"
+                                            ? `${zenkbDetail.char_count} 字`
+                                            : "字数未知"}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-muted-foreground">更新日期</p>
+                                    <p className="font-semibold text-foreground">
+                                        {zenkbDetail.updated_at
+                                            ? new Date(
+                                                  zenkbDetail.updated_at,
+                                              ).toLocaleString()
+                                            : "暂无"}
+                                    </p>
+                                </div>
+                            </div>
+                            {zenkbDetail.tags &&
+                                zenkbDetail.tags.length > 0 && (
+                                    <div className="mt-4 flex flex-wrap gap-1.5">
+                                        {zenkbDetail.tags.map((tag) => (
+                                            <span
+                                                key={tag}
+                                                className="rounded-full bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground"
+                                            >
+                                                #{tag}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            <div className="mt-4 grid gap-2 rounded-2xl border border-border/70 bg-muted/30 p-3 text-xs text-muted-foreground">
+                                <p className="break-all">
+                                    document_id：
+                                    <span className="text-foreground">
+                                        {zenkbDetail.document_id}
+                                    </span>
+                                </p>
+                                <p className="break-all">
+                                    revision_id：
+                                    <span className="text-foreground">
+                                        {zenkbDetail.revision_id ?? "暂无"}
+                                    </span>
+                                </p>
+                            </div>
+                            <p className="mt-4 rounded-2xl border border-dashed border-primary/25 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
+                                章节阅读器与双语对照翻译将在 M2–M3 上线；当前可在书库预览中查看该资料卡片。
+                            </p>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 border-t border-border/70 px-6 py-3">
+                            <Link
+                                href={`/reader?source=zenkb&doc_id=${encodeURIComponent(zenkbDetail.document_id)}`}
+                                className="inline-flex h-9 items-center gap-2 rounded-full border border-border/70 bg-background px-4 text-sm font-medium text-foreground transition hover:bg-muted/60"
+                                onClick={() => setZenkbDetail(null)}
+                            >
+                                <BookOpen className="h-4 w-4" />
+                                在书库中查看
+                            </Link>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                className="h-9 rounded-full"
+                                onClick={() => setZenkbDetail(null)}
+                            >
+                                关闭
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {detailOpen && (
                 <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -373,9 +1013,9 @@ export function SourcePanel({
                         className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-border/70 bg-background shadow-2xl"
                         onClick={(event) => event.stopPropagation()}
                     >
-                        <div className="flex items-center justify-between border-b border-border/70 px-6 py-4">
+                        <div className="flex items-center justify-between border-b border-border/70 px-5 py-3">
                             <div>
-                                <h3 className="font-display text-xl text-foreground">文档详情</h3>
+                                <h3 className="font-display text-lg text-foreground">文档详情</h3>
                                 <p className="text-xs text-muted-foreground">
                                     查看文档内容与元数据
                                 </p>
@@ -384,7 +1024,7 @@ export function SourcePanel({
                                 type="button"
                                 variant="ghost"
                                 size="icon"
-                                className="h-9 w-9 rounded-full"
+                                className="h-8 w-8 rounded-full"
                                 onClick={closeDetail}
                             >
                                 <X className="h-4 w-4" />
@@ -454,7 +1094,7 @@ export function SourcePanel({
                                     </div>
                                 </div>
                             ) : (
-                                <p className="text-sm text-muted-foreground">
+                                <p className="text-xs text-muted-foreground">
                                     暂无可展示的文档信息
                                 </p>
                             )}
