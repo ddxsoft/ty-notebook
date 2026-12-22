@@ -1,0 +1,33 @@
+version: "3.9"
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: taiyi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: taiyi
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - taiyi_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d taiyi"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  redis:
+    image: redis:7
+    container_name: taiyi-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - taiyi_redis_data:/data
+    restart: unless-stopped
+
+volumes:
+  taiyi_pg_data:
+  taiyi_redis_data:

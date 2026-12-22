@@ -10,11 +10,21 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
+from sqlalchemy import and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.config import config
-from app.db import Permission, SearchSpace, User, get_async_session
+from app.db import (
+    BlockTranslation,
+    Permission,
+    ReaderBlock,
+    ReaderItem,
+    ReadingProgress,
+    SearchSpace,
+    User,
+    get_async_session,
+)
 from app.schemas.zenkb import (
     ZenKBCitationResolveRequest,
     ZenKBCollectionItem,
@@ -324,6 +334,8 @@ async def list_zenkb_documents(
     query: str | None = Query(default=None, max_length=200),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    target_lang: str = Query(default="zh-CN", min_length=2, max_length=16),
+    style: str = Query(default="standard", pattern="^(standard|academic|literal)$"),
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
 ):
@@ -427,7 +439,97 @@ async def list_zenkb_documents(
         data = raw if isinstance(raw, dict) else {}
         _zenkb_documents_cache.put(cache_key, data)
 
-    return _hydrate_document_page(data, snapshot=snapshot, scope=scope)
+    page = _hydrate_document_page(data, snapshot=snapshot, scope=scope)
+    if page.items:
+        document_ids = [item.document_id for item in page.items]
+        progress_statement = (
+            select(
+                ReaderItem.id,
+                ReaderItem.source_id,
+                ReadingProgress.progress_percent,
+            )
+            .outerjoin(
+                ReadingProgress,
+                and_(
+                    ReadingProgress.reader_item_id == ReaderItem.id,
+                    ReadingProgress.user_id == user.id,
+                ),
+            )
+            .where(
+                ReaderItem.search_space_id == search_space_id,
+                ReaderItem.source_type == "zenkb",
+                ReaderItem.source_id.in_(document_ids),
+            )
+        )
+        progress_result = await session.execute(progress_statement)
+        reader_state: dict[str, tuple[int, float | None]] = {}
+        for row in progress_result.all() or []:
+            try:
+                reader_item_id, source_id, progress_value = row[0], row[1], row[2]
+            except (IndexError, KeyError, TypeError):
+                reader_item_id = getattr(row, "id", None)
+                source_id = getattr(row, "source_id", None)
+                progress_value = getattr(row, "progress_percent", None)
+            if source_id is None or reader_item_id is None:
+                continue
+            reader_state[str(source_id)] = (
+                int(reader_item_id),
+                float(progress_value) if progress_value is not None else None,
+            )
+        translation_statuses: dict[int, str] = {}
+        linked_reader_ids = [
+            reader_item_id for reader_item_id, _ in reader_state.values()
+        ]
+        if linked_reader_ids:
+            translation_statement = (
+                select(
+                    ReaderItem.id,
+                    func.count(ReaderBlock.id),
+                    func.count(BlockTranslation.id),
+                )
+                .outerjoin(
+                    ReaderBlock,
+                    and_(
+                        ReaderBlock.reader_item_id == ReaderItem.id,
+                        ReaderBlock.translatable.is_(True),
+                    ),
+                )
+                .outerjoin(
+                    BlockTranslation,
+                    and_(
+                        BlockTranslation.block_id == ReaderBlock.id,
+                        BlockTranslation.target_lang == target_lang,
+                        BlockTranslation.style == style,
+                        BlockTranslation.content_hash == ReaderBlock.content_hash,
+                    ),
+                )
+                .where(ReaderItem.id.in_(linked_reader_ids))
+                .group_by(ReaderItem.id)
+            )
+            status_result = await session.execute(translation_statement)
+            for row in status_result.all() or []:
+                try:
+                    linked_id, total_count, translated_count = row[0], row[1], row[2]
+                except (IndexError, KeyError, TypeError):
+                    linked_id = getattr(row, "id", None)
+                    total_count = getattr(row, "total", None)
+                    translated_count = getattr(row, "translated", None)
+                if linked_id is None:
+                    continue
+                total_value = int(total_count or 0)
+                translated_value = int(translated_count or 0)
+                if total_value > 0 and translated_value >= total_value:
+                    translation_statuses[int(linked_id)] = "done"
+                elif translated_value > 0:
+                    translation_statuses[int(linked_id)] = "partial"
+                else:
+                    translation_statuses[int(linked_id)] = "none"
+        for item in page.items:
+            state = reader_state.get(item.document_id)
+            if state is not None:
+                item.reader_item_id, item.reading_progress_percent = state
+                item.translation_status = translation_statuses.get(state[0], "none")
+    return page
 
 
 @router.post("/citations/resolve")

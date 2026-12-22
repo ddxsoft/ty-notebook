@@ -1,0 +1,416 @@
+"""ZenKB revision staleness checks and lossless Reader graph synchronization."""
+
+from __future__ import annotations
+
+import copy
+import logging
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import (
+    BlockTranslation,
+    ReaderBlock,
+    ReaderChapter,
+    ReaderItem,
+    ReadingProgress,
+)
+from app.services.reader.persistence import persist_parsed_book
+
+logger = logging.getLogger(__name__)
+
+_STALENESS_TTL_SECONDS = 30.0
+
+
+def _monotonic_now() -> float:
+    return time.monotonic()
+
+
+class _StalenessCache:
+    """Small in-process TTL cache keyed by document and authorized collections."""
+
+    def __init__(self, ttl_seconds: float = _STALENESS_TTL_SECONDS) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._entries: dict[
+            tuple[str, tuple[str, ...]], tuple[float, tuple[bool, str | None]]
+        ] = {}
+
+    @staticmethod
+    def _key(source_id: Any, allowed_ids: Any) -> tuple[str, tuple[str, ...]]:
+        normalized_allowed = tuple(
+            sorted(
+                {
+                    str(identifier).strip().lower()
+                    for identifier in (allowed_ids or ())
+                    if str(identifier).strip()
+                }
+            )
+        )
+        return str(source_id).strip().lower(), normalized_allowed
+
+    def get(self, source_id: Any, allowed_ids: Any) -> tuple[bool, str | None] | None:
+        key = self._key(source_id, allowed_ids)
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, result = entry
+        if _monotonic_now() >= expires_at:
+            self._entries.pop(key, None)
+            return None
+        return result
+
+    def set(
+        self,
+        source_id: Any,
+        allowed_ids: Any,
+        result: tuple[bool, str | None],
+    ) -> None:
+        self._entries[self._key(source_id, allowed_ids)] = (
+            _monotonic_now() + self._ttl_seconds,
+            result,
+        )
+
+    def invalidate(self, source_id: Any) -> None:
+        normalized = str(source_id).strip().lower()
+        self._entries = {
+            key: value for key, value in self._entries.items() if key[0] != normalized
+        }
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+
+_STALENESS_CACHE = _StalenessCache()
+
+
+def invalidate_staleness_cache(source_id: Any) -> None:
+    _STALENESS_CACHE.invalidate(source_id)
+
+
+def clear_staleness_cache() -> None:
+    _STALENESS_CACHE.clear()
+
+
+async def check_zenkb_item_staleness(
+    client: Any,
+    item: ReaderItem,
+    allowed_ids: list[str] | tuple[str, ...],
+) -> tuple[bool, str | None]:
+    """Check a ZenKB item without ever surfacing upstream failures to callers."""
+
+    if item.source_type != "zenkb" or client is None:
+        return False, None
+    normalized_allowed = {
+        str(identifier).strip().lower()
+        for identifier in (allowed_ids or ())
+        if str(identifier).strip()
+    }
+    if not normalized_allowed:
+        return False, None
+
+    cached = _STALENESS_CACHE.get(item.source_id, normalized_allowed)
+    if cached is not None:
+        return cached
+
+    try:
+        snapshot = await client.refresh_status()
+        if not bool(getattr(snapshot, "ready", False)) or not bool(
+            getattr(snapshot, "supports_documents_list", False)
+        ):
+            return False, None
+        raw_metadata = await client.get_document_metadata(document_id=item.source_id)
+        if not isinstance(raw_metadata, dict):
+            return False, None
+        nested = raw_metadata.get("document")
+        metadata = nested if isinstance(nested, dict) else raw_metadata
+        collection_id = str(metadata.get("collection_id") or "").strip().lower()
+        if collection_id not in normalized_allowed:
+            return False, None
+        latest_rev = (
+            metadata.get("revision_id")
+            or metadata.get("current_revision_id")
+            or metadata.get("latest_revision_id")
+        )
+        if not latest_rev or not str(latest_rev).strip():
+            return False, None
+        result = (
+            str(latest_rev).strip() != str(item.source_revision_id or "").strip(),
+            str(latest_rev).strip(),
+        )
+        # Only cache actionable stale results. When the local item is current,
+        # the next TOC probe must notice a newly published revision immediately.
+        if result[0]:
+            _STALENESS_CACHE.set(item.source_id, normalized_allowed, result)
+        return result
+    except Exception:
+        logger.debug(
+            "ZenKB staleness check failed for reader item %s",
+            item.id,
+            exc_info=True,
+        )
+        return False, None
+
+
+@dataclass(frozen=True, slots=True)
+class _TranslationSnapshot:
+    content_hash: str
+    target_lang: str
+    style: str
+    translated_text: str
+    provider: str
+    model_name: str
+    is_user_edited: bool
+    updated_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ProgressSnapshot:
+    progress: ReadingProgress
+    last_chapter_id: int | None
+    last_block_id: int | None
+    bookmarks: list[dict[str, Any]]
+
+
+def _translation_rank(snapshot: _TranslationSnapshot) -> tuple[bool, float]:
+    updated_at = snapshot.updated_at
+    if isinstance(updated_at, datetime):
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=UTC)
+        timestamp = updated_at.timestamp()
+    else:
+        timestamp = float("-inf")
+    return bool(snapshot.is_user_edited), timestamp
+
+
+async def _snapshot_translations(
+    session: AsyncSession, item_id: int
+) -> list[_TranslationSnapshot]:
+    result = await session.execute(
+        select(BlockTranslation).where(BlockTranslation.reader_item_id == item_id)
+    )
+    best: dict[tuple[str, str, str], _TranslationSnapshot] = {}
+    for translation in result.scalars().all():
+        snapshot = _TranslationSnapshot(
+            content_hash=str(translation.content_hash),
+            target_lang=str(translation.target_lang),
+            style=str(translation.style),
+            translated_text=str(translation.translated_text),
+            provider=str(translation.provider),
+            model_name=str(translation.model_name),
+            is_user_edited=bool(translation.is_user_edited),
+            updated_at=getattr(translation, "updated_at", None),
+        )
+        key = (snapshot.content_hash, snapshot.target_lang, snapshot.style)
+        existing = best.get(key)
+        if existing is None or _translation_rank(snapshot) > _translation_rank(
+            existing
+        ):
+            best[key] = snapshot
+    return list(best.values())
+
+
+async def _load_chapters(session: AsyncSession, item_id: int) -> list[ReaderChapter]:
+    result = await session.execute(
+        select(ReaderChapter)
+        .where(ReaderChapter.reader_item_id == item_id)
+        .order_by(ReaderChapter.order_index, ReaderChapter.id)
+    )
+    return list(result.scalars().all())
+
+
+async def _load_blocks(session: AsyncSession, item_id: int) -> list[ReaderBlock]:
+    result = await session.execute(
+        select(ReaderBlock)
+        .where(ReaderBlock.reader_item_id == item_id)
+        .order_by(ReaderBlock.order_index, ReaderBlock.id)
+    )
+    return list(result.scalars().all())
+
+
+def _item_state(item: ReaderItem) -> dict[str, Any]:
+    return {
+        "title": item.title,
+        "author": item.author,
+        "kind": item.kind,
+        "format": item.format,
+        "source_lang": item.source_lang,
+        "source_revision_id": item.source_revision_id,
+        "item_metadata": copy.deepcopy(item.item_metadata),
+        "total_chapters": item.total_chapters,
+        "total_blocks": item.total_blocks,
+        "parse_status": item.parse_status,
+        "parse_error": item.parse_error,
+    }
+
+
+def _restore_item_state(item: ReaderItem, state: dict[str, Any]) -> None:
+    for attribute, value in state.items():
+        setattr(item, attribute, value)
+
+
+def _restore_progress_state(snapshots: list[_ProgressSnapshot]) -> None:
+    for snapshot in snapshots:
+        snapshot.progress.last_chapter_id = snapshot.last_chapter_id
+        snapshot.progress.last_block_id = snapshot.last_block_id
+        snapshot.progress.bookmarks = copy.deepcopy(snapshot.bookmarks)
+
+
+async def sync_reader_item_revision(
+    session: AsyncSession,
+    item: ReaderItem,
+    parsed_book: Any,
+    new_revision_id: str,
+) -> dict[str, Any]:
+    """Atomically rebuild an item while inheriting unchanged translation work."""
+
+    item_state = _item_state(item)
+    translation_snapshots = await _snapshot_translations(session, item.id)
+    progress_result = await session.execute(
+        select(ReadingProgress).where(ReadingProgress.reader_item_id == item.id)
+    )
+    progress_rows = list(progress_result.scalars().all())
+    progress_snapshots = [
+        _ProgressSnapshot(
+            progress=progress,
+            last_chapter_id=progress.last_chapter_id,
+            last_block_id=progress.last_block_id,
+            bookmarks=copy.deepcopy(list(progress.bookmarks or [])),
+        )
+        for progress in progress_rows
+    ]
+    old_chapters = await _load_chapters(session, item.id)
+    old_blocks = await _load_blocks(session, item.id)
+    old_chapter_keys = {
+        chapter.id: str(chapter.chapter_key) for chapter in old_chapters
+    }
+    old_block_hashes = {block.id: str(block.content_hash) for block in old_blocks}
+
+    try:
+        await persist_parsed_book(session, item, parsed_book, commit=False)
+        item.source_revision_id = str(new_revision_id)[:128]
+        await session.flush()
+
+        new_chapters = await _load_chapters(session, item.id)
+        new_blocks = await _load_blocks(session, item.id)
+        new_chapter_by_key: dict[str, ReaderChapter] = {}
+        new_chapter_key_by_id: dict[int, str] = {}
+        for chapter in new_chapters:
+            chapter_key = str(chapter.chapter_key)
+            new_chapter_by_key.setdefault(chapter_key, chapter)
+            new_chapter_key_by_id[chapter.id] = chapter_key
+
+        new_pair_to_block_id: dict[tuple[str, str], int] = {}
+        new_hash_to_block_id: dict[str, int] = {}
+        for block in new_blocks:
+            content_hash = str(block.content_hash)
+            new_hash_to_block_id.setdefault(content_hash, block.id)
+            chapter_key = new_chapter_key_by_id.get(block.chapter_id)
+            if chapter_key is not None:
+                new_pair_to_block_id.setdefault((chapter_key, content_hash), block.id)
+
+        translations_by_hash: dict[str, list[_TranslationSnapshot]] = {}
+        for snapshot in translation_snapshots:
+            translations_by_hash.setdefault(snapshot.content_hash, []).append(snapshot)
+        inherited_rows: list[BlockTranslation] = []
+        for block in new_blocks:
+            for snapshot in translations_by_hash.get(str(block.content_hash), []):
+                inherited_rows.append(
+                    BlockTranslation(
+                        block_id=block.id,
+                        reader_item_id=item.id,
+                        chapter_id=block.chapter_id,
+                        content_hash=snapshot.content_hash,
+                        target_lang=snapshot.target_lang,
+                        style=snapshot.style,
+                        translated_text=snapshot.translated_text,
+                        provider=snapshot.provider,
+                        model_name=snapshot.model_name,
+                        is_user_edited=snapshot.is_user_edited,
+                        updated_at=snapshot.updated_at,
+                    )
+                )
+        if inherited_rows:
+            session.add_all(inherited_rows)
+            await session.flush()
+
+        def remap_chapter_id(old_chapter_id: Any) -> int | None:
+            if old_chapter_id is None:
+                return None
+            chapter_key = old_chapter_keys.get(old_chapter_id)
+            if chapter_key is None:
+                return None
+            chapter = new_chapter_by_key.get(chapter_key)
+            return chapter.id if chapter is not None else None
+
+        def remap_block_id(
+            old_block_id: Any, mapped_chapter_id: int | None
+        ) -> int | None:
+            if old_block_id is None:
+                return None
+            content_hash = old_block_hashes.get(old_block_id)
+            if content_hash is None:
+                return None
+            mapped_chapter_key = (
+                new_chapter_key_by_id.get(mapped_chapter_id)
+                if mapped_chapter_id is not None
+                else None
+            )
+            if mapped_chapter_key is not None:
+                paired = new_pair_to_block_id.get((mapped_chapter_key, content_hash))
+                if paired is not None:
+                    return paired
+            return new_hash_to_block_id.get(content_hash)
+
+        for progress in progress_rows:
+            mapped_chapter_id = remap_chapter_id(progress.last_chapter_id)
+            progress.last_chapter_id = mapped_chapter_id
+            progress.last_block_id = remap_block_id(
+                progress.last_block_id, mapped_chapter_id
+            )
+            remapped_bookmarks: list[dict[str, Any]] = []
+            for raw_bookmark in progress.bookmarks or []:
+                if not isinstance(raw_bookmark, dict):
+                    continue
+                bookmark = copy.deepcopy(raw_bookmark)
+                if "chapter_id" in bookmark:
+                    mapped_bookmark_chapter = remap_chapter_id(
+                        bookmark.get("chapter_id")
+                    )
+                    if mapped_bookmark_chapter is None:
+                        continue
+                    bookmark["chapter_id"] = mapped_bookmark_chapter
+                else:
+                    mapped_bookmark_chapter = mapped_chapter_id
+                if "block_id" in bookmark:
+                    mapped_bookmark_block = remap_block_id(
+                        bookmark.get("block_id"), mapped_bookmark_chapter
+                    )
+                    if mapped_bookmark_block is None:
+                        continue
+                    bookmark["block_id"] = mapped_bookmark_block
+                remapped_bookmarks.append(bookmark)
+            progress.bookmarks = remapped_bookmarks
+
+        await session.commit()
+    except Exception:
+        try:
+            await session.rollback()
+        except Exception:
+            logger.exception("Reader sync rollback failed for reader item %s", item.id)
+        _restore_item_state(item, item_state)
+        _restore_progress_state(progress_snapshots)
+        raise
+
+    invalidate_staleness_cache(item.source_id)
+    return {
+        "inherited_translations": len(inherited_rows),
+        "preserved_user_edits": sum(
+            1 for translation in inherited_rows if translation.is_user_edited
+        ),
+        "total_chapters": item.total_chapters,
+        "total_blocks": item.total_blocks,
+    }
