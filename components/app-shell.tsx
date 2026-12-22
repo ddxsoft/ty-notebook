@@ -16,12 +16,14 @@ interface AppShellProps {
     children: (props: AppShellRenderProps) => React.ReactNode;
     onToggleSources?: () => void;
     onToggleNotes?: () => void;
+    hideTopBar?: boolean;
 }
 
 export function AppShell({
     children,
     onToggleSources,
     onToggleNotes,
+    hideTopBar = false,
 }: AppShellProps) {
     const [searchSpaces, setSearchSpaces] = React.useState<SearchSpace[]>([]);
     const [activeSpaceId, setActiveSpaceIdState] = React.useState<number | null>(null);
@@ -104,16 +106,18 @@ export function AppShell({
     return (
         <main className="app-shell h-screen w-full">
             <div className="relative z-10 flex h-full flex-col">
-                <TopBar
-                    searchSpaces={searchSpaces}
-                    activeSpaceId={activeSpaceId}
-                    onSelectSpace={setActiveSpaceId}
-                    onCreateSpace={handleCreateSpace}
-                    searchQuery={searchQuery}
-                    onSearchQueryChange={setSearchQuery}
-                    onToggleSources={onToggleSources}
-                    onToggleNotes={onToggleNotes}
-                />
+                {!hideTopBar && (
+                    <TopBar
+                        searchSpaces={searchSpaces}
+                        activeSpaceId={activeSpaceId}
+                        onSelectSpace={setActiveSpaceId}
+                        onCreateSpace={handleCreateSpace}
+                        searchQuery={searchQuery}
+                        onSearchQueryChange={setSearchQuery}
+                        onToggleSources={onToggleSources}
+                        onToggleNotes={onToggleNotes}
+                    />
+                )}
 
                 {children({
                     searchSpaces,

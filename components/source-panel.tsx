@@ -582,7 +582,7 @@ export function SourcePanel({
                                                         </span>
                                                     )}
                                                     <Link
-                                                        href={`/reader?source=local&doc_id=${doc.id}`}
+                                                        href={`/reader/open?source=local&doc_id=${doc.id}`}
                                                         onClick={(event) => {
                                                             event.stopPropagation()
                                                             setActionOpenId(null)
@@ -804,7 +804,7 @@ export function SourcePanel({
                                                                     )}
                                                             </div>
                                                             <Link
-                                                                href={`/reader?source=zenkb&doc_id=${encodeURIComponent(item.document_id)}`}
+                                                                href={`/reader/open?source=zenkb&doc_id=${encodeURIComponent(item.document_id)}${item.revision_id ? `&rev=${encodeURIComponent(item.revision_id)}` : ""}`}
                                                                 onClick={(event) => {
                                                                     event.stopPropagation()
                                                                     setActionOpenId(null)
@@ -979,17 +979,17 @@ export function SourcePanel({
                                 </p>
                             </div>
                             <p className="mt-4 rounded-2xl border border-dashed border-primary/25 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
-                                章节阅读器与双语对照翻译将在 M2–M3 上线；当前可在书库预览中查看该资料卡片。
+                                点击下方按钮进入沉浸式章节阅读器；首次打开会按需拆章并保存阅读进度，原 ZenKB 文档保持只读。
                             </p>
                         </div>
                         <div className="flex items-center justify-end gap-2 border-t border-border/70 px-6 py-3">
                             <Link
-                                href={`/reader?source=zenkb&doc_id=${encodeURIComponent(zenkbDetail.document_id)}`}
+                                href={`/reader/open?source=zenkb&doc_id=${encodeURIComponent(zenkbDetail.document_id)}${zenkbDetail.revision_id ? `&rev=${encodeURIComponent(zenkbDetail.revision_id)}` : ""}`}
                                 className="inline-flex h-9 items-center gap-2 rounded-full border border-border/70 bg-background px-4 text-sm font-medium text-foreground transition hover:bg-muted/60"
                                 onClick={() => setZenkbDetail(null)}
                             >
                                 <BookOpen className="h-4 w-4" />
-                                在书库中查看
+                                在阅读器中打开
                             </Link>
                             <Button
                                 type="button"

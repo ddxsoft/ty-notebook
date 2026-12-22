@@ -14,6 +14,17 @@ type IncomingPayload = {
     mentioned_document_ids?: number[];
 };
 
+function isAbortError(error: unknown): boolean {
+    return (
+        typeof error === 'object' &&
+        error !== null &&
+        'name' in error &&
+        ['AbortError', 'TimeoutError'].includes(
+            String((error as { name?: unknown }).name),
+        )
+    );
+}
+
 export async function POST(req: NextRequest) {
     try {
         const { messages, search_space_id, chat_id, mentioned_document_ids } =
@@ -68,6 +79,9 @@ export async function POST(req: NextRequest) {
                         ? mentioned_document_ids
                         : undefined,
             }),
+            // Forward browser aborts so FastAPI cancels the LangGraph run and
+            // any in-flight ZenKB HTTP request (releasing rerank GPU work).
+            signal: req.signal,
         });
 
         if (!response.ok) {
@@ -80,14 +94,58 @@ export async function POST(req: NextRequest) {
             return new NextResponse('Empty response body', { status: 500 });
         }
 
+        const wantsSSE = req.headers.get('accept')?.includes('text/event-stream') ?? false;
+
+        if (wantsSSE) {
+            const reader = response.body.getReader();
+            const stream = new ReadableStream<Uint8Array>({
+                async start(controller) {
+                    try {
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (done) {
+                                controller.close();
+                                return;
+                            }
+                            if (value) {
+                                controller.enqueue(value);
+                            }
+                        }
+                    } catch (error) {
+                        if (isAbortError(error)) {
+                            try {
+                                controller.close();
+                            } catch {
+                                // The client already closed its side of the stream.
+                            }
+                        } else {
+                            controller.error(error);
+                        }
+                    }
+                },
+                cancel() {
+                    return reader.cancel();
+                },
+            });
+
+            return new NextResponse(stream, {
+                headers: {
+                    'Content-Type': 'text/event-stream; charset=utf-8',
+                    'Cache-Control': 'no-cache, no-transform',
+                    'Connection': 'keep-alive',
+                    'X-Accel-Buffering': 'no',
+                },
+            });
+        }
+
+        // Backwards-compatible `text/plain` branch for older clients.
+        const reader = response.body.getReader();
         const decoder = new TextDecoder();
         const encoder = new TextEncoder();
         let buffer = '';
 
-        const stream = new ReadableStream({
+        const stream = new ReadableStream<Uint8Array>({
             async start(controller) {
-                const reader = response.body!.getReader();
-
                 const flushBuffer = (text: string) => {
                     const blocks = text.split("\n\n");
                     const remainder = blocks.pop() ?? "";
@@ -103,6 +161,7 @@ export async function POST(req: NextRequest) {
                                 continue;
                             }
                             if (payload === "[DONE]") {
+                                void reader.cancel().catch(() => undefined);
                                 controller.close();
                                 return { done: true, remainder: "" };
                             }
@@ -142,8 +201,19 @@ export async function POST(req: NextRequest) {
                     }
                     controller.close();
                 } catch (error) {
-                    controller.error(error);
+                    if (isAbortError(error)) {
+                        try {
+                            controller.close();
+                        } catch {
+                            // The client already closed its side of the stream.
+                        }
+                    } else {
+                        controller.error(error);
+                    }
                 }
+            },
+            cancel() {
+                return reader.cancel();
             },
         });
 
@@ -155,6 +225,9 @@ export async function POST(req: NextRequest) {
         });
 
     } catch (error) {
+        if (isAbortError(error)) {
+            return new NextResponse(null, { status: 499 });
+        }
         console.error('Proxy error:', error);
         return new NextResponse('Internal Server Error', { status: 500 });
     }

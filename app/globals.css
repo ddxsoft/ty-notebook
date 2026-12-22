@@ -173,3 +173,24 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--foreground);
 }
+
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+}
+
+.reader-paper {
+  background-image:
+    radial-gradient(circle at 100% 0%, rgba(240, 211, 166, 0.22), transparent 35%),
+    linear-gradient(180deg, rgba(255, 253, 248, 0.86), rgba(255, 249, 242, 0.78));
+}
+
+@media (prefers-color-scheme: dark) {
+  .reader-paper {
+    background-image:
+      radial-gradient(circle at 100% 0%, rgba(240, 211, 166, 0.08), transparent 35%),
+      linear-gradient(180deg, rgba(29, 26, 23, 0.92), rgba(29, 26, 23, 0.82));
+  }
+}

@@ -59,11 +59,11 @@ export function TopBar({
                         <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-primary/15 text-primary shadow-inner">
                             <Layers className="h-5 w-5" />
                         </div>
-                        <div>
-                            <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">
+                        <div className="min-w-0">
+                            <p className="whitespace-nowrap text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-foreground sm:text-xs sm:tracking-[0.28em]">
                                 Taiyi Notebook
                             </p>
-                            <h1 className="font-display text-xl text-foreground">
+                            <h1 className="whitespace-nowrap font-display text-lg text-foreground sm:text-xl">
                                 戊真 @太一智库
                             </h1>
                         </div>
@@ -95,7 +95,7 @@ export function TopBar({
                 <div className="flex items-center gap-2">
                     <div
                         className={cn(
-                            "rounded-full border border-border/70 bg-primary/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-primary",
+                            "hidden rounded-full border border-border/70 bg-primary/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-primary lg:inline-block",
                             !searchSpaces.length && "opacity-0"
                         )}
                     >

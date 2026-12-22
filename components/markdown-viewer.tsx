@@ -1,19 +1,149 @@
 "use client";
 
-import ReactMarkdown from "react-markdown";
+import * as React from "react";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import { cn } from "@/lib/utils";
+import type { ZenKBCitationEntry, ZenKBLocator } from "@/lib/api";
 
 interface MarkdownViewerProps {
 	content: string;
 	className?: string;
+	citations?: Record<string, ZenKBCitationEntry>;
+	onCitationClick?: (citationId: string) => void;
 }
 
-export function MarkdownViewer({ content, className }: MarkdownViewerProps) {
+function shortLocator(locator?: ZenKBLocator | null): string | null {
+	if (!locator) {
+		return null;
+	}
+	const pageStart = locator.page_start;
+	if (typeof pageStart === "number") {
+		const pageEnd = locator.page_end;
+		return typeof pageEnd === "number" && pageEnd !== pageStart
+			? `P.${pageStart}-${pageEnd}`
+			: `P.${pageStart}`;
+	}
+	const lineStart = locator.start_line;
+	if (typeof lineStart === "number") {
+		const lineEnd = locator.end_line;
+		return typeof lineEnd === "number" && lineEnd !== lineStart
+			? `L.${lineStart}-${lineEnd}`
+			: `L.${lineStart}`;
+	}
+	return null;
+}
+
+function linkifyCitations(content: string): string {
+	const citationPattern = /\[citation:(\d+|zk-\d+)\]/g;
+	let result = "";
+	let index = 0;
+
+	while (index < content.length) {
+		if (
+			content.startsWith("```", index) ||
+			content.startsWith("~~~", index)
+		) {
+			const fence = content.slice(index, index + 3);
+			const closeIndex = content.indexOf(fence, index + 3);
+			const end = closeIndex === -1 ? content.length : closeIndex + 3;
+			result += content.slice(index, end);
+			index = end;
+			continue;
+		}
+		if (content[index] === "`") {
+			let runLength = 1;
+			while (content[index + runLength] === "`") {
+				runLength += 1;
+			}
+			const marker = "`".repeat(runLength);
+			const closeIndex = content.indexOf(marker, index + runLength);
+			const end = closeIndex === -1 ? content.length : closeIndex + runLength;
+			result += content.slice(index, end);
+			index = end;
+			continue;
+		}
+
+		let nextCode = content.indexOf("`", index);
+		if (nextCode === -1) {
+			nextCode = content.length;
+		}
+		const segment = content.slice(index, nextCode);
+		result += segment.replace(
+			citationPattern,
+			(_match, citationId: string) =>
+				`[citation:${citationId}](citation:${citationId})`,
+		);
+		index = nextCode;
+	}
+	return result;
+}
+
+function CitationBadge({
+	citationId,
+	entry,
+	onClick,
+}: {
+	citationId: string;
+	entry?: ZenKBCitationEntry;
+	onClick?: (citationId: string) => void;
+}) {
+	const isZenKB = citationId.startsWith("zk-");
+	const locator = shortLocator(entry?.locator);
+	const label = isZenKB ? citationId : `#${citationId}`;
+	const tooltip = entry
+		? [entry.title, locator, entry.ranking_method].filter(Boolean).join(" · ")
+		: isZenKB
+			? "ZenKB 引用：点击验证签名并查看原文"
+			: "本地资料引用：点击查看原文片段";
+
+	return (
+		<button
+			type="button"
+			title={tooltip}
+			onClick={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				onClick?.(citationId);
+			}}
+			className={cn(
+				"mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded-full border px-2 py-0.5 align-baseline text-[11px] font-semibold leading-4 transition-colors",
+				isZenKB
+					? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+					: "border-border/70 bg-muted text-muted-foreground hover:bg-muted/80",
+			)}
+		>
+			<span>{label}</span>
+			{isZenKB && locator && (
+				<span className="text-[10px] font-normal opacity-80">
+					{locator}
+				</span>
+			)}
+		</button>
+	);
+}
+
+export function MarkdownViewer({
+	content,
+	className,
+	citations,
+	onCitationClick,
+}: MarkdownViewerProps) {
+	const processedContent = React.useMemo(
+		() => linkifyCitations(content),
+		[content],
+	);
+
 	return (
 		<div className={cn("space-y-3 text-sm leading-relaxed text-foreground/90", className)}>
 			<ReactMarkdown
-				remarkPlugins={[remarkGfm]}
+				remarkPlugins={[remarkGfm, remarkMath]}
+				rehypePlugins={[rehypeKatex]}
+				urlTransform={(url) =>
+					url.startsWith("citation:") ? url : defaultUrlTransform(url)
+				}
 				components={{
 					h1: ({ className: headingClass, ...props }) => (
 						<h1
@@ -33,14 +163,31 @@ export function MarkdownViewer({ content, className }: MarkdownViewerProps) {
 					p: ({ className: paragraphClass, ...props }) => (
 						<p className={cn("leading-7", paragraphClass)} {...props} />
 					),
-					a: ({ className: linkClass, ...props }) => (
-						<a
-							className={cn("font-semibold text-primary underline decoration-2 underline-offset-4", linkClass)}
-							target="_blank"
-							rel="noopener noreferrer"
-							{...props}
-						/>
-					),
+					a: ({ className: linkClass, href, children, ...props }) => {
+						if (typeof href === "string" && href.startsWith("citation:")) {
+							const citationId = decodeURIComponent(
+								href.slice("citation:".length),
+							);
+							return (
+								<CitationBadge
+									citationId={citationId}
+									entry={citations?.[citationId]}
+									onClick={onCitationClick}
+								/>
+							);
+						}
+						return (
+							<a
+								className={cn("font-semibold text-primary underline decoration-2 underline-offset-4", linkClass)}
+								target="_blank"
+								rel="noopener noreferrer"
+								href={href}
+								{...props}
+							>
+								{children}
+							</a>
+						);
+					},
 					ul: ({ className: listClass, ...props }) => (
 						<ul className={cn("list-disc pl-5", listClass)} {...props} />
 					),
@@ -100,7 +247,7 @@ export function MarkdownViewer({ content, className }: MarkdownViewerProps) {
 					},
 				}}
 			>
-				{content}
+				{processedContent}
 			</ReactMarkdown>
 		</div>
 	);

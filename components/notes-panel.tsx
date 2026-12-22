@@ -226,20 +226,20 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
 
     return (
         <div className="flex h-full w-full animate-[lift-in_0.55s_ease] flex-col rounded-3xl border border-border/70 bg-card/60 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
-            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 pb-4 pt-5">
+            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
                 <div>
                     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                         Notes
                     </p>
-                    <h2 className="font-display text-lg text-foreground">笔记</h2>
+                    <h2 className="font-display text-base text-foreground">笔记</h2>
                 </div>
                 <Button
                     variant="outline"
-                    className="h-9 rounded-full border-border/70"
+                    className="h-8 rounded-full border-border/70 text-xs"
                     onClick={handleCreateNote}
                     disabled={!searchSpaceId}
                 >
-                    <Plus className="mr-2 h-4 w-4" />
+                    <Plus className="mr-2 h-3.5 w-3.5" />
                     新建
                 </Button>
             </div>
@@ -250,19 +250,26 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                     </div>
                 ) : notes.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 p-4 text-sm text-muted-foreground">
+                    <div className="rounded-2xl border border-dashed border-border/70 bg-background/60 p-3 text-xs text-muted-foreground">
                         暂无笔记。点击右上角新建一个。
                     </div>
                 ) : (
                     notes.map((note) => {
                         const isActive = note.id === activeNoteId
                         return (
-                            <button
+                            <div
                                 key={note.id}
-                                type="button"
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => openNote(note.id)}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter" || event.key === " ") {
+                                        event.preventDefault()
+                                        openNote(note.id)
+                                    }
+                                }}
                                 className={cn(
-                                    "flex items-start gap-3 rounded-2xl border border-transparent bg-background/70 px-4 py-3 text-left transition hover:border-border/70",
+                                    "flex cursor-pointer items-start gap-3 rounded-2xl border border-transparent bg-background/70 px-4 py-3 text-left transition hover:border-border/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     isActive && "border-primary/40 bg-primary/10"
                                 )}
                             >
@@ -289,7 +296,7 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                                 >
                                     <Trash2 className="h-4 w-4" />
                                 </button>
-                            </button>
+                            </div>
                         )
                     })
                 )}
@@ -297,8 +304,8 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
 
             <div className="flex flex-1 flex-col px-5 py-4">
                 {!activeNoteId ? (
-                    <div className="flex h-full flex-col items-center justify-center text-sm text-muted-foreground">
-                        <FileText className="mb-3 h-8 w-8" />
+                    <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                        <FileText className="h-6 w-6" />
                         选择一条笔记开始编辑。
                     </div>
                 ) : editorLoading ? (

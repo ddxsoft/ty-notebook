@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import "katex/dist/katex.min.css";
 import "./globals.css";
 import { Atkinson_Hyperlegible, Fraunces } from "next/font/google";
 import { cn } from "@/lib/utils";
