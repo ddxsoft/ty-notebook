@@ -1,7 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, ChevronRight, ListChecks, Plus, X } from "lucide-react";
+import {
+    ChevronDown,
+    ChevronRight,
+    ListChecks,
+    Plus,
+    Sparkles,
+    X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { BeatItem, ChapterStatus } from "@/lib/api/books";
@@ -18,6 +25,7 @@ interface BeatSheetCardProps {
     onOutlineBriefChange: (value: string) => void;
     beats: BeatItem[];
     onBeatsChange: (beats: BeatItem[]) => void;
+    onDraftChapter?: () => void;
 }
 
 function newBeat(index: number): BeatItem {
@@ -43,6 +51,7 @@ export function BeatSheetCard({
     onOutlineBriefChange,
     beats,
     onBeatsChange,
+    onDraftChapter,
 }: BeatSheetCardProps) {
     const updateBeat = (index: number, patch: Partial<BeatItem>) => {
         onBeatsChange(
@@ -82,6 +91,19 @@ export function BeatSheetCard({
 
             {expanded ? (
                 <div className="space-y-3 border-t border-border/60 px-3 py-3">
+                    {onDraftChapter ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 w-full gap-1.5 rounded-full text-[11px]"
+                            aria-label="按细纲 AI 起草本章"
+                            onClick={onDraftChapter}
+                        >
+                            <Sparkles className="h-3 w-3 text-primary" />
+                            按细纲 AI 起草本章
+                        </Button>
+                    ) : null}
                     <div className="grid gap-2 sm:grid-cols-2">
                         <label className="space-y-1 text-[11px] text-muted-foreground">
                             <span>本章状态</span>

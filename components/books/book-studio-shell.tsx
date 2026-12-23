@@ -7,6 +7,7 @@ import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import {
     ChapterVersionConflictError,
+    createBookJob,
     createBookChapter,
     createChapterSnapshot,
     deleteBookChapter,
@@ -42,6 +43,8 @@ import { BookCompanionDrawer } from "./book-companion-drawer";
 import { StyleGuideModal } from "./style-guide-modal";
 import { SnapshotDiffModal } from "./snapshot-diff-modal";
 import { SendToBookModal } from "./send-to-book-modal";
+import { BookJobsBadge } from "./book-jobs-badge";
+import { ConsistencyReportPanel } from "./consistency-report-panel";
 import { bookStatusMeta } from "./book-meta";
 
 interface BookStudioShellProps {
@@ -141,6 +144,12 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     const [sources, setSources] = React.useState<BookSourceRead[]>([]);
     const [sendToBook, setSendToBook] =
         React.useState<BookSourceDraftInput | null>(null);
+    const [reviewRefresh, setReviewRefresh] = React.useState(0);
+    const [reportPanelOpen, setReportPanelOpen] = React.useState(false);
+    const [locateRequest, setLocateRequest] = React.useState<{
+        text: string;
+        token: number;
+    } | null>(null);
 
     const [loading, setLoading] = React.useState(true);
     const [chapterLoading, setChapterLoading] = React.useState(false);
@@ -606,6 +615,115 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
         [insertAtCursor],
     );
 
+    const startBookJob = React.useCallback(
+        async (
+            jobType: "draft_chapter" | "consistency_check" | "bible_sync",
+            chapterId: number | null,
+            params: Record<string, unknown> = {},
+        ) => {
+            if (!aiEnabled) {
+                setActionError(
+                    "写作 AI 已关闭（WRITING_AI_ENABLED=FALSE），后台任务不可用。",
+                );
+                return null;
+            }
+            try {
+                const job = await createBookJob(bookId, {
+                    job_type: jobType,
+                    chapter_id: chapterId,
+                    params,
+                });
+                setReviewRefresh((value) => value + 1);
+                return job;
+            } catch (error: unknown) {
+                setActionError(
+                    error instanceof Error
+                        ? error.message
+                        : "创建后台任务失败",
+                );
+                return null;
+            }
+        },
+        [aiEnabled, bookId],
+    );
+
+    const handleRunConsistencyCheck = React.useCallback(() => {
+        setReportPanelOpen(true);
+        void startBookJob("consistency_check", chapter?.id ?? null, {
+            scope: "chapter",
+        });
+    }, [chapter?.id, startBookJob]);
+
+    const handleSyncBible = React.useCallback(() => {
+        setReportPanelOpen(true);
+        void startBookJob("bible_sync", chapter?.id ?? null, {});
+    }, [chapter?.id, startBookJob]);
+
+    const handleDraftChapter = React.useCallback(() => {
+        if (chapter?.id == null) {
+            setActionError("请先选择一个可写作的章节。");
+            return;
+        }
+        void startBookJob("draft_chapter", chapter.id, {});
+    }, [chapter?.id, startBookJob]);
+
+    const handleJobsSettled = React.useCallback(() => {
+        setReviewRefresh((value) => value + 1);
+    }, []);
+
+    const handleReviewChapterUpdated = React.useCallback(
+        (updated: ChapterRead) => {
+            setChapter((current) => {
+                if (current && current.id !== updated.id) {
+                    return current;
+                }
+                return updated;
+            });
+            if (chapter?.id === updated.id) {
+                setDraft(fromChapter(updated));
+                setDirty(false);
+                setSaveState("saved");
+            }
+            setOutline((current) =>
+                updateOutlineChapterMeta(current, updated.id, {
+                    title: updated.title,
+                    status: updated.status,
+                    word_count: updated.word_count,
+                    version: updated.version,
+                }),
+            );
+            setBook((current) =>
+                current
+                    ? {
+                          ...current,
+                          total_word_count: Math.max(
+                              0,
+                              current.total_word_count -
+                                  (chapter?.word_count ?? 0) +
+                                  updated.word_count,
+                          ),
+                      }
+                    : current,
+            );
+            setReviewRefresh((value) => value + 1);
+        },
+        [chapter?.id, chapter?.word_count],
+    );
+
+    const handleLocateIssue = React.useCallback(
+        (targetChapterId: number, excerpt: string) => {
+            if (!excerpt) {
+                return;
+            }
+            setViewMode("edit");
+            if (targetChapterId > 0 && targetChapterId !== activeChapterId) {
+                setActiveChapterId(targetChapterId);
+            }
+            setLocateRequest({ text: excerpt, token: Date.now() });
+        },
+        [activeChapterId],
+    );
+
     const handleCreateChapter = async (nodeKind: ChapterNodeKind) => {
         if (binderBusy) {
             return;
@@ -878,6 +996,17 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                             setCompanionOpen((value) => !value)
                         }
                         onOpenStyleGuide={() => setStyleGuideOpen(true)}
+                        aiEnabled={aiEnabled}
+                        onRunConsistencyCheck={handleRunConsistencyCheck}
+                        onSyncBible={handleSyncBible}
+                        jobsBadge={
+                            <BookJobsBadge
+                                bookId={bookId}
+                                refreshToken={reviewRefresh}
+                                onJobsSettled={handleJobsSettled}
+                                onError={(message) => setActionError(message)}
+                            />
+                        }
                     />
 
                     {conflict ? (
@@ -1002,6 +1131,9 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                     citationCount={citationCount}
                                     saving={saving}
                                     onSelectionChange={setSelection}
+                                    onDraftChapter={handleDraftChapter}
+                                    locateExcerpt={locateRequest}
+                                    onLocateHandled={() => setLocateRequest(null)}
                                     sourceSuggestions={sources
                                         .filter((source) => source.citation_key)
                                         .map((source) => ({
@@ -1063,6 +1195,10 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                     setCitationId(id);
                                     setCitationEntry(entry ?? null);
                                 }}
+                                expectedVersion={chapter?.version ?? null}
+                                refreshToken={reviewRefresh}
+                                onChapterUpdated={handleReviewChapterUpdated}
+                                onReviewSettled={handleJobsSettled}
                             />
                         ) : null}
                     </div>
@@ -1107,6 +1243,38 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                             ])
                         }
                     />
+
+                    {reportPanelOpen ? (
+                        <aside
+                            aria-label="一致性体检报告"
+                            className="fixed right-4 top-24 z-40 flex max-h-[72vh] w-[360px] flex-col rounded-2xl border border-border/70 bg-card/95 p-2 shadow-2xl backdrop-blur"
+                        >
+                            <div className="flex items-center justify-between gap-2 px-1 pb-1">
+                                <p className="text-[11px] font-semibold text-foreground">
+                                    一致性体检与提案
+                                </p>
+                                <button
+                                    type="button"
+                                    aria-label="关闭体检报告"
+                                    onClick={() => setReportPanelOpen(false)}
+                                    className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                            <ConsistencyReportPanel
+                                bookId={bookId}
+                                chapterId={chapter?.id ?? null}
+                                aiEnabled={aiEnabled}
+                                refreshToken={reviewRefresh}
+                                onLocateIssue={handleLocateIssue}
+                                onJobCreated={() =>
+                                    setReviewRefresh((value) => value + 1)
+                                }
+                                onError={(message) => setActionError(message)}
+                            />
+                        </aside>
+                    ) : null}
 
                     {pendingDelete ? (
                         <div

@@ -39,6 +39,9 @@ interface ChapterEditorPaneProps {
     onCaretHandled?: () => void;
     /** v0.4.0 M3: material suggestions for the `[@` quick-citation menu. */
     sourceSuggestions?: SourceSuggestion[];
+    onDraftChapter?: () => void;
+    locateExcerpt?: { text: string; token: number } | null;
+    onLocateHandled?: () => void;
 }
 
 export interface SourceSuggestion {
@@ -88,6 +91,9 @@ export function ChapterEditorPane({
     caretRequest,
     onCaretHandled,
     sourceSuggestions = [],
+    onDraftChapter,
+    locateExcerpt,
+    onLocateHandled,
 }: ChapterEditorPaneProps) {
     const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
     const [mention, setMention] = React.useState<{
@@ -96,6 +102,25 @@ export function ChapterEditorPane({
         query: string;
     } | null>(null);
     const [mentionIndex, setMentionIndex] = React.useState(0);
+
+    React.useEffect(() => {
+        if (!locateExcerpt) {
+            return;
+        }
+        const target = textareaRef.current;
+        if (!target) {
+            return;
+        }
+        const value = target.value || content;
+        const index = value.indexOf(locateExcerpt.text);
+        if (index < 0) {
+            // The chapter body may still be loading; retry on the next render.
+            return;
+        }
+        target.focus();
+        target.setSelectionRange(index, index + locateExcerpt.text.length);
+        onLocateHandled?.();
+    }, [content, locateExcerpt, onLocateHandled]);
 
     const matches = React.useMemo(() => {
         if (!mention) {
@@ -302,6 +327,7 @@ export function ChapterEditorPane({
                 onOutlineBriefChange={onOutlineBriefChange}
                 beats={beats}
                 onBeatsChange={onBeatsChange}
+                onDraftChapter={onDraftChapter}
             />
 
             {mention && matches.length > 0 ? (

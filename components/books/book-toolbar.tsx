@@ -9,6 +9,8 @@ import {
     Maximize2,
     Minimize2,
     Pencil,
+    RefreshCw,
+    ScanSearch,
     Sparkles,
     PanelRight,
 } from "lucide-react";
@@ -47,6 +49,11 @@ interface BookToolbarProps {
     companionOpen?: boolean;
     onToggleCompanion?: () => void;
     onOpenStyleGuide?: () => void;
+    /** v0.4.0 M3: background jobs and review actions. */
+    aiEnabled?: boolean;
+    onRunConsistencyCheck?: () => void;
+    onSyncBible?: () => void;
+    jobsBadge?: React.ReactNode;
 }
 
 const VIEW_MODES: Array<{ key: EditorViewMode; label: string }> = [
@@ -93,6 +100,10 @@ export function BookToolbar({
     companionOpen = false,
     onToggleCompanion,
     onOpenStyleGuide,
+    aiEnabled = true,
+    onRunConsistencyCheck,
+    onSyncBible,
+    jobsBadge,
 }: BookToolbarProps) {
     const typeMeta = bookTypeMeta(bookType);
     return (
@@ -180,6 +191,8 @@ export function BookToolbar({
                     {bookWordCount.toLocaleString("zh-CN")} 字
                 </span>
 
+                {jobsBadge}
+
                 <Button
                     type="button"
                     variant="outline"
@@ -224,6 +237,36 @@ export function BookToolbar({
                     >
                         <Sparkles className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">文风指南</span>
+                    </Button>
+                ) : null}
+                {onRunConsistencyCheck ? (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1 rounded-full px-2.5 text-[11px]"
+                        aria-label="一致性体检"
+                        disabled={!aiEnabled}
+                        title={!aiEnabled ? "写作 AI 已关闭" : undefined}
+                        onClick={onRunConsistencyCheck}
+                    >
+                        <ScanSearch className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">一致性体检</span>
+                    </Button>
+                ) : null}
+                {onSyncBible ? (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1 rounded-full px-2.5 text-[11px]"
+                        aria-label="同步真相库"
+                        disabled={!aiEnabled}
+                        title={!aiEnabled ? "写作 AI 已关闭" : undefined}
+                        onClick={onSyncBible}
+                    >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">同步真相库</span>
                     </Button>
                 ) : null}
                 {onToggleCompanion ? (

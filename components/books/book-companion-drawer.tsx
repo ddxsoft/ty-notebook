@@ -16,12 +16,18 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createChatThread, getThreadHistory, getThreads } from "@/lib/api";
 import type { ZenKBCitationEntry } from "@/lib/api";
+import { getBookProposals } from "@/lib/api";
 import {
     parseHistoryMessage,
     useTaiyiChat,
     type TaiyiChatMessage,
 } from "@/lib/use-taiyi-chat";
 import type { BookRead } from "@/lib/api/books";
+import type {
+    ChapterRead,
+    ProposalApplyResponse,
+} from "@/lib/api/books";
+import { BookProposalsTab } from "./book-proposals-tab";
 
 export interface BookCompanionDrawerProps {
     book: BookRead;
@@ -36,7 +42,14 @@ export interface BookCompanionDrawerProps {
         citationId: string,
         entry?: ZenKBCitationEntry | null,
     ) => void;
+    /** v0.4.0 M3: review tab wiring. */
+    expectedVersion?: number | null;
+    refreshToken?: number;
+    onChapterUpdated?: (chapter: ChapterRead) => void;
+    onReviewSettled?: () => void;
 }
+
+type CompanionTab = "companion" | "review";
 
 const NONFICTION_PROMPTS = [
     "从知识库补一条论据",
@@ -69,6 +82,10 @@ export function BookCompanionDrawer({
     onInsertAtCursor,
     onAppendToChapter,
     onCitationClick,
+    expectedVersion,
+    refreshToken = 0,
+    onChapterUpdated,
+    onReviewSettled,
 }: BookCompanionDrawerProps) {
     const companionTitle = `伴写 · ${book.title}`;
     const {
@@ -86,6 +103,8 @@ export function BookCompanionDrawer({
     const [threadId, setThreadId] = React.useState<number | null>(null);
     const [loadingThread, setLoadingThread] = React.useState(false);
     const [threadError, setThreadError] = React.useState<string | null>(null);
+    const [tab, setTab] = React.useState<CompanionTab>("companion");
+    const [pendingCount, setPendingCount] = React.useState(0);
     const bottomRef = React.useRef<HTMLDivElement | null>(null);
     const threadIdRef = React.useRef<number | null>(null);
 
@@ -102,6 +121,46 @@ export function BookCompanionDrawer({
     React.useEffect(() => {
         bottomRef.current?.scrollIntoView?.({ block: "end" });
     }, [messages, open]);
+
+    React.useEffect(() => {
+        if (!open) {
+            return;
+        }
+        let cancelled = false;
+        getBookProposals(book.id, { status: "pending" })
+            .then((result) => {
+                if (!cancelled) {
+                    setPendingCount(result.pending_count);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setPendingCount(0);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [book.id, open, refreshToken]);
+
+    const handleApplied = React.useCallback(
+        (result: ProposalApplyResponse) => {
+            setPendingCount((count) => Math.max(0, count - 1));
+            if (result.chapter) {
+                onChapterUpdated?.(result.chapter);
+            }
+            onReviewSettled?.();
+        },
+        [onChapterUpdated, onReviewSettled],
+    );
+
+    const handleRejected = React.useCallback(
+        () => {
+            setPendingCount((count) => Math.max(0, count - 1));
+            onReviewSettled?.();
+        },
+        [onReviewSettled],
+    );
 
     React.useEffect(() => {
         if (!open || !aiEnabled) {
@@ -317,7 +376,58 @@ export function BookCompanionDrawer({
                 </div>
             </div>
 
-            {!aiEnabled ? (
+            <div
+                role="tablist"
+                aria-label="伴写面板"
+                className="flex items-center gap-1 border-b border-border/60 px-2 py-1"
+            >
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "companion"}
+                    onClick={() => setTab("companion")}
+                    className={cn(
+                        "rounded-full px-2.5 py-0.5 text-[11px] transition",
+                        tab === "companion"
+                            ? "bg-primary/10 font-semibold text-primary"
+                            : "text-muted-foreground",
+                    )}
+                >
+                    AI 伴写
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "review"}
+                    onClick={() => setTab("review")}
+                    className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] transition",
+                        tab === "review"
+                            ? "bg-primary/10 font-semibold text-primary"
+                            : "text-muted-foreground",
+                    )}
+                >
+                    审校与提案
+                    {pendingCount > 0 ? (
+                        <span className="rounded-full bg-destructive px-1.5 py-0.5 text-[9px] font-bold text-destructive-foreground">
+                            {pendingCount}
+                        </span>
+                    ) : null}
+                </button>
+            </div>
+
+            {tab === "review" ? (
+                <BookProposalsTab
+                    bookId={book.id}
+                    chapterId={chapterId}
+                    expectedVersion={expectedVersion}
+                    aiEnabled={aiEnabled}
+                    refreshToken={refreshToken}
+                    onApplied={handleApplied}
+                    onRejected={handleRejected}
+                    onError={(message) => setThreadError(message)}
+                />
+            ) : !aiEnabled ? (
                 <div className="space-y-2 p-3">
                     <p
                         role="status"
