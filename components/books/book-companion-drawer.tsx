@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { createChatThread, getThreadHistory, getThreads } from "@/lib/api";
 import type { ZenKBCitationEntry } from "@/lib/api";
-import { getBookProposals } from "@/lib/api";
+import { createChapterSnapshot, getBookProposals } from "@/lib/api";
 import {
     parseHistoryMessage,
     useTaiyiChat,
@@ -29,6 +29,7 @@ import type {
 } from "@/lib/api/books";
 import { BookProposalsTab } from "./book-proposals-tab";
 import { ConsistencyReportPanel } from "./consistency-report-panel";
+import { BookExportPanel } from "./book-export-panel";
 
 export interface BookCompanionDrawerProps {
     book: BookRead;
@@ -55,9 +56,14 @@ export interface BookCompanionDrawerProps {
     onReviewSettled?: () => void;
     onLocateIssue?: (chapterId: number, excerpt: string) => void;
     onJobCreated?: () => void;
+    /** v0.4.0 M4: export tab wiring. */
+    exportEnabled?: boolean;
+    exportFormats?: string[];
+    linkedReaderItemId?: number | null;
+    onReaderItemLinked?: (readerItemId: number) => void;
 }
 
-type CompanionTab = "companion" | "review";
+type CompanionTab = "companion" | "review" | "export";
 type ReviewSection = "proposals" | "consistency";
 
 const NONFICTION_PROMPTS = [
@@ -98,6 +104,10 @@ export function BookCompanionDrawer({
     onReviewSettled,
     onLocateIssue,
     onJobCreated,
+    exportEnabled = true,
+    exportFormats = [],
+    linkedReaderItemId = null,
+    onReaderItemLinked,
 }: BookCompanionDrawerProps) {
     const companionTitle = `伴写 · ${book.title}`;
     const {
@@ -119,6 +129,8 @@ export function BookCompanionDrawer({
     const [reviewSection, setReviewSection] =
         React.useState<ReviewSection>("proposals");
     const [pendingCount, setPendingCount] = React.useState(0);
+    const [snapshotting, setSnapshotting] = React.useState(false);
+    const [snapshotSaved, setSnapshotSaved] = React.useState(false);
     const bottomRef = React.useRef<HTMLDivElement | null>(null);
     const threadIdRef = React.useRef<number | null>(null);
 
@@ -280,6 +292,23 @@ export function BookCompanionDrawer({
     const quickPrompts =
         book.book_type === "fiction" ? FICTION_PROMPTS : NONFICTION_PROMPTS;
 
+    const createQuickSnapshot = React.useCallback(async () => {
+        if (chapterId == null || snapshotting) {
+            return;
+        }
+        setSnapshotting(true);
+        setThreadError(null);
+        try {
+            await createChapterSnapshot(book.id, chapterId, "导出前快捷快照");
+            setSnapshotSaved(true);
+            window.setTimeout(() => setSnapshotSaved(false), 2500);
+        } catch (error: unknown) {
+            setThreadError(errorText(error, "创建快照失败。"));
+        } finally {
+            setSnapshotting(false);
+        }
+    }, [book.id, chapterId, snapshotting]);
+
     if (!open) {
         return null;
     }
@@ -438,9 +467,50 @@ export function BookCompanionDrawer({
                         </span>
                     ) : null}
                 </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === "export"}
+                    onClick={() => setTab("export")}
+                    className={cn(
+                        "rounded-full px-2.5 py-0.5 text-[11px] transition",
+                        tab === "export"
+                            ? "bg-primary/10 font-semibold text-primary"
+                            : "text-muted-foreground",
+                    )}
+                >
+                    版本与导出
+                </button>
             </div>
 
-            {tab === "review" ? (
+            {tab === "export" ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center justify-between gap-1 border-b border-border/50 px-3 py-1.5">
+                        <span className="text-[10px] text-muted-foreground">
+                            当前章：{chapterTitle ?? "未选择章节"}
+                        </span>
+                        <button
+                            type="button"
+                            aria-label="快捷快照"
+                            disabled={chapterId == null || snapshotting}
+                            onClick={() => void createQuickSnapshot()}
+                            className="rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground transition hover:text-primary disabled:opacity-40"
+                        >
+                            {snapshotSaved ? "已快照" : "快捷快照"}
+                        </button>
+                    </div>
+                    <BookExportPanel
+                        bookId={book.id}
+                        exportEnabled={exportEnabled}
+                        exportFormats={exportFormats}
+                        linkedReaderItemId={linkedReaderItemId}
+                        refreshToken={refreshToken}
+                        onReaderItemLinked={onReaderItemLinked}
+                        onJobCreated={onJobCreated}
+                        onError={setThreadError}
+                    />
+                </div>
+            ) : tab === "review" ? (
                 <div className="flex min-h-0 flex-1 flex-col">
                     <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5">
                         <button

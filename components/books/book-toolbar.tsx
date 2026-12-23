@@ -5,6 +5,7 @@ import {
     ArrowLeft,
     Camera,
     Check,
+    Download,
     History,
     Maximize2,
     Minimize2,
@@ -54,6 +55,9 @@ interface BookToolbarProps {
     onRunConsistencyCheck?: () => void;
     onSyncBible?: () => void;
     jobsBadge?: React.ReactNode;
+    /** v0.4.0 M4: open the export tab directly from the top bar. */
+    exportEnabled?: boolean;
+    onOpenExport?: () => void;
 }
 
 const VIEW_MODES: Array<{ key: EditorViewMode; label: string }> = [
@@ -104,6 +108,8 @@ export function BookToolbar({
     onRunConsistencyCheck,
     onSyncBible,
     jobsBadge,
+    exportEnabled = true,
+    onOpenExport,
 }: BookToolbarProps) {
     const typeMeta = bookTypeMeta(bookType);
     return (
@@ -267,6 +273,28 @@ export function BookToolbar({
                     >
                         <RefreshCw className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">同步真相库</span>
+                    </Button>
+                ) : null}
+                {onOpenExport ? (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={cn(
+                            "h-8 gap-1 rounded-full px-2.5 text-[11px]",
+                            !exportEnabled &&
+                                "border-amber-500/30 text-amber-700 dark:text-amber-300",
+                        )}
+                        aria-label="版本与导出"
+                        title={
+                            exportEnabled
+                                ? "打开版本与导出"
+                                : "导出已关闭（WRITING_EXPORT_ENABLED=FALSE）"
+                        }
+                        onClick={onOpenExport}
+                    >
+                        <Download className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">导出</span>
                     </Button>
                 ) : null}
                 {onToggleCompanion ? (

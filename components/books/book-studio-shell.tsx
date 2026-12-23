@@ -146,7 +146,7 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     const [reviewRefresh, setReviewRefresh] = React.useState(0);
     const [sourcesRefresh, setSourcesRefresh] = React.useState(0);
     const [companionRequest, setCompanionRequest] = React.useState<{
-        tab: "companion" | "review";
+        tab: "companion" | "review" | "export";
         reviewSection?: "proposals" | "consistency";
         token: number;
     } | null>(null);
@@ -192,6 +192,8 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
         status: "planning",
     });
     const [aiEnabled, setAiEnabled] = React.useState(true);
+    const [exportEnabled, setExportEnabled] = React.useState(true);
+    const [exportFormats, setExportFormats] = React.useState<string[]>([]);
     const [styleGuideOpen, setStyleGuideOpen] = React.useState(false);
     const [companionOpen, setCompanionOpen] = React.useState(false);
     const [citationId, setCitationId] = React.useState<string | null>(null);
@@ -237,6 +239,8 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                     return;
                 }
                 setAiEnabled(status ? status.ai_enabled : true);
+                setExportEnabled(status ? status.export_enabled : true);
+                setExportFormats(status ? status.export_formats ?? [] : []);
                 setBook(loadedBook);
                 setOutline(tree);
                 setBookMetaForm({
@@ -673,6 +677,11 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
         void startBookJob("bible_sync", chapter?.id ?? null, {});
     }, [chapter?.id, startBookJob]);
 
+    const handleOpenExport = React.useCallback(() => {
+        setCompanionOpen(true);
+        setCompanionRequest({ tab: "export", token: Date.now() });
+    }, []);
+
     const handleDraftChapter = React.useCallback(() => {
         if (chapter?.id == null) {
             setActionError("请先选择一个可写作的章节。");
@@ -1013,6 +1022,8 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                         aiEnabled={aiEnabled}
                         onRunConsistencyCheck={handleRunConsistencyCheck}
                         onSyncBible={handleSyncBible}
+                        exportEnabled={exportEnabled}
+                        onOpenExport={handleOpenExport}
                         jobsBadge={
                             <BookJobsBadge
                                 bookId={bookId}
@@ -1218,6 +1229,22 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                 onLocateIssue={handleLocateIssue}
                                 onJobCreated={() =>
                                     setReviewRefresh((value) => value + 1)
+                                }
+                                exportEnabled={exportEnabled}
+                                exportFormats={exportFormats}
+                                linkedReaderItemId={
+                                    book.linked_reader_item_id ?? null
+                                }
+                                onReaderItemLinked={(readerItemId) =>
+                                    setBook((current) =>
+                                        current
+                                            ? {
+                                                  ...current,
+                                                  linked_reader_item_id:
+                                                      readerItemId,
+                                              }
+                                            : current,
+                                    )
                                 }
                             />
                         ) : null}

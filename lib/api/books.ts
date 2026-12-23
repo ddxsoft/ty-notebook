@@ -1222,3 +1222,111 @@ export async function updateConsistencyIssue(
         "更新问题状态失败",
     );
 }
+
+// ---------------------------------------------------------------------------
+// v0.4.0 M4: export jobs, authenticated downloads and reader publish
+// ---------------------------------------------------------------------------
+
+export type ExportFormat = "markdown_zip" | "epub" | "pdf" | "docx";
+export type PdfPageSize = "A4" | "B5" | "6x9in";
+export type CitationMode = "endnotes" | "chapter_notes" | "inline";
+
+export interface ExportOptions {
+    include_statuses?: string[] | null;
+    auto_number_chapters?: boolean;
+    normalize_typography?: boolean;
+    normalize_punctuation?: boolean;
+    citation_mode?: CitationMode;
+    pdf_page_size?: PdfPageSize;
+    include_cover?: boolean;
+    include_toc?: boolean;
+    create_export_snapshot?: boolean;
+}
+
+export interface PublishToReaderOptions {
+    includeStatuses?: string[] | null;
+    autoNumberChapters?: boolean;
+    normalizeTypography?: boolean;
+    citationMode?: CitationMode;
+}
+
+export interface PublishToReaderResponse {
+    reader_item_id: number;
+    created: boolean;
+    total_chapters: number;
+    total_blocks: number;
+    inherited_translations: number;
+}
+
+function filenameFromDisposition(disposition: string | null): string | null {
+    if (!disposition) {
+        return null;
+    }
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    if (encoded?.[1]) {
+        try {
+            return decodeURIComponent(encoded[1].trim());
+        } catch {
+            return encoded[1].trim();
+        }
+    }
+    const quoted = /filename="?([^";]+)"?/i.exec(disposition);
+    return quoted?.[1]?.trim() ?? null;
+}
+
+/**
+ * Download an export artifact through an authenticated fetch and a Blob URL.
+ * A bare `<a href="/api/backend/...">` would hit the API without the Bearer
+ * token and fail with 401.
+ */
+export async function downloadBookExport(
+    bookId: number,
+    jobId: number,
+    fallbackFilename?: string,
+): Promise<string> {
+    const response = await fetch(
+        `${BACKEND_URL}/books/${bookId}/exports/${jobId}/download`,
+        { headers: getAuthHeaders() },
+    );
+    if (!response.ok) {
+        throw new Error(await readApiError(response, "下载导出文件失败"));
+    }
+    const blob = await response.blob();
+    const filename =
+        filenameFromDisposition(response.headers.get("Content-Disposition")) ||
+        fallbackFilename ||
+        `book-${bookId}-${jobId}`;
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        anchor.rel = "noopener";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
+    return filename;
+}
+
+export async function publishBookToReader(
+    bookId: number,
+    options: PublishToReaderOptions = {},
+): Promise<PublishToReaderResponse> {
+    return requestJson<PublishToReaderResponse>(
+        `/books/${bookId}/publish-to-reader`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify({
+                include_statuses: options.includeStatuses ?? null,
+                auto_number_chapters: options.autoNumberChapters ?? true,
+                normalize_typography: options.normalizeTypography ?? true,
+                citation_mode: options.citationMode ?? "inline",
+            }),
+        },
+        "发布到阅读器失败",
+    );
+}
