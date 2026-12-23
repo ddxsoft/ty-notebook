@@ -146,6 +146,11 @@ def main() -> int:
                 ],
             )
 
+        # Only the disposable role requires password authentication.
+        hba = pgdata / "pg_hba.conf"
+        hba.write_bytes(f"host all {role} 127.0.0.1/32 scram-sha-256\n".encode() + hba.read_bytes())
+        _psql(bin_path=bin_path,port=port,user="postgres",database="postgres",sql=["SELECT pg_reload_conf()"])
+
         def url_for(database: str) -> str:
             return f"postgresql+asyncpg://{role}:{password}@127.0.0.1:{port}/{database}"
 
