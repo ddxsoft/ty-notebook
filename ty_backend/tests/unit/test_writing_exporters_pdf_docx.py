@@ -145,6 +145,26 @@ async def test_pdf_html_builder_embeds_print_css_page_size_and_escapes_script(
     assert ".katex" in html
     assert "<script" not in html
     assert "&lt;script&gt;" in html
+    assert 'href="#ref-1"' in html
+    assert "bibliography.xhtml" not in html
+
+
+async def test_pdf_html_builder_inlines_katex_js_render_script(session_maker):
+    compiled = await _seed_compiled(
+        session_maker,
+        body="公式 $x_1$ 与数组 arr[0]。\n\n$$\n\\sigma = E\\varepsilon\n$$\n\n引用[citation:12]。",
+    )
+    html = build_print_html(
+        compiled,
+        ExportOptions(pdf_page_size="A4"),
+        katex_css_inline=".katex { font-family: KaTeX_Main; }",
+        katex_js_inline="window.katex = { render: function() {} };",
+    )
+    assert "window.katex" in html
+    assert "katex.render(" in html
+    assert 'href="#ref-1"' in html
+    assert "arr[0]" in html
+    assert "#ref-0" not in html
 
 
 # ---------------------------------------------------------------------------

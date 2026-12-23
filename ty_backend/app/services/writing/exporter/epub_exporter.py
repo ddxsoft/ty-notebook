@@ -57,7 +57,13 @@ a.citation { text-decoration: none; vertical-align: super; font-size: 0.75em; }
 """
 
 
-def _inline_html(text: str, *, math: bool = False) -> str:
+def _inline_html(
+    text: str,
+    *,
+    math: bool = False,
+    citation_href_prefix: str | None = None,
+    max_citation_index: int = 0,
+) -> str:
     """Render one line of inline Markdown, escaping every literal character."""
     code_store: list[str] = []
 
@@ -92,13 +98,16 @@ def _inline_html(text: str, *, math: bool = False) -> str:
     escaped = html.escape(protected)
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
     escaped = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", escaped)
-    escaped = _CITATION_RE.sub(
-        lambda match: (
-            f'<a class="citation" href="bibliography.xhtml#ref-{match.group(1)}">'
-            f"[{match.group(1)}]</a>"
-        ),
-        escaped,
-    )
+    if citation_href_prefix and max_citation_index > 0:
+
+        def replace_citation(match: re.Match[str]) -> str:
+            number = int(match.group(1))
+            if 1 <= number <= max_citation_index:
+                href = html.escape(f"{citation_href_prefix}{number}", quote=True)
+                return f'<a class="citation" href="{href}">[{number}]</a>'
+            return match.group(0)
+
+        escaped = _CITATION_RE.sub(replace_citation, escaped)
     for index, code in enumerate(code_store):
         escaped = escaped.replace(
             _CODE_TOKEN.format(index), f"<code>{html.escape(code)}</code>"
@@ -117,22 +126,49 @@ def _table_cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def _table_html(header: list[str], rows: list[list[str]], *, math: bool) -> str:
-    head = "".join(f"<th>{_inline_html(cell, math=math)}</th>" for cell in header)
+def _table_html(
+    header: list[str],
+    rows: list[list[str]],
+    *,
+    math: bool,
+    citation_href_prefix: str | None = None,
+    max_citation_index: int = 0,
+) -> str:
+    head = "".join(
+        f"<th>{_inline_html(cell, math=math, citation_href_prefix=citation_href_prefix, max_citation_index=max_citation_index)}</th>"
+        for cell in header
+    )
     body = "".join(
         "<tr>"
-        + "".join(f"<td>{_inline_html(cell, math=math)}</td>" for cell in row)
+        + "".join(
+            f"<td>{_inline_html(cell, math=math, citation_href_prefix=citation_href_prefix, max_citation_index=max_citation_index)}</td>"
+            for cell in row
+        )
         + "</tr>"
         for row in rows
     )
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
+def render_markdown_xhtml(
+    markdown: str,
+    *,
+    math: bool = False,
+    citation_href_prefix: str | None = None,
+    max_citation_index: int = 0,
+) -> str:
     """Convert the supported Markdown subset into semantic XHTML."""
     lines = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     output: list[str] = []
     paragraph: list[str] = []
+
+    def inline(text: str) -> str:
+        return _inline_html(
+            text,
+            math=math,
+            citation_href_prefix=citation_href_prefix,
+            max_citation_index=max_citation_index,
+        )
 
     def flush_paragraph() -> None:
         if not paragraph:
@@ -140,7 +176,7 @@ def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
         text = " ".join(part.strip() for part in paragraph if part.strip())
         paragraph.clear()
         if text:
-            output.append(f"<p>{_inline_html(text, math=math)}</p>")
+            output.append(f"<p>{inline(text)}</p>")
 
     index = 0
     while index < len(lines):
@@ -197,9 +233,7 @@ def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
         if heading:
             flush_paragraph()
             level = len(heading.group(1))
-            output.append(
-                f"<h{level}>{_inline_html(heading.group(2), math=math)}</h{level}>"
-            )
+            output.append(f"<h{level}>{inline(heading.group(2))}</h{level}>")
             index += 1
             continue
 
@@ -215,7 +249,15 @@ def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
             while index < len(lines) and lines[index].strip().startswith("|"):
                 rows.append(_table_cells(lines[index].strip()))
                 index += 1
-            output.append(_table_html(header, rows, math=math))
+            output.append(
+                _table_html(
+                    header,
+                    rows,
+                    math=math,
+                    citation_href_prefix=citation_href_prefix,
+                    max_citation_index=max_citation_index,
+                )
+            )
             continue
 
         list_match = _LIST_RE.match(stripped)
@@ -227,7 +269,7 @@ def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
                 item_match = _LIST_RE.match(lines[index].strip())
                 if item_match is None:
                     break
-                items.append(f"<li>{_inline_html(item_match.group(2), math=math)}</li>")
+                items.append(f"<li>{inline(item_match.group(2))}</li>")
                 index += 1
             tag = "ol" if ordered else "ul"
             output.append(f"<{tag}>" + "".join(items) + f"</{tag}>")
@@ -239,10 +281,7 @@ def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
             while index < len(lines) and lines[index].strip().startswith(">"):
                 quoted.append(lines[index].strip().lstrip(">").strip())
                 index += 1
-            output.append(
-                f"<blockquote><p>{_inline_html(' '.join(quoted), math=math)}"
-                "</p></blockquote>"
-            )
+            output.append(f"<blockquote><p>{inline(' '.join(quoted))}</p></blockquote>")
             continue
 
         paragraph.append(raw)
@@ -343,6 +382,7 @@ def export_epub(book: CompiledBook, output_path: str | Path) -> Path:
         spine.append(cover)
         toc_prefix.append(epub.Link("text/cover.xhtml", "封面"))
 
+    citation_mode = str(book.options.citation_mode or "endnotes")
     chapter_items: list[epub.EpubHtml] = []
     chapter_hrefs: list[str] = []
     for index, chapter in enumerate(book.chapters, start=1):
@@ -352,11 +392,33 @@ def export_epub(book: CompiledBook, output_path: str | Path) -> Path:
             file_name=file_name,
             lang=_normalize_language(book.language),
         )
+        if citation_mode == "endnotes":
+            href_prefix: str | None = "bibliography.xhtml#ref-"
+            max_citations = len(book.citations)
+        elif citation_mode == "chapter_notes":
+            href_prefix = "#chap-ref-"
+            max_citations = len(chapter.citations)
+        else:
+            href_prefix = None
+            max_citations = 0
         body = [f"<h1>{html.escape(chapter.display_title)}</h1>"]
-        body.append(render_markdown_xhtml(chapter.content_md))
+        body.append(
+            render_markdown_xhtml(
+                chapter.content_md,
+                citation_href_prefix=href_prefix,
+                max_citation_index=max_citations,
+            )
+        )
         if chapter.note_markdown.strip():
             body.append("<h2>本章注释</h2>")
-            body.append(render_markdown_xhtml(chapter.note_markdown))
+            for note_idx, line in enumerate(
+                chapter.note_markdown.strip().splitlines(), start=1
+            ):
+                if line.strip():
+                    body.append(
+                        f'<p class="bibliography-entry" id="chap-ref-{note_idx}">'
+                        f"{html.escape(line.strip())}</p>"
+                    )
         item.content = _xhtml_document(chapter.display_title, "\n".join(body))
         item.add_link(
             href="../style/book.css", rel="stylesheet", **{"type": "text/css"}
@@ -366,7 +428,7 @@ def export_epub(book: CompiledBook, output_path: str | Path) -> Path:
         chapter_hrefs.append(file_name)
 
     bibliography_item: epub.EpubHtml | None = None
-    if book.citations:
+    if citation_mode == "endnotes" and book.citations:
         bibliography_item = epub.EpubHtml(
             title=book.options.bibliography_title,
             file_name="text/bibliography.xhtml",

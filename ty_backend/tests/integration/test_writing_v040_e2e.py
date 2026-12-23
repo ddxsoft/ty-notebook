@@ -276,20 +276,24 @@ async def test_writing_v040_full_loop(session_maker, tmp_path, check_permission_
         assert scopes == {"book", "space"}
 
         # 3. Consistency check catches the forbidden phrase and dangling handle.
-        consistency_job = await _start_job(
-            app,
-            book_id,
-            {
-                "job_type": "consistency_check",
-                "params": {
-                    "scope": "book",
-                    "chapter_ids": [chapter_one["id"], chapter_two["id"]],
+        with patch(
+            "app.services.writing.consistency_service.get_writing_llm",
+            new=AsyncMock(return_value=None),
+        ):
+            consistency_job = await _start_job(
+                app,
+                book_id,
+                {
+                    "job_type": "consistency_check",
+                    "params": {
+                        "scope": "book",
+                        "chapter_ids": [chapter_one["id"], chapter_two["id"]],
+                    },
                 },
-            },
-        )
-        assert await _execute_book_job(
-            consistency_job["id"], session_maker=session_maker
-        )
+            )
+            assert await _execute_book_job(
+                consistency_job["id"], session_maker=session_maker
+            )
         reports = await _request(
             app, "GET", f"/api/v1/books/{book_id}/consistency-reports"
         )

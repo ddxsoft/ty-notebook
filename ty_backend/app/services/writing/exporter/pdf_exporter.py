@@ -8,8 +8,10 @@ trigger SSRF and a disconnected machine still renders formulas.
 
 from __future__ import annotations
 
+import base64
 import html
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -110,21 +112,82 @@ _HEADER_TEMPLATE = """\
 </div>"""
 
 
-def resolve_katex_css() -> str | None:
-    """Return the locally installed KaTeX stylesheet, if any."""
-    candidates: list[Path] = []
+_FONT_URL_RE = re.compile(r"url\((['\"]?)fonts/([^)'\"]+)\1\)")
+_FONT_MEDIA_TYPES = {
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+}
+_KATEX_RENDER_SCRIPT = """\
+(function () {
+  if (typeof katex === "undefined") { return; }
+  var nodes = document.querySelectorAll(".math, .math-block");
+  for (var i = 0; i < nodes.length; i += 1) {
+    var node = nodes[i];
+    var displayMode = node.classList.contains("math-block");
+    try {
+      katex.render(node.textContent || "", node, {
+        displayMode: displayMode,
+        throwOnError: false,
+        strict: false
+      });
+    } catch (_err) {}
+  }
+})();
+"""
+
+
+def _katex_dist_dirs() -> list[Path]:
+    dirs: list[Path] = []
     override = os.getenv("WRITING_KATEX_CSS_PATH", "").strip()
     if override:
-        candidates.append(Path(override))
-    candidates.append(
-        Path(BASE_DIR).parent
-        / "ty_web"
-        / "node_modules"
-        / "katex"
-        / "dist"
-        / "katex.min.css"
-    )
-    for candidate in candidates:
+        dirs.append(Path(override).parent)
+    dirs.append(Path(BASE_DIR).parent / "ty_web" / "node_modules" / "katex" / "dist")
+    return dirs
+
+
+def _inline_katex_fonts(css: str, dist_dir: Path) -> str:
+    fonts_dir = (dist_dir / "fonts").resolve()
+    if not fonts_dir.is_dir():
+        return css
+
+    def replace(match: re.Match[str]) -> str:
+        rel_name = Path(match.group(2)).name
+        candidate = (fonts_dir / rel_name).resolve()
+        try:
+            candidate.relative_to(fonts_dir)
+        except ValueError:
+            return match.group(0)
+        media = _FONT_MEDIA_TYPES.get(candidate.suffix.lower())
+        if not media or not candidate.is_file():
+            return match.group(0)
+        try:
+            encoded = base64.b64encode(candidate.read_bytes()).decode("ascii")
+        except OSError:
+            return match.group(0)
+        return f'url("data:{media};base64,{encoded}")'
+
+    return _FONT_URL_RE.sub(replace, css)
+
+
+def resolve_katex_css() -> str | None:
+    """Return the locally installed KaTeX stylesheet (with inlined fonts), if any."""
+    for dist_dir in _katex_dist_dirs():
+        candidate = dist_dir / "katex.min.css"
+        try:
+            if candidate.is_file():
+                return _inline_katex_fonts(
+                    candidate.read_text(encoding="utf-8"), dist_dir
+                )
+        except OSError:
+            continue
+    return None
+
+
+def resolve_katex_js() -> str | None:
+    """Return the locally installed KaTeX runtime script, if any."""
+    for dist_dir in _katex_dist_dirs():
+        candidate = dist_dir / "katex.min.js"
         try:
             if candidate.is_file():
                 return candidate.read_text(encoding="utf-8")
@@ -147,9 +210,11 @@ def build_print_html(
     options: ExportOptions | None = None,
     *,
     katex_css_inline: str | None = None,
+    katex_js_inline: str | None = None,
 ) -> str:
     """Build the complete, network-free HTML document printed to PDF."""
     export_options = options or book.options
+    citation_mode = str(export_options.citation_mode or "endnotes")
     page_size = _PAGE_SIZE_CSS.get(str(export_options.pdf_page_size), "A4")
     css = _PRINT_CSS.replace("__PAGE_SIZE__", page_size)
     stylesheet = katex_css_inline
@@ -157,6 +222,9 @@ def build_print_html(
         stylesheet = resolve_katex_css()
     if stylesheet:
         css = f"{css}\n{stylesheet}"
+    katex_js = katex_js_inline
+    if katex_js is None and katex_css_inline is None:
+        katex_js = resolve_katex_js()
 
     parts: list[str] = []
     if export_options.include_cover:
@@ -175,18 +243,39 @@ def build_print_html(
         parts.append(_toc_html(book))
 
     for index, chapter in enumerate(book.chapters, start=1):
+        if citation_mode == "endnotes":
+            href_prefix: str | None = "#ref-"
+            max_citations = len(book.citations)
+        elif citation_mode == "chapter_notes":
+            href_prefix = f"#chap-{index}-ref-"
+            max_citations = len(chapter.citations)
+        else:
+            href_prefix = None
+            max_citations = 0
         block = [
             f'<section class="chapter" id="chapter-{index}">',
             f"<h1>{html.escape(chapter.display_title)}</h1>",
-            render_markdown_xhtml(chapter.content_md, math=True),
+            render_markdown_xhtml(
+                chapter.content_md,
+                math=True,
+                citation_href_prefix=href_prefix,
+                max_citation_index=max_citations,
+            ),
         ]
         if chapter.note_markdown.strip():
             block.append("<h2>本章注释</h2>")
-            block.append(render_markdown_xhtml(chapter.note_markdown, math=True))
+            for note_idx, line in enumerate(
+                chapter.note_markdown.strip().splitlines(), start=1
+            ):
+                if line.strip():
+                    block.append(
+                        f'<p class="bibliography-entry" id="chap-{index}-ref-{note_idx}">'
+                        f"{html.escape(line.strip())}</p>"
+                    )
         block.append("</section>")
         parts.append("\n".join(block))
 
-    if book.citations:
+    if citation_mode == "endnotes" and book.citations:
         entries = "".join(
             f'<p class="bibliography-entry" id="ref-{citation.index}">'
             f"{html.escape(bibliography_line(citation))}</p>"
@@ -198,12 +287,22 @@ def build_print_html(
             f"{entries}</section>"
         )
 
+    scripts = ""
+    if katex_js:
+        safe_katex_js = katex_js.replace("</script", "<\\/script")
+        scripts = (
+            f"<script>{safe_katex_js}</script><script>{_KATEX_RENDER_SCRIPT}</script>"
+        )
+
     lang = html.escape(str(book.language or "zh-CN"), quote=True)
     return (
         "<!doctype html>\n"
         f'<html lang="{lang}"><head><meta charset="utf-8" />'
         f"<title>{html.escape(book.title)}</title>"
-        f"<style>{css}</style></head><body>" + "\n".join(parts) + "</body></html>"
+        f"<style>{css}</style></head><body>"
+        + "\n".join(parts)
+        + scripts
+        + "</body></html>"
     )
 
 
@@ -259,4 +358,5 @@ __all__ = [
     "build_print_html",
     "export_pdf",
     "resolve_katex_css",
+    "resolve_katex_js",
 ]

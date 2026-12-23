@@ -162,7 +162,7 @@ export function BookExportPanel({
     const [pdfPageSize, setPdfPageSize] = React.useState<PdfPageSize>("A4");
     const [citationMode, setCitationMode] =
         React.useState<CitationMode>("endnotes");
-    const [onlyFinished, setOnlyFinished] = React.useState(true);
+    const [onlyFinished, setOnlyFinished] = React.useState(false);
     const [autoNumber, setAutoNumber] = React.useState(true);
     const [normalizeTypography, setNormalizeTypography] =
         React.useState(true);
@@ -206,6 +206,32 @@ export function BookExportPanel({
             cancelled = true;
         };
     }, [bookId, refreshToken, reloadToken]);
+
+    const hasActiveJobs = jobs.some(
+        (job) => job.status === "queued" || job.status === "running",
+    );
+
+    React.useEffect(() => {
+        if (!hasActiveJobs) {
+            return;
+        }
+        let cancelled = false;
+        const timer = setInterval(() => {
+            getBookJobs(bookId, { jobType: "export_book", limit: 10 })
+                .then((items) => {
+                    if (!cancelled) {
+                        setJobs(items);
+                    }
+                })
+                .catch(() => {
+                    // Keep showing the last known list while polling.
+                });
+        }, 2000);
+        return () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+    }, [bookId, hasActiveJobs]);
 
     const reportError = React.useCallback(
         (message: string) => {

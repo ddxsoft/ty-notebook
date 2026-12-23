@@ -158,6 +158,7 @@ async def test_markdown_zip_exporter_produces_quarto_compatible_archive(
     for name in names:
         if name.endswith(".md") and name[0].isdigit():
             assert name in quarto
+    assert "bibliography.md" in quarto
     assert book_json["title"] == compiled.title
     assert [item["file"] for item in book_json["chapters"]][2] == "03-ch-01.md"
     assert "@article{" in references
@@ -288,3 +289,51 @@ async def test_epub_exporter_escapes_html_injection_in_title_and_body(
     assert "<img" not in lowered
     assert "&lt;script&gt;" in html
     assert "&lt;img" in html
+
+
+async def test_epub_chapter_notes_avoids_bibliography_and_ignores_invalid_brackets(
+    session_maker, tmp_path
+):
+    async with session_maker() as session:
+        session.add(make_book(language="zh-CN"))
+        session.add_all(
+            [
+                make_chapter(
+                    1,
+                    chapter_key="ch-01",
+                    order_index=0,
+                    title="导论",
+                    status="final",
+                    content_md="引用[citation:12]，数组元素 arr[0] 与越界[99]。",
+                ),
+                make_source(
+                    1,
+                    chapter_id=None,
+                    source_type="local_document",
+                    source_ref_id="12",
+                    citation_key="12",
+                    title="本地文档甲",
+                    locator={"page_start": 12},
+                ),
+            ]
+        )
+        await session.commit()
+        book = await session.get(Book, 1)
+        compiled = await compile_book(
+            session, book, ExportOptions(citation_mode="chapter_notes")
+        )
+
+    output = tmp_path / "chapter-notes.epub"
+    export_epub(compiled, output)
+    read_back = epub.read_epub(str(output))
+    assert "参考文献" not in _toc_titles(read_back.toc)
+    html = "".join(
+        item.get_content().decode("utf-8")
+        for item in read_back.get_items_of_type(ebooklib.ITEM_DOCUMENT)
+    )
+    assert 'href="#chap-ref-1"' in html
+    assert 'id="chap-ref-1"' in html
+    assert "bibliography.xhtml" not in html
+    assert "arr[0]" in html
+    assert "#chap-ref-0" not in html
+    assert "#chap-ref-99" not in html

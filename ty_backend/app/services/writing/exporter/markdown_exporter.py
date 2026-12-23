@@ -64,6 +64,8 @@ def _quarto_config(book: CompiledBook, chapter_files: list[str]) -> str:
         "  chapters:",
     ]
     lines.extend(f"    - {name}" for name in chapter_files)
+    if book.bibliography_markdown:
+        lines.append("    - bibliography.md")
     lines.extend(
         [
             "",

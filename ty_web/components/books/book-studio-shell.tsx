@@ -240,7 +240,11 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                 }
                 setAiEnabled(status ? status.ai_enabled : true);
                 setExportEnabled(status ? status.export_enabled : true);
-                setExportFormats(status ? status.export_formats ?? [] : []);
+                setExportFormats(
+                    status
+                        ? (status.export_formats ?? [])
+                        : ["markdown_zip", "epub"],
+                );
                 setBook(loadedBook);
                 setOutline(tree);
                 setBookMetaForm({

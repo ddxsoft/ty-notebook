@@ -277,8 +277,8 @@ async def test_lifespan_initializes_and_closes_zenkb_client():
 
     with (
         patch(
-            "app.app.create_db_and_tables",
-            new=async_marker("create_db_and_tables"),
+            "app.app.verify_database_startup",
+            new=async_marker("verify_database_startup"),
         ),
         patch(
             "app.app.setup_checkpointer_tables",
@@ -305,7 +305,7 @@ async def test_lifespan_initializes_and_closes_zenkb_client():
             events.append("yield")
 
     assert events == [
-        "create_db_and_tables",
+        "verify_database_startup",
         "setup_checkpointer_tables",
         "setup_memory_store_tables",
         "init_zenkb_client",

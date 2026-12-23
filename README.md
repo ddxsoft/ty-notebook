@@ -6,7 +6,7 @@ Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个
 
 v0.4.0 完成书籍写作工作台（M1–M4）与正式封版：
 
-- **创作基座（M1）**：书架、书籍元数据、多级大纲（卷/章/节/附录）、Markdown 正文、版本冲突检测与自动/手动快照，`books.artifact_path` 等字段由迁移 `e0f1a2b3c4d5` 一次建好。
+- **创作基座（M1）**：书架、书籍元数据、多级大纲（卷/章/节/附录）、Markdown 正文、版本冲突检测与自动/手动快照，`book_jobs.artifact_path` 等字段由迁移 `e0f1a2b3c4d5` 一次建好。
 - **真相库与文风（M2）**：双模实体库（非虚构 5 类 / 小说 5 类）、本书覆盖空间的两级术语表、文风指南、划词 Inline Diff 与 AI 伴写抽屉。
 - **素材、提案与一致性（M3）**：阅读器/ZenKB/本地资料跨模块入素材箱，HITL 待审提案审批，规则 + LLM 一致性体检，Celery 后台任务与阶段进度。
 - **出版编译（M4）**：新增 `CompiledBook` 预编译流水线（占位符保护的中英排版、章节编号、状态过滤、双源引用去重与 BibTeX），以及 Markdown/Quarto ZIP、EPUB3、离线 KaTeX 印刷级 PDF、可选 DOCX 四种导出器。PDF 由 Celery 异步渲染，Playwright 路由层拒绝一切 `http(s)` 外链，断网也能排版公式；下载接口先鉴权再 `resolve_safe_export_path` 校验，杜绝目录穿越与跨书/跨空间访问。

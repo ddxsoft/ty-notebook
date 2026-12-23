@@ -149,6 +149,7 @@ describe("M4 export drawer and reader publish", () => {
                 params: expect.objectContaining({
                     format: "epub",
                     pdf_page_size: "6x9in",
+                    include_statuses: null,
                 }),
             }),
         )
@@ -273,5 +274,32 @@ describe("M4 export drawer and reader publish", () => {
         expect(
             screen.getByRole("button", { name: "发布到阅读器预览" }),
         ).not.toBeDisabled()
+    })
+
+    it("polls active export jobs until they complete and reveal the download button", async () => {
+        vi.mocked(api.getBookJobs)
+            .mockResolvedValueOnce([
+                {
+                    ...EXPORT_JOB,
+                    status: "running",
+                    progress_current: 1,
+                    progress_total: 3,
+                    result_payload: { format: "epub" },
+                },
+            ])
+            .mockResolvedValue([EXPORT_JOB])
+
+        renderDrawer()
+        await openExportTab()
+
+        expect(await screen.findByText("导出中 1/3")).toBeInTheDocument()
+        expect(
+            await screen.findByRole(
+                "button",
+                { name: "下载 研学与著书-1-20261223.epub" },
+                { timeout: 4000 },
+            ),
+        ).toBeInTheDocument()
+        expect(vi.mocked(api.getBookJobs).mock.calls.length).toBeGreaterThanOrEqual(2)
     })
 })

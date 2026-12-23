@@ -430,3 +430,35 @@ async def test_publish_to_reader_returns_503_when_reader_disabled(
         assert response.status_code == 503, response.text
         items = (await session.execute(select(ReaderItem))).scalars().all()
         assert items == []
+
+
+async def test_create_export_job_validates_format_before_enqueuing(session_maker):
+    async with session_maker() as session:
+        await _seed(session)
+        app = _app(session)
+
+        with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
+            unknown = await _request(
+                app,
+                "POST",
+                "/api/v1/books/1/jobs",
+                json={"job_type": "export_book", "params": {"format": "mobi"}},
+            )
+            assert unknown.status_code == 400, unknown.text
+            task.delay.assert_not_called()
+
+        with (
+            patch(
+                "app.routes.writing_jobs_routes.list_available_export_formats",
+                return_value=["markdown_zip", "epub"],
+            ),
+            patch("app.routes.writing_jobs_routes.run_book_job_task") as task,
+        ):
+            unavailable = await _request(
+                app,
+                "POST",
+                "/api/v1/books/1/jobs",
+                json={"job_type": "export_book", "params": {"format": "docx"}},
+            )
+            assert unavailable.status_code == 503, unavailable.text
+            task.delay.assert_not_called()

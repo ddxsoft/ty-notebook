@@ -27,7 +27,11 @@ from app.schemas.writing import (
     ConsistencyIssueUpdate,
     ConsistencyReportRead,
 )
-from app.services.writing.exporter.export_service import resolve_safe_export_path
+from app.services.writing.exporter.export_service import (
+    list_available_export_formats,
+    resolve_safe_export_path,
+)
+from app.services.writing.exporter.models import EXPORT_FORMATS
 from app.tasks.celery_tasks.writing_tasks import run_book_job_task
 from app.users import current_active_user
 from app.utils.rbac import check_permission
@@ -150,6 +154,19 @@ async def create_book_job(
     # Export-only installs keep working with the AI switch off, and vice versa.
     if job_type == "export_book":
         await _require_writing_export_enabled()
+        params = dict(payload.params or {})
+        export_format = str(
+            params.get("format") or params.get("export_format") or "markdown_zip"
+        ).lower()
+        if export_format not in EXPORT_FORMATS:
+            raise HTTPException(
+                status_code=400, detail=f"Unknown export format: {export_format}"
+            )
+        if export_format not in list_available_export_formats():
+            raise HTTPException(
+                status_code=503,
+                detail=f"Export format {export_format!r} is not available on this host",
+            )
     elif job_type in AI_JOB_TYPES:
         await _require_writing_ai_enabled()
 
