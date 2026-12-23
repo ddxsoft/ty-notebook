@@ -5,19 +5,10 @@ import Link from "next/link"
 import {
     AlertTriangle,
     ArrowLeft,
-    Bookmark,
-    BookmarkCheck,
     BookOpen,
     Check,
-    ChevronLeft,
     Loader2,
-    Maximize2,
-    Minimize2,
-    PanelLeftClose,
-    PanelLeftOpen,
     RefreshCw,
-    Sparkles,
-    X,
 } from "lucide-react"
 import {
     BilingualCanvas,
@@ -30,7 +21,17 @@ import {
     type CompanionPendingExcerpt,
     type CompanionTab,
 } from "@/components/reader/reader-companion-drawer"
-import { TranslationSettingsPopover } from "@/components/reader/translation-settings-popover"
+import {
+    ReaderInlineEmpty,
+    ReaderInlineError,
+    ReaderInlineLoading,
+    ReaderStateCard,
+    ReaderSyncBanners,
+} from "@/components/reader/reader-status-cards"
+import {
+    ReaderToolbar,
+    type ReaderFontSize,
+} from "@/components/reader/reader-toolbar"
 import { Button } from "@/components/ui/button"
 import {
     getTranslationStatus,
@@ -51,7 +52,7 @@ import {
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-type FontSize = "S" | "M" | "L"
+type FontSize = ReaderFontSize
 type SaveState = "idle" | "pending" | "saving" | "saved" | "error"
 
 interface PendingLocate {
@@ -73,29 +74,6 @@ const FONT_CLASSES: Record<FontSize, string> = {
     M: "text-[17px] leading-8",
     L: "text-[19px] leading-9",
 }
-
-const VIEW_MODE_OPTIONS: Array<{
-    value: ReaderViewMode
-    label: string
-    title: string
-}> = [
-    { value: "original", label: "原文", title: "仅显示原文" },
-    {
-        value: "side-by-side",
-        label: "左右对照",
-        title: "原文与译文逐段左右对齐",
-    },
-    {
-        value: "interleaved",
-        label: "段间交错",
-        title: "原文在上，译文紧贴其下",
-    },
-    {
-        value: "translation-only",
-        label: "仅译文",
-        title: "单栏仅显示译文，代码与公式保留原文",
-    },
-]
 
 function isTranslationStyle(value: unknown): value is TranslationStyle {
     return value === "standard" || value === "academic" || value === "literal"
@@ -119,35 +97,6 @@ function flattenChapters(
         flattenChapters(node.children ?? [], result)
     }
     return result
-}
-
-function stringMeta(
-    metadata: Record<string, unknown> | null | undefined,
-    key: string,
-): string | null {
-    const value = metadata?.[key]
-    return typeof value === "string" && value.trim() ? value : null
-}
-
-function sourceBadge(item: ReaderItem): string {
-    if (item.source_type === "zenkb") {
-        const collection = stringMeta(item.item_metadata, "collection_title")
-        return collection ? `ZenKB · ${collection}` : "ZenKB"
-    }
-    if (item.source_type === "web_url" || item.format === "html") {
-        return "网页文章"
-    }
-    if (item.source_type === "local_document") return "本地文档"
-    switch (item.format.toLowerCase()) {
-        case "epub":
-            return "EPUB"
-        case "pdf":
-            return "PDF"
-        case "markdown":
-            return "Markdown"
-        default:
-            return item.format.toUpperCase()
-    }
 }
 
 function parsePositiveInt(value: string | null): number | null {
@@ -247,6 +196,7 @@ export function ReaderShell({
     const tocParamKeyRef = React.useRef<string | null>(null)
     const tocRefreshTimerRef = React.useRef<number | null>(null)
 
+    const translationStatusLoaded = translationStatus !== null
     const translationReady = Boolean(
         translationStatus?.enabled && translationStatus?.ready,
     )
@@ -268,6 +218,12 @@ export function ReaderShell({
         effectiveMode === "original"
             ? "original"
             : `${targetLang}:${translationStyle}`
+    const blocksRef = React.useRef<ReaderBlockRead[]>(blocks)
+    blocksRef.current = blocks
+    const blockIdsKey = React.useMemo(
+        () => blocks.map((block) => block.id).join(","),
+        [blocks],
+    )
 
     React.useEffect(() => {
         function handleResize() {
@@ -394,7 +350,21 @@ export function ReaderShell({
         const timer = window.setInterval(() => {
             void getReaderItem(itemId)
                 .then((next) => {
-                    if (!cancelled) setItem(next)
+                    if (cancelled) return
+                    setItem((previous) => {
+                        if (
+                            previous &&
+                            previous.id === next.id &&
+                            previous.parse_status === next.parse_status &&
+                            previous.parse_error === next.parse_error &&
+                            previous.updated_at === next.updated_at &&
+                            previous.total_chapters === next.total_chapters &&
+                            previous.total_blocks === next.total_blocks
+                        ) {
+                            return previous
+                        }
+                        return next
+                    })
                 })
                 .catch(() => undefined)
         }, 1500)
@@ -541,7 +511,12 @@ export function ReaderShell({
     ])
 
     React.useEffect(() => {
-        if (!itemId || currentChapterId === null || !itemReady) {
+        if (
+            !itemId ||
+            currentChapterId === null ||
+            !itemReady ||
+            !translationStatusLoaded
+        ) {
             return
         }
         let cancelled = false
@@ -632,6 +607,7 @@ export function ReaderShell({
         itemReady,
         targetLang,
         translationQueryKey,
+        translationStatusLoaded,
         translationStyle,
     ])
 
@@ -664,7 +640,12 @@ export function ReaderShell({
     // Re-fetch TOC progress dots whenever the effective language/style changes
     // or the reader moves from original into a bilingual mode.
     React.useEffect(() => {
-        if (!itemId || !itemReady || contentLoading) {
+        if (
+            !itemId ||
+            !itemReady ||
+            contentLoading ||
+            !translationStatusLoaded
+        ) {
             return
         }
         const key =
@@ -700,6 +681,7 @@ export function ReaderShell({
         itemId,
         itemReady,
         targetLang,
+        translationStatusLoaded,
         translationStyle,
     ])
 
@@ -707,7 +689,7 @@ export function ReaderShell({
         const root = scrollRef.current
         if (
             !root ||
-            blocks.length === 0 ||
+            !blockIdsKey ||
             blockLoading ||
             typeof IntersectionObserver === "undefined"
         ) {
@@ -748,7 +730,7 @@ export function ReaderShell({
             observer.observe(node)
         })
         return () => observer.disconnect()
-    }, [blockLoading, blocks])
+    }, [blockIdsKey, blockLoading])
 
     const currentChapter = React.useMemo(
         () =>
@@ -994,6 +976,7 @@ export function ReaderShell({
     }, [])
 
     const progressPercent = React.useMemo(() => {
+        const currentBlocks = blocksRef.current
         if (
             currentChapterId === null ||
             activeBlockId === null ||
@@ -1002,18 +985,18 @@ export function ReaderShell({
         ) {
             return 0
         }
-        const blockIndex = blocks.findIndex(
+        const blockIndex = currentBlocks.findIndex(
             (block) => block.id === activeBlockId,
         )
-        const withinChapter = blocks.length
-            ? (Math.max(0, blockIndex) + 1) / blocks.length
+        const withinChapter = currentBlocks.length
+            ? (Math.max(0, blockIndex) + 1) / currentBlocks.length
             : 1
         const percent =
             ((currentChapterIndex + withinChapter) / flatChapters.length) * 100
         return Math.round(Math.min(100, Math.max(0.1, percent)) * 10) / 10
     }, [
         activeBlockId,
-        blocks,
+        blockIdsKey,
         currentChapterId,
         currentChapterIndex,
         flatChapters.length,
@@ -1025,7 +1008,7 @@ export function ReaderShell({
             currentChapterId === null ||
             activeBlockId === null ||
             blockLoading ||
-            !blocks.some((block) => block.id === activeBlockId)
+            !blocksRef.current.some((block) => block.id === activeBlockId)
         ) {
             return
         }
@@ -1062,8 +1045,8 @@ export function ReaderShell({
         }
     }, [
         activeBlockId,
+        blockIdsKey,
         blockLoading,
-        blocks,
         currentChapterId,
         effectiveMode,
         fontSize,
@@ -1408,279 +1391,43 @@ export function ReaderShell({
             />
 
             <div className="flex min-w-0 flex-1 flex-col">
-                <div className="shrink-0 border-b border-border/50 bg-background/45 px-3 py-3 backdrop-blur sm:px-5">
-                    <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-2 rounded-[1.75rem] border border-border/70 bg-card/90 px-3 py-2 shadow-[0_10px_28px_rgba(44,35,26,0.08)] sm:rounded-full">
-                        <Link
-                            href="/reader"
-                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-background/70 px-3 text-xs font-semibold text-muted-foreground transition hover:text-foreground"
-                        >
-                            <ChevronLeft className="h-3.5 w-3.5" />
-                            书库
-                        </Link>
-                        <div className="min-w-0 flex-1 basis-40">
-                            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                                <span className="truncate font-medium text-foreground/85">
-                                    {item.title}
-                                </span>
-                                {currentChapter && (
-                                    <>
-                                        <span className="text-border">/</span>
-                                        <span className="truncate text-primary/80">
-                                            {currentChapter.title}
-                                        </span>
-                                    </>
-                                )}
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
-                                    {sourceBadge(item)}
-                                </span>
-                                {item.author && (
-                                    <span className="max-w-[150px] truncate text-[10px] text-muted-foreground">
-                                        {item.author}
-                                    </span>
-                                )}
-                            </div>
-                        </div>
+                <ReaderToolbar
+                    item={item}
+                    currentChapter={currentChapter}
+                    currentChapterId={currentChapterId}
+                    effectiveMode={effectiveMode}
+                    translationReady={translationReady}
+                    targetLang={targetLang}
+                    translationStyle={translationStyle}
+                    translationStatus={translationStatus}
+                    fontSize={fontSize}
+                    activeBlockId={activeBlockId}
+                    isCurrentBlockBookmarked={isCurrentBlockBookmarked}
+                    tocOpen={tocOpen}
+                    companionOpen={companionOpen}
+                    focusMode={focusMode}
+                    onViewModeChange={handleViewModeChange}
+                    onTargetLangChange={handleTargetLangChange}
+                    onStyleChange={handleStyleChange}
+                    onFontSizeChange={setFontSize}
+                    onToggleBookmark={handleToggleBookmark}
+                    onToggleToc={() => setTocOpen((value) => !value)}
+                    onToggleCompanion={() => setCompanionOpen((value) => !value)}
+                    onFocusModeChange={onFocusModeChange}
+                    onRefreshAfterJob={() => {
+                        void refreshAfterJob()
+                    }}
+                />
 
-                        <div
-                            role="group"
-                            aria-label="阅读视图模式"
-                            className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-border/60 bg-background/55 p-1"
-                        >
-                            {VIEW_MODE_OPTIONS.map((option) => {
-                                const disabled =
-                                    option.value !== "original" &&
-                                    !translationReady
-                                return (
-                                    <button
-                                        key={option.value}
-                                        type="button"
-                                        onClick={() =>
-                                            handleViewModeChange(option.value)
-                                        }
-                                        disabled={disabled}
-                                        aria-pressed={
-                                            effectiveMode === option.value
-                                        }
-                                        title={
-                                            disabled
-                                                ? "翻译引擎未就绪，当前保持原文模式"
-                                                : option.title
-                                        }
-                                        className={cn(
-                                            "shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition",
-                                            effectiveMode === option.value
-                                                ? "bg-primary text-primary-foreground shadow-sm"
-                                                : disabled
-                                                  ? "cursor-not-allowed text-muted-foreground/45"
-                                                  : "text-muted-foreground hover:text-foreground",
-                                        )}
-                                    >
-                                        {option.label}
-                                    </button>
-                                )
-                            })}
-                        </div>
-
-                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-                            <button
-                                type="button"
-                                onClick={() =>
-                                    setCompanionOpen((value) => !value)
-                                }
-                                aria-label={
-                                    companionOpen
-                                        ? "收起伴读抽屉"
-                                        : "展开伴读抽屉"
-                                }
-                                aria-pressed={companionOpen}
-                                title={
-                                    companionOpen
-                                        ? "收起伴读抽屉"
-                                        : "展开伴读：AI 伴读、阅读笔记、术语与任务"
-                                }
-                                className={cn(
-                                    "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold transition",
-                                    companionOpen
-                                        ? "border-primary/40 bg-primary/15 text-primary"
-                                        : "border-border/60 bg-background/55 text-muted-foreground hover:text-foreground",
-                                )}
-                            >
-                                <Sparkles className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">伴读</span>
-                            </button>
-                            <TranslationSettingsPopover
-                                itemId={item.id}
-                                chapterId={currentChapterId}
-                                targetLang={targetLang}
-                                style={translationStyle}
-                                onTargetLangChange={handleTargetLangChange}
-                                onStyleChange={handleStyleChange}
-                                translationStatus={translationStatus}
-                                isPdf={item.format.toLowerCase() === "pdf"}
-                                onJobCompleted={() => {
-                                    void refreshAfterJob()
-                                }}
-                                onJobCancelled={() => {
-                                    void refreshAfterJob()
-                                }}
-                            />
-                            <div className="flex items-center rounded-full border border-border/60 bg-background/55 p-0.5">
-                                {(["S", "M", "L"] as const).map((size) => (
-                                    <button
-                                        key={size}
-                                        type="button"
-                                        onClick={() => setFontSize(size)}
-                                        aria-pressed={fontSize === size}
-                                        title={`字号 ${size}`}
-                                        className={cn(
-                                            "h-7 min-w-7 rounded-full px-1.5 text-[11px] font-bold transition",
-                                            fontSize === size
-                                                ? "bg-primary text-primary-foreground shadow-sm"
-                                                : "text-muted-foreground hover:text-foreground",
-                                        )}
-                                    >
-                                        {size}
-                                    </button>
-                                ))}
-                            </div>
-                            <button
-                                type="button"
-                                onClick={handleToggleBookmark}
-                                disabled={activeBlockId === null}
-                                aria-label={
-                                    isCurrentBlockBookmarked
-                                        ? "取消当前段书签"
-                                        : "添加当前段书签"
-                                }
-                                title={
-                                    isCurrentBlockBookmarked
-                                        ? "取消当前段书签"
-                                        : "添加当前段书签"
-                                }
-                                className={cn(
-                                    "inline-flex h-8 w-8 items-center justify-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-40",
-                                    isCurrentBlockBookmarked
-                                        ? "border-primary/40 bg-primary/15 text-primary"
-                                        : "border-border/60 bg-background/55 text-muted-foreground hover:text-foreground",
-                                )}
-                            >
-                                {isCurrentBlockBookmarked ? (
-                                    <BookmarkCheck className="h-4 w-4" />
-                                ) : (
-                                    <Bookmark className="h-4 w-4" />
-                                )}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setTocOpen((value) => !value)}
-                                aria-label={tocOpen ? "收起目录" : "展开目录"}
-                                aria-pressed={tocOpen}
-                                title={tocOpen ? "收起目录" : "展开目录"}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-border/60 bg-background/55 text-muted-foreground transition hover:text-foreground"
-                            >
-                                {tocOpen ? (
-                                    <PanelLeftClose className="h-4 w-4" />
-                                ) : (
-                                    <PanelLeftOpen className="h-4 w-4" />
-                                )}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() =>
-                                    onFocusModeChange(!focusMode)
-                                }
-                                aria-label={
-                                    focusMode ? "退出专注模式" : "进入专注模式"
-                                }
-                                aria-pressed={focusMode}
-                                title={
-                                    focusMode
-                                        ? "退出专注模式"
-                                        : "专注模式：隐藏顶栏"
-                                }
-                                className={cn(
-                                    "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold transition",
-                                    focusMode
-                                        ? "border-primary/40 bg-primary/15 text-primary"
-                                        : "border-border/60 bg-background/55 text-muted-foreground hover:text-foreground",
-                                )}
-                            >
-                                {focusMode ? (
-                                    <Minimize2 className="h-3.5 w-3.5" />
-                                ) : (
-                                    <Maximize2 className="h-3.5 w-3.5" />
-                                )}
-                                <span className="hidden sm:inline">
-                                    {focusMode ? "退出专注" : "专注"}
-                                </span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                {(stale || syncError) && (
-                    <div className="shrink-0 border-b border-amber-400/60 bg-amber-50 px-3 py-2.5 text-amber-900 dark:bg-amber-500/10 dark:text-amber-100 sm:px-5">
-                        {stale && (
-                            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-2 sm:gap-3">
-                                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
-                                <p className="min-w-[220px] flex-1 text-xs font-medium leading-5">
-                                    检测到 ZenKB 源文档已发布新修订版本，可同步最新正文（未修改段落的译文与人工校对将自动保留）
-                                </p>
-                                <button
-                                    type="button"
-                                    onClick={() => void handleSyncRevision()}
-                                    disabled={syncingRevision}
-                                    title={
-                                        latestRevisionId
-                                            ? `最新修订：${latestRevisionId}`
-                                            : undefined
-                                    }
-                                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-background/75 px-3.5 text-[11px] font-semibold text-amber-900 shadow-sm transition hover:bg-background disabled:cursor-not-allowed disabled:opacity-60 dark:text-amber-100"
-                                >
-                                    {syncingRevision ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
-                                        <RefreshCw className="h-3.5 w-3.5" />
-                                    )}
-                                    {syncingRevision
-                                        ? "正在同步…"
-                                        : "同步最新修订"}
-                                </button>
-                            </div>
-                        )}
-                        {syncError && (
-                            <p
-                                className={cn(
-                                    "mx-auto max-w-[1440px] text-[11px] font-medium text-destructive",
-                                    stale && "mt-1.5",
-                                )}
-                            >
-                                {syncError}
-                            </p>
-                        )}
-                    </div>
-                )}
-
-                {syncNotice && (
-                    <div className="shrink-0 border-b border-emerald-500/30 bg-emerald-50 px-3 py-2.5 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200 sm:px-5">
-                        <div className="mx-auto flex max-w-[1440px] items-center gap-2">
-                            <Check className="h-4 w-4 shrink-0" />
-                            <p className="min-w-0 flex-1 text-xs font-medium leading-5">
-                                {syncNotice}
-                            </p>
-                            <button
-                                type="button"
-                                onClick={dismissSyncNotice}
-                                aria-label="关闭同步提示"
-                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition hover:bg-emerald-500/10"
-                            >
-                                <X className="h-3.5 w-3.5" />
-                            </button>
-                        </div>
-                    </div>
-                )}
+                <ReaderSyncBanners
+                    stale={stale}
+                    syncError={syncError}
+                    syncNotice={syncNotice}
+                    syncingRevision={syncingRevision}
+                    latestRevisionId={latestRevisionId}
+                    onSyncRevision={() => void handleSyncRevision()}
+                    onDismissNotice={dismissSyncNotice}
+                />
 
                 <div
                     ref={scrollRef}
@@ -1818,98 +1565,6 @@ export function ReaderShell({
                 onPendingAskConsumed={handlePendingAskConsumed}
                 onPendingExcerptConsumed={handlePendingExcerptConsumed}
             />
-        </div>
-    )
-}
-
-function ReaderInlineLoading({ label }: { label: string }) {
-    return (
-        <div className="mx-auto flex min-h-[50vh] max-w-3xl items-center justify-center gap-2 rounded-[2rem] border border-dashed border-border/70 bg-card/45 px-6 py-14 text-sm text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            {label}
-        </div>
-    )
-}
-
-function ReaderInlineError({
-    message,
-    onRetry,
-}: {
-    message: string
-    onRetry: () => void
-}) {
-    return (
-        <div className="mx-auto flex min-h-[40vh] max-w-3xl flex-col items-center justify-center rounded-[2rem] border border-destructive/25 bg-destructive/[0.035] px-6 py-12 text-center">
-            <AlertTriangle className="h-7 w-7 text-destructive" />
-            <p className="mt-3 max-w-lg text-sm leading-6 text-foreground/85">
-                {message}
-            </p>
-            <Button
-                type="button"
-                variant="outline"
-                className="mt-4 gap-2 rounded-full bg-background/70"
-                onClick={onRetry}
-            >
-                <RefreshCw className="h-4 w-4" />
-                重试
-            </Button>
-        </div>
-    )
-}
-
-function ReaderInlineEmpty({ message }: { message: string }) {
-    return (
-        <div className="mx-auto flex min-h-[32vh] max-w-3xl items-center justify-center rounded-[2rem] border border-dashed border-border/70 bg-card/45 px-6 py-12 text-center text-sm text-muted-foreground">
-            {message}
-        </div>
-    )
-}
-
-function ReaderStateCard({
-    icon,
-    title,
-    description,
-    tone = "default",
-    children,
-}: {
-    icon: React.ReactNode
-    title: string
-    description: string
-    tone?: "default" | "error"
-    children?: React.ReactNode
-}) {
-    return (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4 py-8">
-            <div
-                className={cn(
-                    "w-full max-w-xl rounded-[2.5rem] border bg-card/85 p-8 text-center shadow-[0_24px_70px_rgba(54,42,30,0.12)] backdrop-blur sm:p-10",
-                    tone === "error"
-                        ? "border-destructive/25"
-                        : "border-border/70",
-                )}
-            >
-                <div
-                    className={cn(
-                        "mx-auto flex h-16 w-16 items-center justify-center rounded-2xl",
-                        tone === "error"
-                            ? "bg-destructive/10 text-destructive"
-                            : "bg-primary/10 text-primary",
-                    )}
-                >
-                    {icon}
-                </div>
-                <h2 className="mt-5 font-display text-2xl text-foreground">
-                    {title}
-                </h2>
-                <p className="mx-auto mt-3 max-w-md whitespace-pre-wrap break-words text-sm leading-7 text-muted-foreground">
-                    {description}
-                </p>
-                {children && (
-                    <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-                        {children}
-                    </div>
-                )}
-            </div>
         </div>
     )
 }

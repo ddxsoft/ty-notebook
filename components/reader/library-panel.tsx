@@ -466,7 +466,9 @@ export function LibraryPanel({ searchSpaceId }: ReaderLibraryProps) {
     const handleDelete = async (entry: ShelfEntry) => {
         if (!entry.readerItemId) return
         const confirmed = window.confirm(
-            `确定从书库移除《${entry.title}》吗？此操作不会删除原始 ZenKB 文档。`,
+            entry.source === "zenkb"
+                ? `确定从书库移除《${entry.title}》吗？此操作不会删除原始 ZenKB 文档。`
+                : `确定从书库移除《${entry.title}》吗？此操作不会删除资料库中的原始文档。`,
         )
         if (!confirmed) return
         setDeletingId(entry.readerItemId)

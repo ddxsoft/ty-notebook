@@ -408,18 +408,17 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
 
     return (
         <div className="flex h-full animate-[lift-in_0.5s_ease] flex-col overflow-hidden rounded-3xl border border-border/70 bg-background/70 shadow-[0_20px_50px_rgba(22,20,18,0.08)]">
-            <div className="border-b border-border/70 px-5 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                            Chat Studio
-                        </p>
-                        <h2 className="font-display text-base text-foreground">对话分析</h2>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <ZenKBSpaceSettings searchSpaceId={searchSpaceId} />
+            <div className="shrink-0 border-b border-border/70 px-4 py-2.5">
+                <div className="flex min-w-0 flex-nowrap items-center justify-between gap-2">
+                    <h2 className="shrink-0 whitespace-nowrap font-display text-base text-foreground">
+                        对话分析
+                    </h2>
+                    <div className="flex min-w-0 items-center justify-end gap-2">
+                        <div className="shrink-0">
+                            <ZenKBSpaceSettings searchSpaceId={searchSpaceId} />
+                        </div>
                         <select
-                            className="rounded-full border border-border/70 bg-background/70 px-3 py-1 text-xs font-semibold text-foreground"
+                            className="h-8 min-w-0 max-w-[160px] truncate rounded-full border border-border/70 bg-background/70 px-3 text-xs font-semibold text-foreground sm:max-w-[220px]"
                             value={threadId ?? "new"}
                             onChange={(event) => handleSelectThread(event.target.value)}
                             disabled={!searchSpaceId || threadsLoading}
@@ -433,7 +432,7 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
                         </select>
                         <Button
                             variant="outline"
-                            className="h-9 rounded-full"
+                            className="h-8 shrink-0 whitespace-nowrap rounded-full px-3 text-xs"
                             onClick={handleNewThread}
                             disabled={!searchSpaceId}
                         >
@@ -458,8 +457,8 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
             )}
 
             {messages.length > 0 && (
-                <div className="flex-1 overflow-y-auto p-6" ref={scrollRef}>
-                    <div className="mx-auto max-w-4xl space-y-6">
+                <div className="flex-1 overflow-y-auto px-6 py-6" ref={scrollRef}>
+                    <div className="w-full space-y-6">
                         {messages.map((message) => {
                             const isPendingAssistant =
                                 message.role === "assistant" &&
@@ -489,10 +488,10 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
 
                                     <div
                                         className={cn(
-                                            "relative max-w-[82%] rounded-3xl shadow-sm",
+                                            "relative rounded-3xl shadow-sm",
                                             message.role === "user"
-                                                ? "bg-primary px-4 py-2 text-[13px] leading-5 text-white"
-                                                : "bg-card px-5 py-4 text-sm leading-relaxed text-card-foreground",
+                                                ? "max-w-[82%] bg-primary px-4 py-2 text-[13px] leading-5 text-white"
+                                                : "min-w-0 flex-1 bg-card px-5 py-4 text-sm leading-relaxed text-card-foreground",
                                         )}
                                     >
                                         {message.role === "assistant" && (

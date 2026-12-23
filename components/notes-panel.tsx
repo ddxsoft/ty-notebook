@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FileText, Loader2, NotebookPen, Plus, Save, Trash2 } from "lucide-react"
+import { ArrowLeft, FileText, Loader2, NotebookPen, Plus, Save, Trash2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -113,6 +113,7 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
     const [notes, setNotes] = React.useState<Document[]>([])
     const [loading, setLoading] = React.useState(true)
     const [activeNoteId, setActiveNoteId] = React.useState<number | null>(null)
+    const [isDraftingNew, setIsDraftingNew] = React.useState(false)
     const [noteTitle, setNoteTitle] = React.useState("")
     const [noteBody, setNoteBody] = React.useState("")
     const [editorLoading, setEditorLoading] = React.useState(false)
@@ -139,13 +140,54 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
 
     React.useEffect(() => {
         setActiveNoteId(null)
+        setIsDraftingNew(false)
         setNoteTitle("")
         setNoteBody("")
         setLastSavedAt(null)
     }, [searchSpaceId])
 
+    const activeNoteIdRef = React.useRef(activeNoteId)
+    activeNoteIdRef.current = activeNoteId
+
+    React.useEffect(() => {
+        const handleDocumentsUpdated = (event: Event) => {
+            const detail = (
+                event as CustomEvent<{
+                    searchSpaceId?: number
+                    deletedDocumentId?: number
+                    source?: string
+                }>
+            ).detail
+            if (
+                !searchSpaceId ||
+                detail?.searchSpaceId !== searchSpaceId ||
+                detail?.source === "notes"
+            ) {
+                return
+            }
+            if (
+                typeof detail.deletedDocumentId === "number" &&
+                activeNoteIdRef.current === detail.deletedDocumentId
+            ) {
+                setActiveNoteId(null)
+                setNoteBody("")
+                setNoteTitle("")
+                setLastSavedAt(null)
+            }
+            void fetchNotes()
+        }
+        window.addEventListener("ty:documents-updated", handleDocumentsUpdated)
+        return () => {
+            window.removeEventListener(
+                "ty:documents-updated",
+                handleDocumentsUpdated,
+            )
+        }
+    }, [fetchNotes, searchSpaceId])
+
     const openNote = async (noteId: number) => {
         if (!searchSpaceId) return
+        setIsDraftingNew(false)
         setActiveNoteId(noteId)
         setEditorLoading(true)
         try {
@@ -168,31 +210,49 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
         }
     }
 
-    const handleCreateNote = async () => {
+    const handleCreateNote = () => {
         if (!searchSpaceId) return
-        try {
-            const title = `未命名笔记 ${new Date().toLocaleDateString()}`
-            const note = await createNote(searchSpaceId, title)
-            await fetchNotes()
-            await openNote(note.id)
-        } catch (error) {
-            console.error("Failed to create note", error)
-            alert("创建笔记失败")
-        }
+        setIsDraftingNew(true)
+        setActiveNoteId(null)
+        setNoteTitle("")
+        setNoteBody("")
+        setLastSavedAt(null)
+    }
+
+    const handleExitNewNote = () => {
+        setIsDraftingNew(false)
+        setNoteTitle("")
+        setNoteBody("")
+        setLastSavedAt(null)
     }
 
     const handleSave = async () => {
-        if (!searchSpaceId || !activeNoteId) return
+        if (!searchSpaceId || (!activeNoteId && !isDraftingNew)) return
         try {
             setSaving(true)
-            const blocknote = textToBlocknote(noteTitle, noteBody)
+            let targetNoteId = activeNoteId
+            const resolvedTitle =
+                noteTitle.trim() || `未命名笔记 ${new Date().toLocaleDateString()}`
+            if (!targetNoteId) {
+                const created = await createNote(searchSpaceId, resolvedTitle)
+                targetNoteId = created.id
+            }
+            const blocknote = textToBlocknote(resolvedTitle, noteBody)
             const result = await saveEditorContent(
                 searchSpaceId,
-                activeNoteId,
+                targetNoteId,
                 blocknote,
             )
+            setActiveNoteId(targetNoteId)
+            setNoteTitle(resolvedTitle)
+            setIsDraftingNew(false)
             setLastSavedAt(result.updated_at)
             await fetchNotes()
+            window.dispatchEvent(
+                new CustomEvent("ty:documents-updated", {
+                    detail: { searchSpaceId, source: "notes" },
+                }),
+            )
         } catch (error) {
             console.error("Failed to save note", error)
             alert("保存失败")
@@ -218,6 +278,15 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                 setNoteTitle("")
                 setLastSavedAt(null)
             }
+            window.dispatchEvent(
+                new CustomEvent("ty:documents-updated", {
+                    detail: {
+                        searchSpaceId,
+                        deletedDocumentId: noteId,
+                        source: "notes",
+                    },
+                }),
+            )
         } catch (error) {
             console.error("Failed to delete note", error)
             alert("删除失败")
@@ -233,17 +302,30 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                     </p>
                     <h2 className="font-display text-base text-foreground">笔记</h2>
                 </div>
-                <Button
-                    variant="outline"
-                    className="h-8 rounded-full border-border/70 text-xs"
-                    onClick={handleCreateNote}
-                    disabled={!searchSpaceId}
-                >
-                    <Plus className="mr-2 h-3.5 w-3.5" />
-                    新建
-                </Button>
+                {isDraftingNew ? (
+                    <Button
+                        variant="outline"
+                        className="h-8 rounded-full border-border/70 text-xs"
+                        onClick={handleExitNewNote}
+                        disabled={saving}
+                    >
+                        <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
+                        返回列表
+                    </Button>
+                ) : (
+                    <Button
+                        variant="outline"
+                        className="h-8 rounded-full border-border/70 text-xs"
+                        onClick={handleCreateNote}
+                        disabled={!searchSpaceId}
+                    >
+                        <Plus className="mr-2 h-3.5 w-3.5" />
+                        新建
+                    </Button>
+                )}
             </div>
 
+            {!isDraftingNew && (
             <div className="flex max-h-[38%] flex-col gap-3 overflow-y-auto border-b border-border/70 px-4 py-4">
                 {loading ? (
                     <div className="flex items-center justify-center py-6">
@@ -301,9 +383,10 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                     })
                 )}
             </div>
+            )}
 
-            <div className="flex flex-1 flex-col px-5 py-4">
-                {!activeNoteId ? (
+            <div className="flex min-h-0 flex-1 flex-col px-5 py-4">
+                {!activeNoteId && !isDraftingNew ? (
                     <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
                         <FileText className="h-6 w-6" />
                         选择一条笔记开始编辑。
@@ -314,16 +397,17 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                     </div>
                 ) : (
                     <>
-                        <div className="space-y-3">
-                            <div>
+                        <div className="flex min-h-0 flex-1 flex-col gap-3">
+                            <div className="shrink-0">
                                 <label className="text-xs text-muted-foreground">标题</label>
                                 <input
                                     className="mt-2 w-full rounded-2xl border border-border/70 bg-background/70 px-3 py-2 text-sm font-semibold text-foreground outline-none focus:ring-2 focus:ring-ring"
                                     value={noteTitle}
                                     onChange={(event) => setNoteTitle(event.target.value)}
+                                    placeholder="输入笔记标题..."
                                 />
                             </div>
-                            <div>
+                            <div className="flex min-h-0 flex-1 flex-col">
                                 <label className="text-xs text-muted-foreground">正文</label>
                                 <textarea
                                     className="mt-2 min-h-[160px] w-full flex-1 resize-none rounded-2xl border border-border/70 bg-background/70 px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
@@ -333,7 +417,7 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                                 />
                             </div>
                         </div>
-                        <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+                        <div className="mt-4 flex shrink-0 items-center justify-between gap-3">
                             <p className="text-xs text-muted-foreground">
                                 {lastSavedAt
                                     ? `上次保存 ${new Date(lastSavedAt).toLocaleString()}`

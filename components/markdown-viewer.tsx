@@ -1,12 +1,22 @@
 "use client";
 
 import * as React from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import ReactMarkdown, {
+	defaultUrlTransform,
+	type Components,
+} from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { cn } from "@/lib/utils";
 import type { ZenKBCitationEntry, ZenKBLocator } from "@/lib/api";
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+
+function transformMarkdownUrl(url: string): string {
+	return url.startsWith("citation:") ? url : defaultUrlTransform(url);
+}
 
 interface MarkdownViewerProps {
 	content: string;
@@ -125,7 +135,7 @@ function CitationBadge({
 	);
 }
 
-export function MarkdownViewer({
+export const MarkdownViewer = React.memo(function MarkdownViewer({
 	content,
 	className,
 	citations,
@@ -136,15 +146,8 @@ export function MarkdownViewer({
 		[content],
 	);
 
-	return (
-		<div className={cn("space-y-3 text-sm leading-relaxed text-foreground/90", className)}>
-			<ReactMarkdown
-				remarkPlugins={[remarkGfm, remarkMath]}
-				rehypePlugins={[rehypeKatex]}
-				urlTransform={(url) =>
-					url.startsWith("citation:") ? url : defaultUrlTransform(url)
-				}
-				components={{
+	const components = React.useMemo<Components>(
+		() => ({
 					h1: ({ className: headingClass, ...props }) => (
 						<h1
 							className={cn("font-display text-2xl font-semibold tracking-tight text-foreground", headingClass)}
@@ -245,10 +248,20 @@ export function MarkdownViewer({
 							</code>
 						);
 					},
-				}}
+		}),
+		[citations, onCitationClick],
+	);
+
+	return (
+		<div className={cn("space-y-3 text-sm leading-relaxed text-foreground/90", className)}>
+			<ReactMarkdown
+				remarkPlugins={REMARK_PLUGINS}
+				rehypePlugins={REHYPE_PLUGINS}
+				urlTransform={transformMarkdownUrl}
+				components={components}
 			>
 				{processedContent}
 			</ReactMarkdown>
 		</div>
 	);
-}
+});

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import {
+    AlertTriangle,
     Download,
     Headphones,
     Loader2,
@@ -12,13 +13,18 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import {
     deletePodcast,
-    getPodcastAudioUrl,
+    fetchPodcastAudioBlob,
     getPodcasts,
     type Podcast,
 } from "@/lib/api"
 
 interface PodcastsPanelProps {
     searchSpaceId: number | null
+}
+
+function sanitizeFilename(title: string): string {
+    const cleaned = title.replace(/[\\/:*?"<>|]+/g, "_").trim()
+    return cleaned || "podcast"
 }
 
 export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
@@ -28,29 +34,48 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
     const [error, setError] = React.useState<string | null>(null)
     const [deletingId, setDeletingId] = React.useState<number | null>(null)
 
-    const fetchPodcasts = React.useCallback(async () => {
-        if (!searchSpaceId) return
-        setLoading(true)
-        setError(null)
-        try {
-            const items = await getPodcasts(searchSpaceId)
-            setPodcasts(items)
-            if (items.length > 0) {
-                setActivePodcastId((prev) => prev ?? items[0].id)
-            } else {
-                setActivePodcastId(null)
+    const [audioObjectUrl, setAudioObjectUrl] = React.useState<string | null>(null)
+    const [audioLoading, setAudioLoading] = React.useState(false)
+    const [audioError, setAudioError] = React.useState<string | null>(null)
+    const [audioReloadToken, setAudioReloadToken] = React.useState(0)
+    const [downloading, setDownloading] = React.useState(false)
+
+    const fetchPodcasts = React.useCallback(
+        async (silent = false) => {
+            if (!searchSpaceId) return
+            if (!silent) {
+                setLoading(true)
+                setError(null)
             }
-        } catch (err) {
-            console.error("Failed to fetch podcasts", err)
-            setError("加载播客失败，请稍后重试。")
-        } finally {
-            setLoading(false)
-        }
-    }, [searchSpaceId])
+            try {
+                const items = await getPodcasts(searchSpaceId)
+                setPodcasts(items)
+                if (items.length > 0) {
+                    setActivePodcastId((prev) =>
+                        prev && items.some((item) => item.id === prev)
+                            ? prev
+                            : items[0].id,
+                    )
+                } else {
+                    setActivePodcastId(null)
+                }
+            } catch (err) {
+                console.error("Failed to fetch podcasts", err)
+                if (!silent) {
+                    setError("加载播客失败，请稍后重试。")
+                }
+            } finally {
+                if (!silent) {
+                    setLoading(false)
+                }
+            }
+        },
+        [searchSpaceId],
+    )
 
     React.useEffect(() => {
         if (!searchSpaceId) return
-        fetchPodcasts()
+        void fetchPodcasts(false)
     }, [fetchPodcasts, searchSpaceId])
 
     React.useEffect(() => {
@@ -64,9 +89,79 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
         return podcasts.find((podcast) => podcast.id === activePodcastId) ?? null
     }, [activePodcastId, podcasts])
 
+    const activeAudioReady = Boolean(activePodcast?.file_location)
+    const activeAudioId = activePodcast?.id ?? null
+
+    // Fetch authenticated audio binary as a Blob URL because native <audio src>
+    // cannot send Authorization: Bearer headers.
+    React.useEffect(() => {
+        if (!activeAudioId || !activeAudioReady) {
+            setAudioObjectUrl(null)
+            setAudioLoading(false)
+            setAudioError(null)
+            return
+        }
+
+        const controller = new AbortController()
+        let createdUrl: string | null = null
+        let cancelled = false
+
+        setAudioLoading(true)
+        setAudioError(null)
+        setAudioObjectUrl(null)
+
+        void fetchPodcastAudioBlob(activeAudioId, controller.signal)
+            .then((blob) => {
+                if (cancelled) return
+                createdUrl = URL.createObjectURL(blob)
+                setAudioObjectUrl(createdUrl)
+            })
+            .catch((err: unknown) => {
+                if (cancelled) return
+                if (
+                    typeof err === "object" &&
+                    err !== null &&
+                    "name" in err &&
+                    (err as { name?: string }).name === "AbortError"
+                ) {
+                    return
+                }
+                setAudioError(
+                    err instanceof Error ? err.message : "加载播客音频失败，请重试。",
+                )
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setAudioLoading(false)
+                }
+            })
+
+        return () => {
+            cancelled = true
+            controller.abort()
+            if (createdUrl) {
+                URL.revokeObjectURL(createdUrl)
+            }
+        }
+    }, [activeAudioId, activeAudioReady, audioReloadToken])
+
     const totalCount = podcasts.length
     const readyCount = podcasts.filter((podcast) => podcast.file_location).length
     const processingCount = totalCount - readyCount
+
+    // Automatically poll while any podcast is still being generated in background.
+    React.useEffect(() => {
+        if (!searchSpaceId || processingCount <= 0) return
+        const timer = window.setInterval(() => {
+            if (
+                typeof document === "undefined" ||
+                document.visibilityState === "visible"
+            ) {
+                void fetchPodcasts(true)
+            }
+        }, 4000)
+        return () => window.clearInterval(timer)
+    }, [fetchPodcasts, processingCount, searchSpaceId])
 
     const handleDelete = async (podcastId: number) => {
         const target = podcasts.find((podcast) => podcast.id === podcastId)
@@ -90,19 +185,38 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
         }
     }
 
-    const handleDownload = (podcastId: number) => {
-        const url = getPodcastAudioUrl(podcastId)
-        const anchor = document.createElement("a")
-        anchor.href = url
-        anchor.download = "podcast.mp3"
-        anchor.rel = "noopener noreferrer"
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
+    const handleDownload = async (podcast: Podcast) => {
+        if (downloading) return
+        let tempUrl: string | null = null
+        try {
+            setDownloading(true)
+            let downloadUrl =
+                podcast.id === activeAudioId ? audioObjectUrl : null
+            if (!downloadUrl) {
+                const blob = await fetchPodcastAudioBlob(podcast.id)
+                tempUrl = URL.createObjectURL(blob)
+                downloadUrl = tempUrl
+            }
+            const anchor = document.createElement("a")
+            anchor.href = downloadUrl
+            anchor.download = `${sanitizeFilename(podcast.title)}.mp3`
+            anchor.rel = "noopener noreferrer"
+            document.body.appendChild(anchor)
+            anchor.click()
+            anchor.remove()
+        } catch (err) {
+            console.error("Failed to download podcast", err)
+            alert(err instanceof Error ? err.message : "下载失败")
+        } finally {
+            setDownloading(false)
+            if (tempUrl) {
+                window.setTimeout(() => URL.revokeObjectURL(tempUrl!), 1000)
+            }
+        }
     }
 
     return (
-        <section className="flex h-full flex-col gap-4">
+        <section className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-4 overflow-y-auto pb-8 pr-1">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
@@ -116,7 +230,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                 <Button
                     variant="outline"
                     className="gap-2 rounded-full"
-                    onClick={fetchPodcasts}
+                    onClick={() => void fetchPodcasts(false)}
                     disabled={!searchSpaceId || loading}
                 >
                     {loading ? (
@@ -143,8 +257,8 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                 </div>
             </div>
 
-            <div className="grid flex-1 gap-4 lg:grid-cols-[1.1fr_0.9fr]">
-                <div className="flex min-h-0 flex-col rounded-3xl border border-border/70 bg-card/60 p-4 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
+            <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[1.05fr_0.95fr]">
+                <div className="flex min-h-[260px] min-w-0 flex-col rounded-3xl border border-border/70 bg-card/60 p-4 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
                     <div className="mb-3 flex items-center justify-between">
                         <h3 className="font-display text-lg text-foreground">播客列表</h3>
                         {error && (
@@ -180,7 +294,11 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                                             )}
                                         >
                                             <span className="flex h-10 w-10 items-center justify-center rounded-2xl border border-border/70 bg-background/80">
-                                                <Headphones className="h-4 w-4" />
+                                                {isReady ? (
+                                                    <Headphones className="h-4 w-4" />
+                                                ) : (
+                                                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                                                )}
                                             </span>
                                             <div className="min-w-0 flex-1">
                                                 <p className="truncate text-sm font-semibold text-foreground">
@@ -211,7 +329,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                     </div>
                 </div>
 
-                <div className="flex flex-col rounded-3xl border border-border/70 bg-card/60 p-5 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
+                <div className="flex min-w-0 flex-col rounded-3xl border border-border/70 bg-card/60 p-5 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
                     <h3 className="font-display text-lg text-foreground">播放与详情</h3>
                     {activePodcast ? (
                         <>
@@ -223,38 +341,72 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                                     创建时间 {new Date(activePodcast.created_at).toLocaleString()}
                                 </p>
                             </div>
-                            <div className="mt-4 rounded-2xl border border-border/70 bg-background/70 p-4">
-                                <audio
-                                    controls
-                                    className="w-full"
-                                    src={getPodcastAudioUrl(activePodcast.id)}
-                                />
-                                <p className="mt-2 text-xs text-muted-foreground">
-                                    若无法播放，请尝试下载或刷新权限。
-                                </p>
-                            </div>
-                            <div className="mt-4 flex flex-wrap gap-2">
-                                <Button
-                                    className="gap-2 rounded-full"
-                                    onClick={() => handleDownload(activePodcast.id)}
-                                >
-                                    <Download className="h-4 w-4" />
-                                    下载
-                                </Button>
-                                <Button
-                                    variant="destructive"
-                                    className="gap-2 rounded-full"
-                                    onClick={() => handleDelete(activePodcast.id)}
-                                    disabled={deletingId === activePodcast.id}
-                                >
-                                    {deletingId === activePodcast.id ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <Trash2 className="h-4 w-4" />
-                                    )}
-                                    删除
-                                </Button>
-                            </div>
+                            {activePodcast.file_location ? (
+                                <>
+                                    <div className="mt-4 rounded-2xl border border-border/70 bg-background/70 p-4">
+                                        {audioLoading ? (
+                                            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                                                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                                                正在加载播客音频…
+                                            </div>
+                                        ) : audioError ? (
+                                            <div className="flex items-start justify-between gap-2 text-xs text-destructive">
+                                                <span className="flex items-start gap-1.5">
+                                                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                                    <span>{audioError}</span>
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setAudioReloadToken((v) => v + 1)
+                                                    }
+                                                    className="shrink-0 rounded-full border border-destructive/30 px-2.5 py-0.5 font-semibold hover:bg-destructive/10"
+                                                >
+                                                    重试
+                                                </button>
+                                            </div>
+                                        ) : audioObjectUrl ? (
+                                            <audio
+                                                controls
+                                                className="w-full"
+                                                src={audioObjectUrl}
+                                            />
+                                        ) : null}
+                                    </div>
+                                    <div className="mt-4 flex flex-wrap gap-2">
+                                        <Button
+                                            className="gap-2 rounded-full"
+                                            onClick={() => void handleDownload(activePodcast)}
+                                            disabled={downloading || audioLoading}
+                                        >
+                                            {downloading ? (
+                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                            ) : (
+                                                <Download className="h-4 w-4" />
+                                            )}
+                                            下载
+                                        </Button>
+                                        <Button
+                                            variant="destructive"
+                                            className="gap-2 rounded-full"
+                                            onClick={() => handleDelete(activePodcast.id)}
+                                            disabled={deletingId === activePodcast.id}
+                                        >
+                                            {deletingId === activePodcast.id ? (
+                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                            ) : (
+                                                <Trash2 className="h-4 w-4" />
+                                            )}
+                                            删除
+                                        </Button>
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-dashed border-primary/30 bg-primary/5 p-4 text-xs text-muted-foreground">
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                                    <span>正在后台合成播客音频，页面每 4 秒自动刷新，完成后即可播放。</span>
+                                </div>
+                            )}
                         </>
                     ) : (
                         <div className="mt-6 rounded-2xl border border-dashed border-border/70 bg-background/60 p-6 text-sm text-muted-foreground">

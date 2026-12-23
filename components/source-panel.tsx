@@ -129,14 +129,40 @@ export function SourcePanel({
         React.useState<ZenKBDocumentItem | null>(null)
     const [localReloadToken, setLocalReloadToken] = React.useState(0)
     const [zenkbReloadToken, setZenkbReloadToken] = React.useState(0)
+    const [pendingUploadName, setPendingUploadName] = React.useState<string | null>(null)
     const spaceRef = React.useRef(searchSpaceId)
+    const selectedIdsRef = React.useRef(selectedDocumentIds)
+    selectedIdsRef.current = selectedDocumentIds
+    const onSelectedChangeRef = React.useRef(onSelectedDocumentIdsChange)
+    onSelectedChangeRef.current = onSelectedDocumentIdsChange
+    const detailDocumentRef = React.useRef(detailDocument)
+    detailDocumentRef.current = detailDocument
+    const uploadPollTimerRef = React.useRef<number | null>(null)
     const zenkbRequestVersionRef = React.useRef(0)
+
+    const stopUploadPolling = React.useCallback(() => {
+        if (uploadPollTimerRef.current !== null) {
+            window.clearTimeout(uploadPollTimerRef.current)
+            uploadPollTimerRef.current = null
+        }
+        setPendingUploadName(null)
+    }, [])
+
+    React.useEffect(() => {
+        return () => {
+            if (uploadPollTimerRef.current !== null) {
+                window.clearTimeout(uploadPollTimerRef.current)
+                uploadPollTimerRef.current = null
+            }
+        }
+    }, [])
 
     React.useEffect(() => {
         spaceRef.current = searchSpaceId
     }, [searchSpaceId])
 
     React.useEffect(() => {
+        stopUploadPolling()
         setDocuments([])
         setLoading(Boolean(searchSpaceId))
         setSelectedCollectionId(null)
@@ -146,6 +172,47 @@ export function SourcePanel({
         setZenkbError(null)
         setZenkbLoading(Boolean(searchSpaceId))
         setZenkbLoadingMore(false)
+    }, [searchSpaceId, stopUploadPolling])
+
+    React.useEffect(() => {
+        const handleDocumentsUpdated = (event: Event) => {
+            const detail = (
+                event as CustomEvent<{
+                    searchSpaceId?: number
+                    deletedDocumentId?: number
+                    source?: string
+                }>
+            ).detail
+            if (
+                !searchSpaceId ||
+                detail?.searchSpaceId !== searchSpaceId ||
+                detail?.source === "sources"
+            ) {
+                return
+            }
+            if (typeof detail.deletedDocumentId === "number") {
+                const deletedId = detail.deletedDocumentId
+                setDocuments((prev) => prev.filter((doc) => doc.id !== deletedId))
+                if (selectedIdsRef.current.includes(deletedId)) {
+                    onSelectedChangeRef.current(
+                        selectedIdsRef.current.filter((id) => id !== deletedId),
+                    )
+                }
+                if (detailDocumentRef.current?.id === deletedId) {
+                    setDetailOpen(false)
+                    setDetailDocument(null)
+                    setDetailError(null)
+                }
+            }
+            setLocalReloadToken((value) => value + 1)
+        }
+        window.addEventListener("ty:documents-updated", handleDocumentsUpdated)
+        return () => {
+            window.removeEventListener(
+                "ty:documents-updated",
+                handleDocumentsUpdated,
+            )
+        }
     }, [searchSpaceId])
 
     React.useEffect(() => {
@@ -266,18 +333,61 @@ export function SourcePanel({
     }, [actionOpenId])
 
     const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0]
+        const inputEl = event.target
+        const file = inputEl.files?.[0]
         if (!file || !searchSpaceId) return
 
+        const targetSpaceId = searchSpaceId
+        const previousIds = new Set(documents.map((doc) => doc.id))
         try {
             setUploading(true)
-            await uploadFile(file, searchSpaceId)
+            stopUploadPolling()
+            await uploadFile(file, targetSpaceId)
             setLocalReloadToken((value) => value + 1)
+            setPendingUploadName(file.name)
+
+            let attempts = 0
+            const maxAttempts = 30
+            const pollForUploadedDoc = async () => {
+                if (spaceRef.current !== targetSpaceId) {
+                    stopUploadPolling()
+                    return
+                }
+                attempts += 1
+                try {
+                    const latestDocs = await getDocuments(targetSpaceId, {
+                        pageSize: 200,
+                    })
+                    const appeared = latestDocs.some(
+                        (doc) => !previousIds.has(doc.id) || doc.title === file.name,
+                    )
+                    if (appeared) {
+                        setLocalReloadToken((value) => value + 1)
+                        stopUploadPolling()
+                        return
+                    }
+                } catch {
+                    // Ignore transient polling errors and retry until timeout.
+                }
+                if (attempts < maxAttempts && spaceRef.current === targetSpaceId) {
+                    uploadPollTimerRef.current = window.setTimeout(
+                        () => void pollForUploadedDoc(),
+                        2000,
+                    )
+                } else {
+                    stopUploadPolling()
+                }
+            }
+            uploadPollTimerRef.current = window.setTimeout(
+                () => void pollForUploadedDoc(),
+                1500,
+            )
         } catch (error) {
             console.error("Upload failed", error)
             alert("上传失败")
         } finally {
             setUploading(false)
+            inputEl.value = ""
         }
     }
 
@@ -330,6 +440,17 @@ export function SourcePanel({
             )
             if (detailDocument?.id === docId) {
                 closeDetail()
+            }
+            if (searchSpaceId) {
+                window.dispatchEvent(
+                    new CustomEvent("ty:documents-updated", {
+                        detail: {
+                            searchSpaceId,
+                            deletedDocumentId: docId,
+                            source: "sources",
+                        },
+                    }),
+                )
             }
         } catch (error) {
             console.error("Delete failed", error)
@@ -853,6 +974,14 @@ export function SourcePanel({
             </div>
 
             <div className="border-t border-border/70 p-4">
+                {pendingUploadName && (
+                    <div className="mb-2 flex items-center gap-2 rounded-2xl border border-primary/25 bg-primary/5 px-3 py-1.5 text-[11px] text-primary">
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        <span className="truncate">
+                            正在后台解析「{pendingUploadName}」，完成后自动刷新…
+                        </span>
+                    </div>
+                )}
                 <div className="relative">
                     <input
                         type="file"

@@ -20,6 +20,17 @@ interface TeamPanelProps {
     searchSpaceId: number | null
 }
 
+function formatPermissionsSummary(
+    permissions: string[] | undefined | null,
+    isOwner?: boolean,
+): string {
+    if (isOwner || permissions?.includes("*")) {
+        return "全部权限"
+    }
+    const count = permissions?.length ?? 0
+    return `${count} 项权限`
+}
+
 export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
     const [access, setAccess] = React.useState<UserSearchSpaceAccess | null>(null)
     const [members, setMembers] = React.useState<MembershipRead[]>([])
@@ -100,9 +111,9 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
     }
 
     return (
-        <section className="flex h-full flex-col gap-4">
+        <section className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-4 overflow-y-auto pb-8 pr-1">
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                         Team & Access
                     </p>
@@ -126,29 +137,34 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
             </div>
 
             <div className="grid gap-3 md:grid-cols-3">
-                <div className="rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
+                <div className="min-w-0 rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
                     <p className="text-xs text-muted-foreground">当前空间</p>
-                    <p className="font-display text-lg text-foreground">
+                    <p className="truncate font-display text-lg text-foreground">
                         {access?.search_space_name ?? "-"}
                     </p>
                 </div>
-                <div className="rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
+                <div className="min-w-0 rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
                     <p className="text-xs text-muted-foreground">我的角色</p>
-                    <p className="font-display text-lg text-foreground">
+                    <p className="truncate font-display text-lg text-foreground">
                         {access?.role_name ?? "-"}
                     </p>
                 </div>
-                <div className="rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
+                <div className="min-w-0 rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
                     <p className="text-xs text-muted-foreground">权限</p>
-                    <p className="font-display text-lg text-foreground">
-                        {access?.is_owner ? "Owner" : "成员"}
+                    <p className="truncate font-display text-lg text-foreground">
+                        {access
+                            ? formatPermissionsSummary(
+                                  access.permissions,
+                                  access.is_owner,
+                              )
+                            : "-"}
                     </p>
                 </div>
             </div>
 
-            <div className="grid flex-1 gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-                <div className="flex min-h-0 flex-col gap-4">
-                    <div className="flex flex-1 flex-col rounded-3xl border border-border/70 bg-card/60 p-4 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
+            <div className="grid gap-4 lg:flex-1 lg:grid-cols-[1.2fr_0.8fr]">
+                <div className="flex min-w-0 flex-col gap-4">
+                    <div className="flex min-h-[220px] flex-1 flex-col rounded-3xl border border-border/70 bg-card/60 p-4 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
                         <div className="mb-3 flex items-center justify-between">
                             <h3 className="font-display text-lg text-foreground">成员列表</h3>
                             {error && (
@@ -173,10 +189,10 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
                                     {members.map((member) => (
                                         <div
                                             key={member.id}
-                                            className="flex items-center justify-between rounded-2xl border border-border/70 bg-background/70 px-4 py-3 text-sm"
+                                            className="flex items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/70 px-4 py-3 text-sm"
                                         >
-                                            <div>
-                                                <p className="font-semibold text-foreground">
+                                            <div className="min-w-0">
+                                                <p className="truncate font-semibold text-foreground">
                                                     {member.user_email ?? "未命名成员"}
                                                 </p>
                                                 <p className="text-xs text-muted-foreground">
@@ -184,7 +200,7 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
                                                 </p>
                                             </div>
                                             <span className={cn(
-                                                "rounded-full px-2 py-1 text-xs",
+                                                "shrink-0 rounded-full px-2 py-1 text-xs",
                                                 member.is_owner
                                                     ? "bg-primary/10 text-primary"
                                                     : "bg-muted/60 text-muted-foreground"
@@ -211,8 +227,8 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
                                         key={invite.id}
                                         className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/70 px-4 py-3 text-sm"
                                     >
-                                        <div>
-                                            <p className="font-semibold text-foreground">
+                                        <div className="min-w-0">
+                                            <p className="truncate font-semibold text-foreground">
                                                 {invite.invite_code}
                                             </p>
                                             <p className="text-xs text-muted-foreground">
@@ -248,7 +264,7 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
                     </div>
                 </div>
 
-                <div className="flex flex-col gap-4">
+                <div className="flex min-w-0 flex-col gap-4">
                     <div className="rounded-3xl border border-border/70 bg-card/60 p-4 shadow-[0_16px_40px_rgba(22,20,18,0.08)]">
                         <div className="flex items-center gap-2">
                             <ShieldCheck className="h-4 w-4 text-primary" />
@@ -263,16 +279,16 @@ export function TeamPanel({ searchSpaceId }: TeamPanelProps) {
                                 roles.map((role) => (
                                     <div
                                         key={role.id}
-                                        className="flex items-center justify-between rounded-2xl border border-border/70 bg-background/70 px-4 py-3 text-sm"
+                                        className="flex items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/70 px-4 py-3 text-sm"
                                     >
-                                        <div>
-                                            <p className="font-semibold text-foreground">{role.name}</p>
+                                        <div className="min-w-0">
+                                            <p className="truncate font-semibold text-foreground">{role.name}</p>
                                             <p className="text-xs text-muted-foreground">
-                                                {role.permissions.length} 项权限
+                                                {formatPermissionsSummary(role.permissions)}
                                             </p>
                                         </div>
                                         <span className={cn(
-                                            "rounded-full px-2 py-1 text-xs",
+                                            "shrink-0 rounded-full px-2 py-1 text-xs",
                                             role.is_system_role
                                                 ? "bg-muted/60 text-muted-foreground"
                                                 : "bg-primary/10 text-primary"

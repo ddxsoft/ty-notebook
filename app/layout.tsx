@@ -20,13 +20,23 @@ export const metadata: Metadata = {
   description: "AI 驱动的笔记本界面",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("ty:app-theme");if(t!=="paper"&&t!=="celadon"&&t!=="ink"){t="paper";}var r=document.documentElement;r.dataset.theme=t;r.classList.toggle("dark",t==="ink");r.style.colorScheme=t==="ink"?"dark":"light";}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={cn(display.variable, body.variable)}>
+    <html
+      lang="zh-CN"
+      data-theme="paper"
+      suppressHydrationWarning
+      className={cn(display.variable, body.variable)}
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body
         className={cn("min-h-screen bg-background font-sans antialiased")}
       >

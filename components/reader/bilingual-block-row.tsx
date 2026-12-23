@@ -46,7 +46,7 @@ export interface BilingualBlockRowProps {
     ) => void
 }
 
-export function BilingualBlockRow({
+export const BilingualBlockRow = React.memo(function BilingualBlockRow({
     block,
     mode,
     targetLang,
@@ -90,12 +90,18 @@ export function BilingualBlockRow({
 
     const isTranslatable = block.translatable !== false
     const isOriginalOnly = mode === "original" || !isTranslatable
+    const matchingBlockTranslation =
+        block.translation &&
+        block.translation.target_lang === targetLang &&
+        block.translation.style === style
+            ? block.translation
+            : undefined
     const resolvedTranslation =
-        translationState?.translation ?? block.translation ?? undefined
+        translationState?.translation ?? matchingBlockTranslation
     const status = !isTranslatable
         ? "idle"
         : (translationState?.status ??
-          (block.translation ? "done" : "idle"))
+          (matchingBlockTranslation ? "done" : "idle"))
     const translatedText =
         translationState?.text ?? resolvedTranslation?.translated_text ?? ""
     const edited = Boolean(resolvedTranslation?.is_user_edited)
@@ -439,4 +445,4 @@ export function BilingualBlockRow({
             )}
         </div>
     )
-}
+})

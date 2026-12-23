@@ -1,6 +1,9 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *, .dark, .dark *));
 
-:root {
+/* Theme 1: 宣纸暖白 (Default) */
+:root,
+:root[data-theme="paper"] {
   --background: #f5efe6;
   --foreground: #1a1b18;
   --card: #fff9f2;
@@ -23,28 +26,50 @@
   --radius: 0.9rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #161412;
-    --foreground: #f6f1e8;
-    --card: #1d1a17;
-    --card-foreground: #f6f1e8;
-    --popover: #1d1a17;
-    --popover-foreground: #f6f1e8;
-    --primary: #8ed0c8;
-    --primary-foreground: #0b1816;
-    --secondary: #2a2520;
-    --secondary-foreground: #f6f1e8;
-    --muted: #2a2520;
-    --muted-foreground: #b5a99a;
-    --accent: #3a2f24;
-    --accent-foreground: #f6e2c5;
-    --destructive: #e56a5b;
-    --destructive-foreground: #2a140f;
-    --border: #2a2520;
-    --input: #2a2520;
-    --ring: #c9b9a8;
-  }
+/* Theme 2: 青瓷护眼 */
+:root[data-theme="celadon"] {
+  --background: #eaf2ec;
+  --foreground: #18231f;
+  --card: #f7fbf8;
+  --card-foreground: #18231f;
+  --popover: #fbfdfb;
+  --popover-foreground: #18231f;
+  --primary: #1a6859;
+  --primary-foreground: #f4fbf8;
+  --secondary: #ddeae2;
+  --secondary-foreground: #23332d;
+  --muted: #e2ede6;
+  --muted-foreground: #546b62;
+  --accent: #cce4d4;
+  --accent-foreground: #1e4135;
+  --destructive: #bf443c;
+  --destructive-foreground: #fff5f4;
+  --border: #cddfd4;
+  --input: #cddfd4;
+  --ring: #1a6859;
+}
+
+/* Theme 3: 墨玉深色 */
+:root[data-theme="ink"] {
+  --background: #161412;
+  --foreground: #f6f1e8;
+  --card: #1f1c18;
+  --card-foreground: #f6f1e8;
+  --popover: #221f1b;
+  --popover-foreground: #f6f1e8;
+  --primary: #8ed0c8;
+  --primary-foreground: #0b1816;
+  --secondary: #2a2520;
+  --secondary-foreground: #f6f1e8;
+  --muted: #2a2520;
+  --muted-foreground: #b5a99a;
+  --accent: #3d3124;
+  --accent-foreground: #f6e2c5;
+  --destructive: #e56a5b;
+  --destructive-foreground: #2a140f;
+  --border: #302a24;
+  --input: #302a24;
+  --ring: #c9b9a8;
 }
 
 @theme inline {
@@ -99,6 +124,20 @@ body {
   position: relative;
 }
 
+:root[data-theme="celadon"] .app-shell {
+  background-image:
+    radial-gradient(circle at top left, rgba(26, 104, 89, 0.16), transparent 55%),
+    radial-gradient(circle at 14% 85%, rgba(164, 212, 182, 0.24), transparent 45%),
+    linear-gradient(120deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0));
+}
+
+:root[data-theme="ink"] .app-shell {
+  background-image:
+    radial-gradient(circle at top left, rgba(142, 208, 200, 0.12), transparent 55%),
+    radial-gradient(circle at 12% 85%, rgba(196, 152, 96, 0.1), transparent 45%),
+    linear-gradient(120deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0));
+}
+
 .app-shell::after {
   content: "";
   position: absolute;
@@ -120,6 +159,25 @@ body {
       transparent 12px
     );
   opacity: 0.22;
+}
+
+:root[data-theme="ink"] .app-shell::after {
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(246, 241, 232, 0.04) 0px,
+      rgba(246, 241, 232, 0.04) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(246, 241, 232, 0.03) 0px,
+      rgba(246, 241, 232, 0.03) 1px,
+      transparent 1px,
+      transparent 12px
+    );
+  opacity: 0.25;
 }
 
 @keyframes lift-in {
@@ -187,10 +245,14 @@ body {
     linear-gradient(180deg, rgba(255, 253, 248, 0.86), rgba(255, 249, 242, 0.78));
 }
 
-@media (prefers-color-scheme: dark) {
-  .reader-paper {
-    background-image:
-      radial-gradient(circle at 100% 0%, rgba(240, 211, 166, 0.08), transparent 35%),
-      linear-gradient(180deg, rgba(29, 26, 23, 0.92), rgba(29, 26, 23, 0.82));
-  }
+:root[data-theme="celadon"] .reader-paper {
+  background-image:
+    radial-gradient(circle at 100% 0%, rgba(204, 228, 212, 0.3), transparent 38%),
+    linear-gradient(180deg, rgba(249, 253, 250, 0.92), rgba(242, 249, 245, 0.85));
+}
+
+:root[data-theme="ink"] .reader-paper {
+  background-image:
+    radial-gradient(circle at 100% 0%, rgba(240, 211, 166, 0.08), transparent 35%),
+    linear-gradient(180deg, rgba(31, 28, 24, 0.94), rgba(26, 23, 20, 0.88));
 }

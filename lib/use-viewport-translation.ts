@@ -56,6 +56,18 @@ export interface UseViewportTranslationResult {
 const DEBOUNCE_MS = 250
 const BATCH_SIZE = 6
 
+function translationMatchesTarget(
+    translation: BlockTranslationRead | null | undefined,
+    targetLang: string,
+    style: TranslationStyle,
+): translation is BlockTranslationRead {
+    return Boolean(
+        translation &&
+            translation.target_lang === targetLang &&
+            translation.style === style,
+    )
+}
+
 /**
  * Viewport-first SSE translation orchestrator.
  *
@@ -415,7 +427,15 @@ export function useViewportTranslation<T extends HTMLElement = HTMLDivElement>({
         }
         const initial: BlockTranslationStateMap = {}
         for (const block of blocksRef.current) {
-            if (!block.translation) continue
+            if (
+                !translationMatchesTarget(
+                    block.translation,
+                    targetLang,
+                    style,
+                )
+            ) {
+                continue
+            }
             initial[block.id] = {
                 status: "done",
                 text: block.translation.translated_text,
@@ -444,7 +464,9 @@ export function useViewportTranslation<T extends HTMLElement = HTMLDivElement>({
             let next = previous
             for (const block of blocks) {
                 const translation = block.translation
-                if (!translation) continue
+                if (!translationMatchesTarget(translation, targetLang, style)) {
+                    continue
+                }
                 const current = next[block.id]
                 if (current?.status === "done" && current.translation) continue
                 if (current?.status === "streaming") continue
@@ -459,12 +481,21 @@ export function useViewportTranslation<T extends HTMLElement = HTMLDivElement>({
         })
     }, [blocks, chapterId, enabled, itemId, style, targetLang, updateStates])
 
+    const eligibleIdsKey = React.useMemo(
+        () =>
+            blocks
+                .filter((block) => block.translatable)
+                .map((block) => block.id)
+                .join(","),
+        [blocks],
+    )
+
     React.useEffect(() => {
         if (!enabled || itemId === null || chapterId === null) return
         const root = scrollContainerRef.current
         if (!root) return
         const eligibleIds = new Set(
-            blocks
+            blocksRef.current
                 .filter((block) => block.translatable)
                 .map((block) => block.id),
         )
@@ -497,8 +528,8 @@ export function useViewportTranslation<T extends HTMLElement = HTMLDivElement>({
         })
         return () => observer.disconnect()
     }, [
-        blocks,
         chapterId,
+        eligibleIdsKey,
         enabled,
         enqueueBlocks,
         itemId,
