@@ -37,6 +37,13 @@ interface ChapterEditorPaneProps {
     /** Controlled caret insertion target used by the companion drawer. */
     caretRequest?: { text: string; token: number } | null;
     onCaretHandled?: () => void;
+    /** v0.4.0 M3: material suggestions for the `[@` quick-citation menu. */
+    sourceSuggestions?: SourceSuggestion[];
+}
+
+export interface SourceSuggestion {
+    citation_key: string;
+    title: string;
 }
 
 export function estimateChapterWords(markdown: string): number {
@@ -80,8 +87,92 @@ export function ChapterEditorPane({
     onSelectionChange,
     caretRequest,
     onCaretHandled,
+    sourceSuggestions = [],
 }: ChapterEditorPaneProps) {
     const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+    const [mention, setMention] = React.useState<{
+        start: number;
+        end: number;
+        query: string;
+    } | null>(null);
+    const [mentionIndex, setMentionIndex] = React.useState(0);
+
+    const matches = React.useMemo(() => {
+        if (!mention) {
+            return [];
+        }
+        const needle = mention.query.trim().toLowerCase();
+        return sourceSuggestions.filter((source) => {
+            if (!source.citation_key) {
+                return false;
+            }
+            if (!needle) {
+                return true;
+            }
+            return (
+                source.title.toLowerCase().includes(needle) ||
+                source.citation_key.toLowerCase().includes(needle)
+            );
+        });
+    }, [mention, sourceSuggestions]);
+
+    const pickSuggestion = React.useCallback(
+        (source: SourceSuggestion) => {
+            if (!mention) {
+                return;
+            }
+            const target = textareaRef.current;
+            const value = target?.value ?? content;
+            const handle = `[citation:${source.citation_key}]`;
+            const next = `${value.slice(0, mention.start)}${handle}${value.slice(
+                mention.end,
+            )}`;
+            onContentChange(next);
+            setMention(null);
+            setMentionIndex(0);
+            const caret = mention.start + handle.length;
+            requestAnimationFrame(() => {
+                target?.focus();
+                if (target) {
+                    target.selectionStart = caret;
+                    target.selectionEnd = caret;
+                }
+            });
+        },
+        [content, mention, onContentChange],
+    );
+
+    const handleContentChange = (
+        event: React.ChangeEvent<HTMLTextAreaElement>,
+    ) => {
+        const value = event.target.value;
+        onContentChange(value);
+        if (sourceSuggestions.length === 0) {
+            setMention(null);
+            return;
+        }
+        let caret =
+            event.target.selectionStart === null
+                ? value.length
+                : event.target.selectionStart;
+        // Programmatic value changes (and some IME resets) report caret 0 even
+        // though the text now ends at the new value; treat that as end-of-text.
+        if (caret === 0 && value.length > 0) {
+            caret = value.length;
+        }
+        const before = value.slice(0, caret);
+        const match = /\[@([^\s\]]*)$/.exec(before);
+        if (match) {
+            setMention({
+                start: caret - match[0].length,
+                end: caret,
+                query: match[1],
+            });
+            setMentionIndex(0);
+        } else {
+            setMention(null);
+        }
+    };
 
     const emitSelection = React.useCallback(() => {
         const target = textareaRef.current;
@@ -123,6 +214,30 @@ export function ChapterEditorPane({
     }, [caretRequest, content, onCaretHandled, onContentChange]);
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (mention && matches.length > 0) {
+            if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setMentionIndex((index) => (index + 1) % matches.length);
+                return;
+            }
+            if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setMentionIndex(
+                    (index) => (index - 1 + matches.length) % matches.length,
+                );
+                return;
+            }
+            if (event.key === "Enter") {
+                event.preventDefault();
+                pickSuggestion(matches[mentionIndex] ?? matches[0]);
+                return;
+            }
+            if (event.key === "Escape") {
+                event.preventDefault();
+                setMention(null);
+                return;
+            }
+        }
         if (event.key === "Tab") {
             event.preventDefault();
             const target = event.currentTarget;
@@ -142,7 +257,7 @@ export function ChapterEditorPane({
             ref={textareaRef}
             aria-label="章节正文"
             value={content}
-            onChange={(event) => onContentChange(event.target.value)}
+            onChange={handleContentChange}
             onKeyDown={handleKeyDown}
             onSelect={emitSelection}
             onMouseUp={emitSelection}
@@ -188,6 +303,36 @@ export function ChapterEditorPane({
                 beats={beats}
                 onBeatsChange={onBeatsChange}
             />
+
+            {mention && matches.length > 0 ? (
+                <div
+                    role="listbox"
+                    aria-label="引用素材补全"
+                    className="z-20 max-h-48 space-y-0.5 overflow-y-auto rounded-2xl border border-border/70 bg-popover p-1 shadow-lg"
+                >
+                    {matches.map((source, index) => (
+                        <button
+                            key={source.citation_key}
+                            type="button"
+                            role="option"
+                            aria-selected={index === mentionIndex}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => pickSuggestion(source)}
+                            className={cn(
+                                "flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1 text-left text-[11px] transition",
+                                index === mentionIndex
+                                    ? "bg-primary/10 text-primary"
+                                    : "text-foreground hover:bg-muted/60",
+                            )}
+                        >
+                            <span className="truncate">{source.title}</span>
+                            <span className="shrink-0 font-mono text-[9px] text-muted-foreground">
+                                {source.citation_key}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            ) : null}
 
             {selectionBar}
 

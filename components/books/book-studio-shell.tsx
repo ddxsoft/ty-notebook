@@ -13,12 +13,15 @@ import {
     getBook,
     getBookChapter,
     getBookChapters,
+    getBookSources,
     getWritingStatus,
     reorderBookChapters,
     updateBook,
     updateBookChapter,
     type BeatItem,
     type BookRead,
+    type BookSourceDraftInput,
+    type BookSourceRead,
     type ChapterNodeKind,
     type ChapterOutlineItem,
     type ChapterRead,
@@ -38,6 +41,7 @@ import { InlineAiDiffBar } from "./inline-ai-diff-bar";
 import { BookCompanionDrawer } from "./book-companion-drawer";
 import { StyleGuideModal } from "./style-guide-modal";
 import { SnapshotDiffModal } from "./snapshot-diff-modal";
+import { SendToBookModal } from "./send-to-book-modal";
 import { bookStatusMeta } from "./book-meta";
 
 interface BookStudioShellProps {
@@ -54,6 +58,12 @@ interface ChapterDraft {
 }
 
 const WRITABLE_KINDS = new Set(["frontmatter", "chapter", "section", "appendix"]);
+
+const EMPTY_SEND_TO_BOOK: BookSourceDraftInput = {
+    source_type: "manual_snippet",
+    title: "",
+    excerpt: "",
+};
 
 function fromChapter(chapter: ChapterRead): ChapterDraft {
     return {
@@ -128,6 +138,9 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     );
     const [chapter, setChapter] = React.useState<ChapterRead | null>(null);
     const [draft, setDraft] = React.useState<ChapterDraft | null>(null);
+    const [sources, setSources] = React.useState<BookSourceRead[]>([]);
+    const [sendToBook, setSendToBook] =
+        React.useState<BookSourceDraftInput | null>(null);
 
     const [loading, setLoading] = React.useState(true);
     const [chapterLoading, setChapterLoading] = React.useState(false);
@@ -276,6 +289,31 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
         };
     }, [bookId, activeChapterId, reloadToken]);
 
+    React.useEffect(() => {
+        if (activeChapterId == null) {
+            setSources([]);
+            return;
+        }
+        let cancelled = false;
+        void getBookSources(bookId, {
+            chapterId: activeChapterId,
+            includeBookWide: true,
+        })
+            .then((items) => {
+                if (!cancelled) {
+                    setSources(items);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setSources([]);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [bookId, activeChapterId]);
+
     const saveNow = React.useCallback(async (): Promise<boolean> => {
         if (!chapter || !draft) {
             return true;
@@ -296,6 +334,7 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
             outline_brief: draft.outlineBrief,
             status: draft.status as ChapterStatus,
             beat_sheet: draft.beats,
+            citations_json: chapter.citations_json ?? {},
             target_word_count:
                 draft.targetWordCount != null && draft.targetWordCount > 0
                     ? draft.targetWordCount
@@ -538,6 +577,33 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
         },
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [draft],
+    );
+
+    const insertSourceCitation = React.useCallback(
+        (source: BookSourceRead) => {
+            if (!source.citation_key) {
+                return;
+            }
+            insertAtCursor(`[citation:${source.citation_key}]`);
+            setChapter((current) =>
+                current
+                    ? {
+                          ...current,
+                          citations_json: {
+                              ...(current.citations_json ?? {}),
+                              [source.citation_key as string]: {
+                                  source: "book_source",
+                                  source_type: source.source_type,
+                                  source_ref_id: source.source_ref_id,
+                                  title: source.title,
+                                  locator: source.locator ?? null,
+                              },
+                          },
+                      }
+                    : current,
+            );
+        },
+        [insertAtCursor],
     );
 
     const handleCreateChapter = async (nodeKind: ChapterNodeKind) => {
@@ -887,6 +953,11 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                 onBookUpdated={(updated) => setBook(updated)}
                                 onOpenStyleGuide={() => setStyleGuideOpen(true)}
                                 onError={(message) => setActionError(message)}
+                                onInsertSourceCitation={insertSourceCitation}
+                                onOpenCitation={(key) => {
+                                    setCitationId(key);
+                                    setCitationEntry(null);
+                                }}
                             />
                         ) : null}
 
@@ -931,6 +1002,12 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                     citationCount={citationCount}
                                     saving={saving}
                                     onSelectionChange={setSelection}
+                                    sourceSuggestions={sources
+                                        .filter((source) => source.citation_key)
+                                        .map((source) => ({
+                                            citation_key: source.citation_key as string,
+                                            title: source.title,
+                                        }))}
                                     caretRequest={caretRequest}
                                     onCaretHandled={() => setCaretRequest(null)}
                                     selectionBar={
@@ -1011,10 +1088,24 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                         citationId={citationId}
                         citation={citationEntry}
                         searchSpaceId={book.search_space_id}
+                        onSaveToBook={(source) => setSendToBook(source)}
                         onClose={() => {
                             setCitationId(null);
                             setCitationEntry(null);
                         }}
+                    />
+
+                    <SendToBookModal
+                        open={sendToBook !== null}
+                        searchSpaceId={book.search_space_id}
+                        initialSource={sendToBook ?? EMPTY_SEND_TO_BOOK}
+                        onClose={() => setSendToBook(null)}
+                        onSaved={(saved) =>
+                            setSources((current) => [
+                                ...current.filter((item) => item.id !== saved.id),
+                                saved,
+                            ])
+                        }
                     />
 
                     {pendingDelete ? (

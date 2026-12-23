@@ -18,12 +18,14 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type {
     BookRead,
+    BookSourceRead,
     ChapterNodeKind,
     ChapterOutlineItem,
     ChapterReorderItem,
 } from "@/lib/api/books";
 import { chapterStatusMeta, nodeKindMeta } from "./book-meta";
 import { BookBiblePanel } from "./book-bible-panel";
+import { BookSourcesPanel } from "./book-sources-panel";
 
 type Outline = ChapterOutlineItem[];
 
@@ -42,9 +44,12 @@ export interface BinderProps {
     onBookUpdated?: (book: BookRead) => void;
     onOpenStyleGuide?: () => void;
     onError?: (message: string) => void;
+    /** v0.4.0 M3: 素材箱 wiring (optional for M1 callers/tests). */
+    onInsertSourceCitation?: (source: BookSourceRead) => void;
+    onOpenCitation?: (citationKey: string) => void;
 }
 
-type BinderTab = "outline" | "bible";
+type BinderTab = "outline" | "bible" | "sources";
 
 function cloneOutline(nodes: Outline): Outline {
     return nodes.map((node) => ({
@@ -422,6 +427,8 @@ export function BookBinderSidebar({
     onBookUpdated,
     onOpenStyleGuide,
     onError,
+    onInsertSourceCitation,
+    onOpenCitation,
 }: BinderProps) {
     const [draggedId, setDraggedId] = React.useState<number | null>(null);
     const [dragOverId, setDragOverId] = React.useState<number | null>(null);
@@ -507,13 +514,32 @@ export function BookBinderSidebar({
                     >
                         真相库
                     </button>
+                    <button
+                        type="button"
+                        aria-pressed={tab === "sources"}
+                        onClick={() => setTab("sources")}
+                        className={cn(
+                            "rounded-full px-2.5 py-0.5 text-[11px] transition",
+                            tab === "sources"
+                                ? "bg-primary/10 font-semibold text-primary"
+                                : "text-muted-foreground",
+                        )}
+                    >
+                        素材箱
+                    </button>
                 </div>
                 <Button
                     type="button"
                     variant="ghost"
                     size="icon"
                     className="h-6 w-6 rounded-full"
-                    aria-label={tab === "outline" ? "收起大纲面板" : "收起真相库面板"}
+                    aria-label={
+                        tab === "outline"
+                            ? "收起大纲面板"
+                            : tab === "bible"
+                              ? "收起真相库面板"
+                              : "收起素材箱面板"
+                    }
                     onClick={onToggleCollapsed}
                 >
                     <ChevronLeft className="h-3.5 w-3.5" />
@@ -525,6 +551,14 @@ export function BookBinderSidebar({
                     book={book}
                     onBookUpdated={onBookUpdated ?? (() => {})}
                     onOpenStyleGuide={onOpenStyleGuide ?? (() => {})}
+                    onError={onError}
+                />
+            ) : tab === "sources" ? (
+                <BookSourcesPanel
+                    bookId={book.id}
+                    chapterId={activeChapterId}
+                    onInsertSourceCitation={onInsertSourceCitation}
+                    onOpenCitation={onOpenCitation}
                     onError={onError}
                 />
             ) : (

@@ -3,6 +3,7 @@
 import * as React from "react"
 import {
     AlertTriangle,
+    BookPlus,
     BookOpen,
     Check,
     Loader2,
@@ -15,6 +16,7 @@ import {
     getDocumentByChunk,
     resolveZenKBCitation,
     submitZenKBFeedback,
+    type BookSourceDraftInput,
     type DocumentChunkLookup,
     type ZenKBCitationEntry,
     type ZenKBLocator,
@@ -26,6 +28,8 @@ interface CitationDrawerProps {
     searchSpaceId: number | null
     citation?: ZenKBCitationEntry | null
     onClose: () => void
+    /** v0.4.0 M3: hand the verified evidence to the book source library. */
+    onSaveToBook?: (source: BookSourceDraftInput) => void
 }
 
 type Relevance = "relevant" | "irrelevant"
@@ -64,6 +68,7 @@ export function CitationDrawer({
     searchSpaceId,
     citation,
     onClose,
+    onSaveToBook,
 }: CitationDrawerProps) {
     const isZenKB = citationId !== null && /^zk-\d+$/.test(citationId)
     const numericId =
@@ -267,6 +272,51 @@ export function CitationDrawer({
             )
         } finally {
             setFeedbackLoading(null)
+        }
+    }
+
+    const handleSaveToBook = () => {
+        if (!onSaveToBook) {
+            return
+        }
+        if (isZenKB && resolved) {
+            const signature = [
+                resolved.document_id
+                    ? `document_id=${resolved.document_id}`
+                    : "",
+                resolved.revision_id
+                    ? `revision_id=${resolved.revision_id}`
+                    : "",
+                resolved.chunk_id ? `chunk_id=${resolved.chunk_id}` : "",
+                reference ? `reference=${reference}` : "",
+            ]
+                .filter(Boolean)
+                .join("; ")
+            onSaveToBook({
+                source_type: "zenkb_chunk",
+                source_ref_id: resolved.chunk_id,
+                citation_key: citationId,
+                title: citation?.title ?? "ZenKB 证据",
+                excerpt: resolved.text,
+                locator: resolved.locator ?? citation?.locator ?? null,
+                author_note: signature
+                    ? `签名验签元数据：${signature}`
+                    : "来自 ZenKB 验签证据",
+            })
+            return
+        }
+        if (!isZenKB && document) {
+            onSaveToBook({
+                source_type: "local_document",
+                source_ref_id: String(document.id),
+                citation_key: citationId,
+                title: document.title ?? "本地资料",
+                excerpt:
+                    targetChunk?.content ??
+                    (document.content ? document.content.slice(0, 2000) : ""),
+                locator: citation?.locator ?? null,
+                author_note: `来自本地资料 #${document.id}`,
+            })
         }
     }
 
@@ -526,6 +576,21 @@ export function CitationDrawer({
                         </>
                     )}
                 </div>
+                {onSaveToBook &&
+                ((isZenKB && resolved !== null) ||
+                    (!isZenKB && document !== null)) ? (
+                    <div className="border-t border-border/70 px-5 py-3">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="h-9 w-full rounded-full text-xs"
+                            onClick={handleSaveToBook}
+                        >
+                            <BookPlus className="mr-1.5 h-3.5 w-3.5" />
+                            收藏到书稿素材
+                        </Button>
+                    </div>
+                ) : null}
                 {readerHref && (
                     <div className="border-t border-border/70 px-5 py-3">
                         <a

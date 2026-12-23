@@ -333,6 +333,156 @@ export interface SnapshotRestoreResponse {
     chapter: ChapterRead;
 }
 
+export type SourceType =
+    | "local_document"
+    | "local_note"
+    | "zenkb_chunk"
+    | "reader_block"
+    | "manual_snippet";
+
+export type SourceUsageRole =
+    | "evidence"
+    | "quote"
+    | "background"
+    | "counterpoint";
+
+export interface BookSourceRead {
+    id: number;
+    book_id: number;
+    chapter_id?: number | null;
+    source_type: SourceType | string;
+    source_ref_id?: string | null;
+    citation_key?: string | null;
+    title: string;
+    excerpt: string;
+    locator?: Record<string, unknown> | null;
+    usage_role: SourceUsageRole | string;
+    author_note?: string | null;
+    created_at?: string | null;
+}
+
+export interface BookSourceDraftInput {
+    source_type: SourceType | string;
+    source_ref_id?: string | null;
+    citation_key?: string | null;
+    title: string;
+    excerpt: string;
+    locator?: Record<string, unknown> | null;
+    author_note?: string | null;
+}
+
+export interface BookSourcePayload extends BookSourceDraftInput {
+    chapter_id?: number | null;
+    usage_role?: SourceUsageRole;
+}
+
+export type ProposalType =
+    | "entity_create"
+    | "entity_update"
+    | "summary_update"
+    | "chapter_patch"
+    | "outline_update";
+
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+export interface ProposalRead {
+    id: number;
+    book_id: number;
+    chapter_id?: number | null;
+    proposal_type: ProposalType | string;
+    target_id?: number | null;
+    title: string;
+    rationale: string;
+    payload: Record<string, unknown>;
+    status: ProposalStatus | string;
+    source_job_id?: number | null;
+    reviewed_by_id?: string | null;
+    reviewed_at?: string | null;
+    created_at?: string | null;
+}
+
+export interface ProposalListResponse {
+    items: ProposalRead[];
+    pending_count: number;
+}
+
+export interface ProposalApplyPayload {
+    payload_override?: Record<string, unknown> | null;
+    expected_version?: number | null;
+    summary_is_manual?: boolean | null;
+}
+
+export interface ProposalApplyResponse {
+    proposal: ProposalRead;
+    chapter?: ChapterRead | null;
+    entity?: BookEntityRead | null;
+    created_chapter_ids: number[];
+}
+
+export interface ConsistencyIssue {
+    id: string;
+    severity: "error" | "warning" | "info" | string;
+    category: string;
+    chapter_id?: number | null;
+    chapter_title?: string | null;
+    excerpt: string;
+    conflict_with?: string;
+    description: string;
+    suggested_fix?: string;
+    resolved: boolean;
+}
+
+export interface ConsistencyReportRead {
+    id: number;
+    book_id: number;
+    scope: string;
+    target_chapter_ids: number[];
+    summary: string;
+    issues: ConsistencyIssue[];
+    error_count: number;
+    warning_count: number;
+    job_id?: number | null;
+    created_at?: string | null;
+}
+
+export type BookJobType =
+    | "draft_chapter"
+    | "consistency_check"
+    | "bible_sync"
+    | "export_book";
+
+export type BookJobStatus =
+    | "queued"
+    | "running"
+    | "completed"
+    | "failed"
+    | "cancelled";
+
+export interface BookJobRead {
+    id: number;
+    search_space_id: number;
+    book_id: number;
+    chapter_id?: number | null;
+    job_type: BookJobType | string;
+    status: BookJobStatus | string;
+    params: Record<string, unknown>;
+    progress_current: number;
+    progress_total: number;
+    progress_message?: string | null;
+    result_payload?: Record<string, unknown> | null;
+    artifact_path?: string | null;
+    celery_task_id?: string | null;
+    error_message?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+}
+
+export interface BookJobCreatePayload {
+    job_type: BookJobType;
+    chapter_id?: number | null;
+    params?: Record<string, unknown>;
+}
+
 /** Raised when another tab/session saved the chapter first (HTTP 409). */
 export class ChapterVersionConflictError extends Error {
     readonly currentVersion: number;
@@ -873,5 +1023,202 @@ export async function streamBookOutlineSuggest(
             },
         },
         signal,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0 M3: source library, proposals, consistency reports and jobs
+// ---------------------------------------------------------------------------
+
+export async function getBookSources(
+    bookId: number,
+    params?: {
+        chapterId?: number | null;
+        includeBookWide?: boolean;
+        usageRole?: SourceUsageRole | string;
+        query?: string;
+    },
+): Promise<BookSourceRead[]> {
+    const search = new URLSearchParams();
+    if (typeof params?.chapterId === "number") {
+        search.set("chapter_id", String(params.chapterId));
+    }
+    if (typeof params?.includeBookWide === "boolean") {
+        search.set("include_book_wide", String(params.includeBookWide));
+    }
+    if (params?.usageRole) {
+        search.set("usage_role", params.usageRole);
+    }
+    const query = params?.query?.trim();
+    if (query) {
+        search.set("query", query);
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return requestJson<BookSourceRead[]>(
+        `/books/${bookId}/sources${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "无法读取素材箱",
+    );
+}
+
+export async function createBookSource(
+    bookId: number,
+    payload: BookSourcePayload,
+): Promise<BookSourceRead> {
+    return requestJson<BookSourceRead>(
+        `/books/${bookId}/sources`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "加入书稿素材失败",
+    );
+}
+
+export async function deleteBookSource(
+    bookId: number,
+    sourceId: number,
+): Promise<{ message: string; source_id: number }> {
+    return requestJson(
+        `/books/${bookId}/sources/${sourceId}`,
+        { method: "DELETE", headers: getAuthHeaders() },
+        "删除素材失败",
+    );
+}
+
+export async function getBookProposals(
+    bookId: number,
+    params?: {
+        status?: ProposalStatus | string;
+        chapterId?: number;
+        proposalType?: ProposalType | string;
+    },
+): Promise<ProposalListResponse> {
+    const search = new URLSearchParams();
+    if (params?.status) {
+        search.set("status", params.status);
+    }
+    if (typeof params?.chapterId === "number") {
+        search.set("chapter_id", String(params.chapterId));
+    }
+    if (params?.proposalType) {
+        search.set("proposal_type", params.proposalType);
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return requestJson<ProposalListResponse>(
+        `/books/${bookId}/proposals${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "无法读取待审提案",
+    );
+}
+
+export async function applyBookProposal(
+    bookId: number,
+    proposalId: number,
+    payload: ProposalApplyPayload = {},
+): Promise<ProposalApplyResponse> {
+    return requestJson<ProposalApplyResponse>(
+        `/books/${bookId}/proposals/${proposalId}/apply`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "采纳提案失败",
+    );
+}
+
+export async function rejectBookProposal(
+    bookId: number,
+    proposalId: number,
+    reason?: string,
+): Promise<ProposalRead> {
+    return requestJson<ProposalRead>(
+        `/books/${bookId}/proposals/${proposalId}/reject`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify({ reason: reason?.trim() || null }),
+        },
+        "拒绝提案失败",
+    );
+}
+
+export async function createBookJob(
+    bookId: number,
+    payload: BookJobCreatePayload,
+): Promise<BookJobRead> {
+    return requestJson<BookJobRead>(
+        `/books/${bookId}/jobs`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "创建后台任务失败",
+    );
+}
+
+export async function getBookJobs(
+    bookId: number,
+    params?: { status?: BookJobStatus | string; jobType?: BookJobType | string; limit?: number },
+): Promise<BookJobRead[]> {
+    const search = new URLSearchParams();
+    if (params?.status) {
+        search.set("status", params.status);
+    }
+    if (params?.jobType) {
+        search.set("job_type", params.jobType);
+    }
+    if (typeof params?.limit === "number") {
+        search.set("limit", String(params.limit));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    return requestJson<BookJobRead[]>(
+        `/books/${bookId}/jobs${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "无法读取后台任务",
+    );
+}
+
+export async function cancelBookJob(
+    bookId: number,
+    jobId: number,
+): Promise<BookJobRead> {
+    return requestJson<BookJobRead>(
+        `/books/${bookId}/jobs/${jobId}/cancel`,
+        { method: "POST", headers: getAuthHeaders() },
+        "取消后台任务失败",
+    );
+}
+
+export async function getConsistencyReports(
+    bookId: number,
+    limit = 20,
+): Promise<ConsistencyReportRead[]> {
+    return requestJson<ConsistencyReportRead[]>(
+        `/books/${bookId}/consistency-reports?limit=${limit}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "无法读取一致性报告",
+    );
+}
+
+export async function updateConsistencyIssue(
+    bookId: number,
+    reportId: number,
+    issueId: string,
+    resolved: boolean,
+): Promise<ConsistencyReportRead> {
+    return requestJson<ConsistencyReportRead>(
+        `/books/${bookId}/consistency-reports/${reportId}/issues/${encodeURIComponent(
+            issueId,
+        )}`,
+        {
+            method: "PATCH",
+            headers: jsonHeaders(),
+            body: JSON.stringify({ resolved }),
+        },
+        "更新问题状态失败",
     );
 }

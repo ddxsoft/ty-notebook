@@ -3,6 +3,7 @@
 import * as React from "react"
 import {
     AlertTriangle,
+    BookPlus,
     Check,
     Copy,
     NotebookPen,
@@ -44,6 +45,10 @@ export interface BilingualBlockRowProps {
         block: ReaderBlockRead,
         translation?: BlockTranslationRead,
     ) => void
+    onSendToBook?: (
+        block: ReaderBlockRead,
+        translation?: BlockTranslationRead,
+    ) => void
 }
 
 export const BilingualBlockRow = React.memo(function BilingualBlockRow({
@@ -60,6 +65,7 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
     onEditSaved,
     onAskAI,
     onExcerptToNote,
+    onSendToBook,
 }: BilingualBlockRowProps) {
     const [styleMenuOpen, setStyleMenuOpen] = React.useState(false)
     const [editing, setEditing] = React.useState(false)
@@ -302,6 +308,18 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
                     >
                         <NotebookPen className="h-3 w-3" />
                         摘录到笔记
+                    </button>
+                )}
+                {onSendToBook && (
+                    <button
+                        type="button"
+                        onClick={() => onSendToBook(block, resolvedTranslation)}
+                        title="加入书稿素材箱"
+                        aria-label="加入书稿素材"
+                        className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10px] font-semibold text-muted-foreground transition hover:bg-primary/10 hover:text-primary"
+                    >
+                        <BookPlus className="h-3 w-3" />
+                        加入书稿素材
                     </button>
                 )}
                 <button

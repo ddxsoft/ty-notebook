@@ -1,9 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { ArrowLeft, FileText, Loader2, NotebookPen, Plus, Save, Trash2 } from "lucide-react"
+import { ArrowLeft, BookPlus, FileText, Loader2, NotebookPen, Plus, Save, Trash2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { SendToBookModal } from "@/components/books/send-to-book-modal"
 import {
     createNote,
     deleteNote,
@@ -119,6 +120,7 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
     const [editorLoading, setEditorLoading] = React.useState(false)
     const [saving, setSaving] = React.useState(false)
     const [lastSavedAt, setLastSavedAt] = React.useState<string | null>(null)
+    const [sendToBookOpen, setSendToBookOpen] = React.useState(false)
 
     const fetchNotes = React.useCallback(async () => {
         if (!searchSpaceId) return
@@ -302,27 +304,40 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                     </p>
                     <h2 className="font-display text-base text-foreground">笔记</h2>
                 </div>
-                {isDraftingNew ? (
-                    <Button
-                        variant="outline"
-                        className="h-8 rounded-full border-border/70 text-xs"
-                        onClick={handleExitNewNote}
-                        disabled={saving}
-                    >
-                        <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
-                        返回列表
-                    </Button>
-                ) : (
-                    <Button
-                        variant="outline"
-                        className="h-8 rounded-full border-border/70 text-xs"
-                        onClick={handleCreateNote}
-                        disabled={!searchSpaceId}
-                    >
-                        <Plus className="mr-2 h-3.5 w-3.5" />
-                        新建
-                    </Button>
-                )}
+                <div className="flex items-center gap-2">
+                    {(activeNoteId || isDraftingNew) && searchSpaceId ? (
+                        <Button
+                            variant="outline"
+                            className="h-8 gap-1.5 rounded-full border-border/70 text-xs"
+                            aria-label="转入书稿素材"
+                            onClick={() => setSendToBookOpen(true)}
+                        >
+                            <BookPlus className="h-3.5 w-3.5" />
+                            转入书稿
+                        </Button>
+                    ) : null}
+                    {isDraftingNew ? (
+                        <Button
+                            variant="outline"
+                            className="h-8 rounded-full border-border/70 text-xs"
+                            onClick={handleExitNewNote}
+                            disabled={saving}
+                        >
+                            <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
+                            返回列表
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            className="h-8 rounded-full border-border/70 text-xs"
+                            onClick={handleCreateNote}
+                            disabled={!searchSpaceId}
+                        >
+                            <Plus className="mr-2 h-3.5 w-3.5" />
+                            新建
+                        </Button>
+                    )}
+                </div>
             </div>
 
             {!isDraftingNew && (
@@ -439,6 +454,25 @@ export function NotesPanel({ searchSpaceId }: NotesPanelProps) {
                     </>
                 )}
             </div>
+
+            {searchSpaceId ? (
+                <SendToBookModal
+                    open={sendToBookOpen}
+                    searchSpaceId={searchSpaceId}
+                    initialSource={{
+                        source_type: "local_note",
+                        source_ref_id: activeNoteId
+                            ? String(activeNoteId)
+                            : null,
+                        citation_key: null,
+                        title: noteTitle.trim() || "未命名笔记",
+                        excerpt: noteBody.trim(),
+                        locator: null,
+                        author_note: "来自阅读笔记",
+                    }}
+                    onClose={() => setSendToBookOpen(false)}
+                />
+            ) : null}
         </div>
     )
 }

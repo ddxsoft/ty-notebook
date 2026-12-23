@@ -39,6 +39,10 @@ export interface BilingualCanvasProps {
         block: ReaderBlockRead,
         translation?: BlockTranslationRead,
     ) => void
+    onSendToBook?: (
+        block: ReaderBlockRead,
+        translation?: BlockTranslationRead,
+    ) => void
 }
 
 export function BilingualCanvas({
@@ -60,6 +64,7 @@ export function BilingualCanvas({
     onBlockTranslated,
     onAskAI,
     onExcerptToNote,
+    onSendToBook,
 }: BilingualCanvasProps) {
     const {
         translations,
@@ -107,6 +112,7 @@ export function BilingualCanvas({
                         onEditSaved={handleEditSaved}
                         onAskAI={onAskAI}
                         onExcerptToNote={onExcerptToNote}
+                        onSendToBook={onSendToBook}
                     />
                 ))}
             </div>

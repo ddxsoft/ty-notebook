@@ -33,6 +33,7 @@ import {
     type ReaderFontSize,
 } from "@/components/reader/reader-toolbar"
 import { Button } from "@/components/ui/button"
+import { SendToBookModal } from "@/components/books/send-to-book-modal"
 import {
     getTranslationStatus,
     getReaderChapterBlocks,
@@ -49,11 +50,18 @@ import {
     type ReaderViewMode,
     type TranslationStatusResponse,
     type TranslationStyle,
+    type BookSourceDraftInput,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 type FontSize = ReaderFontSize
 type SaveState = "idle" | "pending" | "saving" | "saved" | "error"
+
+const EMPTY_SEND_TO_BOOK: BookSourceDraftInput = {
+    source_type: "reader_block",
+    title: "",
+    excerpt: "",
+}
 
 interface PendingLocate {
     blockId: number | null
@@ -164,6 +172,8 @@ export function ReaderShell({
         number | null
     >(null)
     const [bookmarks, setBookmarks] = React.useState<ReaderBookmark[]>([])
+    const [sendToBook, setSendToBook] =
+        React.useState<BookSourceDraftInput | null>(null)
     const [fontSize, setFontSize] = React.useState<FontSize>("M")
     const [tocOpen, setTocOpen] = React.useState(false)
     const [saveState, setSaveState] = React.useState<SaveState>("idle")
@@ -789,6 +799,27 @@ export function ReaderShell({
     const handlePendingAskConsumed = React.useCallback(() => {
         setPendingAskContext(null)
     }, [])
+
+    const handleSendToBook = React.useCallback(
+        (block: ReaderBlockRead, translation?: BlockTranslationRead) => {
+            const excerpt = [block.source_text, translation?.translated_text]
+                .filter(
+                    (part): part is string =>
+                        typeof part === "string" && part.trim().length > 0,
+                )
+                .join("\n\n")
+            setSendToBook({
+                source_type: "reader_block",
+                source_ref_id: `blk-${block.id}`,
+                citation_key: null,
+                title: `第 ${block.order_index + 1} 段`,
+                excerpt,
+                locator: block.locator ?? null,
+                author_note: item ? `来自《${item.title}》` : "来自阅读器",
+            })
+        },
+        [item],
+    )
 
     const handlePendingExcerptConsumed = React.useCallback(() => {
         setPendingExcerpt(null)
@@ -1518,6 +1549,7 @@ export function ReaderShell({
                                 onBlockTranslated={handleBlockTranslated}
                                 onAskAI={handleAskAI}
                                 onExcerptToNote={handleExcerptToNote}
+                                onSendToBook={handleSendToBook}
                             />
 
                             <div className="mt-5 flex min-h-5 items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
@@ -1565,6 +1597,15 @@ export function ReaderShell({
                 onPendingAskConsumed={handlePendingAskConsumed}
                 onPendingExcerptConsumed={handlePendingExcerptConsumed}
             />
+
+            {item ? (
+                <SendToBookModal
+                    open={sendToBook !== null}
+                    searchSpaceId={item.search_space_id}
+                    initialSource={sendToBook ?? EMPTY_SEND_TO_BOOK}
+                    onClose={() => setSendToBook(null)}
+                />
+            ) : null}
         </div>
     )
 }
