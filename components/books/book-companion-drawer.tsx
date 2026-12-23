@@ -32,7 +32,10 @@ export interface BookCompanionDrawerProps {
     onClose: () => void;
     onInsertAtCursor: (text: string) => void;
     onAppendToChapter: (text: string) => void;
-    onCitationClick: (citationId: string) => void;
+    onCitationClick: (
+        citationId: string,
+        entry?: ZenKBCitationEntry | null,
+    ) => void;
 }
 
 const NONFICTION_PROMPTS = [
@@ -221,7 +224,12 @@ export function BookCompanionDrawer({
                         <MarkdownViewer
                             content={message.content}
                             citations={message.citations}
-                            onCitationClick={onCitationClick}
+                            onCitationClick={(id) =>
+                                onCitationClick(
+                                    id,
+                                    message.citations?.[id] ?? null,
+                                )
+                            }
                             className="text-[13px]"
                         />
                     ) : (

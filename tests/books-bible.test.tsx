@@ -292,8 +292,17 @@ describe("StyleGuideModal", () => {
         )
         expect(within(dialog).queryByText("总而言之")).toBeNull()
 
+        fireEvent.change(within(dialog).getByLabelText("视角"), {
+            target: { value: "第三人称客观" },
+        })
         fireEvent.change(within(dialog).getByLabelText("语气"), {
             target: { value: "克制而具体" },
+        })
+        fireEvent.change(within(dialog).getByLabelText("样例段落（AI 模仿此语感）"), {
+            target: { value: "先给判断，再给反例。" },
+        })
+        fireEvent.change(within(dialog).getByLabelText("自定义指令"), {
+            target: { value: "每节不超过 1200 字。" },
         })
         fireEvent.click(
             within(dialog).getByRole("button", { name: "保存文风指南" }),
@@ -302,10 +311,16 @@ describe("StyleGuideModal", () => {
         await waitFor(() => expect(api.updateBook).toHaveBeenCalled())
         const [, payload] = vi.mocked(api.updateBook).mock.calls[0]
         const style = payload.style_guide as {
+            pov?: string
             tone?: string
+            sample_prose?: string
+            custom_instructions?: string
             forbidden_phrases?: string[]
         }
+        expect(style.pov).toBe("第三人称客观")
         expect(style.tone).toBe("克制而具体")
+        expect(style.sample_prose).toBe("先给判断，再给反例。")
+        expect(style.custom_instructions).toBe("每节不超过 1200 字。")
         expect(style.forbidden_phrases).toEqual(["值得注意的是"])
         await waitFor(() => expect(onSaved).toHaveBeenCalled())
         expect(onClose).toHaveBeenCalled()

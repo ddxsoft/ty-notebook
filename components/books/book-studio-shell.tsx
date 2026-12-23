@@ -25,6 +25,7 @@ import {
     type ChapterReorderItem,
     type ChapterStatus,
     type ChapterUpdatePayload,
+    type ZenKBCitationEntry,
 } from "@/lib/api";
 import { CitationDrawer } from "@/components/citation-drawer";
 import { BookToolbar, type EditorViewMode, type SaveState } from "./book-toolbar";
@@ -168,6 +169,8 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     const [styleGuideOpen, setStyleGuideOpen] = React.useState(false);
     const [companionOpen, setCompanionOpen] = React.useState(false);
     const [citationId, setCitationId] = React.useState<string | null>(null);
+    const [citationEntry, setCitationEntry] =
+        React.useState<ZenKBCitationEntry | null>(null);
     const [selection, setSelection] = React.useState<{
         start: number;
         end: number;
@@ -422,32 +425,57 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
             actionLabel: string;
             selectionStart: number;
             selectionEnd: number;
+            citations?: Record<string, unknown>;
         }) => {
-            if (!chapter || !draft) {
+            if (!chapter || !draft || savingRef.current) {
                 return;
             }
-            const { replacementText, actionLabel, selectionStart, selectionEnd } =
-                payload;
+            const {
+                replacementText,
+                actionLabel,
+                selectionStart,
+                selectionEnd,
+                citations,
+            } = payload;
+            const previousWords = chapter.word_count;
             const nextContent = `${draft.content.slice(0, selectionStart)}${replacementText}${draft.content.slice(selectionEnd)}`;
             draftRevisionRef.current += 1;
+            const sentRevision = draftRevisionRef.current;
             setDraft((current) =>
                 current ? { ...current, content: nextContent } : current,
             );
             setSelection(null);
+            savingRef.current = true;
             setSaving(true);
             setSaveState("saving");
             setActionError(null);
+            const updatePayload: ChapterUpdatePayload = {
+                expected_version: chapter.version,
+                content_md: nextContent,
+                snapshot_trigger: "ai_pre_apply",
+                snapshot_label: `AI ${actionLabel}前`,
+            };
+            if (citations && Object.keys(citations).length > 0) {
+                updatePayload.citations_json = {
+                    ...(chapter.citations_json ?? {}),
+                    ...citations,
+                };
+            }
             try {
-                const updated = await updateBookChapter(bookId, chapter.id, {
-                    expected_version: chapter.version,
-                    content_md: nextContent,
-                    snapshot_trigger: "ai_pre_apply",
-                    snapshot_label: `AI ${actionLabel}前`,
-                });
+                const updated = await updateBookChapter(
+                    bookId,
+                    chapter.id,
+                    updatePayload,
+                );
                 setChapter(updated);
-                setDraft(fromChapter(updated));
-                setDirty(false);
-                setSaveState("saved");
+                if (draftRevisionRef.current === sentRevision) {
+                    setDraft(fromChapter(updated));
+                    setDirty(false);
+                    setSaveState("saved");
+                } else {
+                    setDirty(true);
+                    setSaveState("dirty");
+                }
                 setOutline((current) =>
                     updateOutlineChapterMeta(current, updated.id, {
                         title: updated.title,
@@ -455,6 +483,19 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                         word_count: updated.word_count,
                         version: updated.version,
                     }),
+                );
+                setBook((current) =>
+                    current
+                        ? {
+                              ...current,
+                              total_word_count: Math.max(
+                                  0,
+                                  current.total_word_count -
+                                      previousWords +
+                                      updated.word_count,
+                              ),
+                          }
+                        : current,
                 );
             } catch (error) {
                 if (error instanceof ChapterVersionConflictError) {
@@ -472,6 +513,7 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                     );
                 }
             } finally {
+                savingRef.current = false;
                 setSaving(false);
             }
         },
@@ -940,7 +982,10 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                 onClose={() => setCompanionOpen(false)}
                                 onInsertAtCursor={insertAtCursor}
                                 onAppendToChapter={appendToChapter}
-                                onCitationClick={(id) => setCitationId(id)}
+                                onCitationClick={(id, entry) => {
+                                    setCitationId(id);
+                                    setCitationEntry(entry ?? null);
+                                }}
                             />
                         ) : null}
                     </div>
@@ -964,8 +1009,12 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
 
                     <CitationDrawer
                         citationId={citationId}
+                        citation={citationEntry}
                         searchSpaceId={book.search_space_id}
-                        onClose={() => setCitationId(null)}
+                        onClose={() => {
+                            setCitationId(null);
+                            setCitationEntry(null);
+                        }}
                     />
 
                     {pendingDelete ? (

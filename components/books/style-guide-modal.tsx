@@ -39,13 +39,17 @@ function readString(value: unknown): string {
 function toForm(book: BookRead): StyleForm {
     const style = book.style_guide ?? {};
     return {
-        perspective: readString(style.perspective),
+        perspective: readString(style.pov ?? style.perspective),
         tone: readString(style.tone),
         tense: readString(style.tense),
         citationStyle: readString(style.citation_style),
         formattingRules: readList(style.formatting_rules).join("\n"),
-        sampleParagraph: readString(style.sample_paragraph),
-        customInstruction: readString(style.custom_instruction),
+        sampleParagraph: readString(
+            style.sample_prose ?? style.sample_paragraph,
+        ),
+        customInstruction: readString(
+            style.custom_instructions ?? style.custom_instruction,
+        ),
         forbiddenPhrases: readList(style.forbidden_phrases),
     };
 }
@@ -102,21 +106,25 @@ export function StyleGuideModal({
         setSaving(true);
         setError(null);
         try {
+            const nextStyle: Record<string, unknown> = {
+                ...book.style_guide,
+                pov: form.perspective.trim(),
+                tone: form.tone.trim(),
+                tense: form.tense.trim(),
+                citation_style: form.citationStyle.trim(),
+                formatting_rules: form.formattingRules
+                    .split(/\n+/)
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                sample_prose: form.sampleParagraph.trim(),
+                custom_instructions: form.customInstruction.trim(),
+                forbidden_phrases: form.forbiddenPhrases,
+            };
+            delete nextStyle.perspective;
+            delete nextStyle.sample_paragraph;
+            delete nextStyle.custom_instruction;
             const updated = await updateBook(book.id, {
-                style_guide: {
-                    ...book.style_guide,
-                    perspective: form.perspective.trim(),
-                    tone: form.tone.trim(),
-                    tense: form.tense.trim(),
-                    citation_style: form.citationStyle.trim(),
-                    formatting_rules: form.formattingRules
-                        .split(/\n+/)
-                        .map((item) => item.trim())
-                        .filter(Boolean),
-                    sample_paragraph: form.sampleParagraph.trim(),
-                    custom_instruction: form.customInstruction.trim(),
-                    forbidden_phrases: form.forbiddenPhrases,
-                },
+                style_guide: nextStyle,
             });
             onSaved(updated);
             onClose();

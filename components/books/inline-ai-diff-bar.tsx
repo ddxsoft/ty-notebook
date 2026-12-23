@@ -34,6 +34,7 @@ export interface InlineAiDiffBarProps {
         actionLabel: string;
         selectionStart: number;
         selectionEnd: number;
+        citations?: Record<string, unknown>;
     }) => void;
     onDismiss: () => void;
 }
@@ -44,6 +45,7 @@ interface InlineResult {
     replacementText: string;
     actionLabel: string;
     diff: InlineDiffSummary;
+    citations?: Record<string, unknown>;
 }
 
 function wordDelta(original: string, next: string): number {
@@ -77,6 +79,16 @@ export function InlineAiDiffBar({
         [],
     );
 
+    React.useEffect(() => {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setPhase("idle");
+        setActiveAction(null);
+        setStreamText("");
+        setResult(null);
+        setError(null);
+    }, [bookId, chapterId, selectedText, selectionStart, selectionEnd]);
+
     const run = React.useCallback(
         async (action: InlineEditAction) => {
             if (action === "custom" && !customInstruction.trim()) {
@@ -91,6 +103,7 @@ export function InlineAiDiffBar({
             setStreamText("");
             setResult(null);
             setError(null);
+            let collectedCitations: Record<string, unknown> = {};
             const label =
                 INLINE_ACTIONS.find((item) => item.key === action)?.label ?? "改写";
             try {
@@ -106,13 +119,27 @@ export function InlineAiDiffBar({
                                 : undefined,
                     },
                     {
+                        onCitationMap: (citations) => {
+                            collectedCitations = {
+                                ...collectedCitations,
+                                ...citations,
+                            };
+                        },
                         onDelta: (text) =>
                             setStreamText((current) => current + text),
                         onDone: (payload) => {
+                            const mergedCitations = {
+                                ...collectedCitations,
+                                ...(payload.citations ?? {}),
+                            };
                             setResult({
                                 replacementText: payload.replacement_text,
                                 actionLabel: label,
                                 diff: payload.diff,
+                                citations:
+                                    Object.keys(mergedCitations).length > 0
+                                        ? mergedCitations
+                                        : undefined,
                             });
                             setPhase("done");
                         },
@@ -282,6 +309,7 @@ export function InlineAiDiffBar({
                                     actionLabel: result.actionLabel,
                                     selectionStart,
                                     selectionEnd,
+                                    citations: result.citations,
                                 })
                             }
                         >

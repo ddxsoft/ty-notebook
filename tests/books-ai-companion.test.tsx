@@ -1,5 +1,5 @@
 import * as React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
@@ -328,15 +328,17 @@ describe("BookStudioShell AI companion", () => {
         fireEvent.click(within(bar).getByRole("button", { name: "去 AI 味" }))
         await waitFor(() => expect(api.streamBookInlineEdit).toHaveBeenCalled())
 
-        finish({
-            replacement_text: "克制的表述。",
-            diff: {
-                added_lines: 1,
-                removed_lines: 1,
-                lines: [
-                    { op: "insert", old_line: null, new_line: 1, text: "克制的表述。" },
-                ],
-            },
+        act(() => {
+            finish({
+                replacement_text: "克制的表述。",
+                diff: {
+                    added_lines: 1,
+                    removed_lines: 1,
+                    lines: [
+                        { op: "insert", old_line: null, new_line: 1, text: "克制的表述。" },
+                    ],
+                },
+            })
         })
         const adopt = await screen.findByText("采纳（自动留快照）")
         fireEvent.click(adopt)
@@ -432,6 +434,73 @@ describe("BookStudioShell AI companion", () => {
             ),
         ).toBeInTheDocument()
         expect(within(drawer).queryByLabelText("伴写输入")).toBeNull()
+    })
+
+    it("resets stale diff on selection change and merges inline evidence citations on adopt", async () => {
+        vi.mocked(api.streamBookInlineEdit).mockImplementation(
+            async (_b, _c, _payload, callbacks) => {
+                callbacks?.onCitationMap?.({
+                    "42": {
+                        source: "local",
+                        chunk_id: "42",
+                        document_id: "42",
+                        title: "实验报告",
+                    },
+                })
+                callbacks?.onDone?.({
+                    replacement_text: "有证据的表述[citation:42]。",
+                    diff: {
+                        added_lines: 1,
+                        removed_lines: 1,
+                        lines: [
+                            {
+                                op: "insert",
+                                old_line: null,
+                                new_line: 1,
+                                text: "有证据的表述[citation:42]。",
+                            },
+                        ],
+                    },
+                    citations: {
+                        "42": {
+                            source: "local",
+                            chunk_id: "42",
+                            document_id: "42",
+                            title: "实验报告",
+                        },
+                    },
+                })
+            },
+        )
+
+        render(<BookStudioShell bookId={1} />)
+        const textarea = (await screen.findByLabelText(
+            "章节正文",
+        )) as HTMLTextAreaElement
+        selectText()
+        const bar = await screen.findByTestId("inline-ai-diff-bar")
+        fireEvent.click(within(bar).getByRole("button", { name: "补证据" }))
+        expect(await screen.findByText("采纳（自动留快照）")).toBeInTheDocument()
+
+        // Changing selection resets the stale diff card so it cannot overwrite the new range.
+        textarea.selectionStart = SELECTED.length
+        textarea.selectionEnd = textarea.value.length
+        fireEvent.select(textarea)
+        await waitFor(() =>
+            expect(screen.queryByText("采纳（自动留快照）")).toBeNull(),
+        )
+
+        // Trigger again on the new selection and adopt: citations_json must merge "42".
+        const refreshedBar = await screen.findByTestId("inline-ai-diff-bar")
+        fireEvent.click(
+            within(refreshedBar).getByRole("button", { name: "补证据" }),
+        )
+        fireEvent.click(await screen.findByText("采纳（自动留快照）"))
+        await waitFor(() => expect(api.updateBookChapter).toHaveBeenCalled())
+        const [, , payload] = vi.mocked(api.updateBookChapter).mock.calls[0]
+        expect(payload.citations_json).toMatchObject({
+            "42": expect.objectContaining({ title: "实验报告" }),
+        })
     })
 })
 
