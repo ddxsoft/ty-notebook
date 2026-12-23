@@ -26,12 +26,21 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, relationship
 
+from app.bootstrap import bootstrap
 from app.config import config
 
 if config.AUTH_TYPE == "GOOGLE":
     from fastapi_users.db import SQLAlchemyBaseOAuthAccountTableUUID
 
 DATABASE_URL = config.DATABASE_URL
+_settings = bootstrap()
+
+
+def _embedding_column():
+    """Local 不生成向量：保留可空占位列；Server 使用配置维度。"""
+    if _settings.is_local:
+        return Column(Text, nullable=True)
+    return Column(Vector(config.embedding_model_instance.dimension))
 
 
 class DocumentType(str, Enum):
@@ -280,7 +289,7 @@ class Document(BaseModel, TimestampMixin):
     content = Column(Text, nullable=False)
     content_hash = Column(String, nullable=False, index=True, unique=True)
     unique_identifier_hash = Column(String, nullable=True, index=True, unique=True)
-    embedding = Column(Vector(config.embedding_model_instance.dimension))
+    embedding = _embedding_column()
 
     # BlockNote live editing state (NULL when never edited)
     blocknote_document = Column(JSONB, nullable=True)
@@ -306,7 +315,7 @@ class Chunk(BaseModel, TimestampMixin):
     __tablename__ = "chunks"
 
     content = Column(Text, nullable=False)
-    embedding = Column(Vector(config.embedding_model_instance.dimension))
+    embedding = _embedding_column()
 
     document_id = Column(
         Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False

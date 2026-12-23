@@ -13,17 +13,25 @@ from alembic import context
 # This allows Alembic to find your models
 sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), "..")))
 
-# Import your models base
-from app.db import Base  # Assuming your Base is defined in app.db
+# 引导必须先于应用模块导入：确定运行模式并校验连接串。
+from app.bootstrap import bootstrap
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
-# Override SQLAlchemy URL from environment variables when available
-database_url = os.getenv("DATABASE_URL")
-if database_url:
-    config.set_main_option("sqlalchemy.url", database_url)
+settings = bootstrap()
+if settings.is_local:
+    raise RuntimeError(
+        "Local 模式不使用 PostgreSQL 历史迁移链："
+        "请使用 python -m app.infrastructure.database.migrate"
+    )
+
+# 连接串只能来自唯一解析器；alembic.ini 不得保留可用的默认连接。
+config.set_main_option("sqlalchemy.url", settings.url)
+
+# Import your models base（放在引导之后，避免导入期初始化模型）
+from app.db import Base  # noqa: E402
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

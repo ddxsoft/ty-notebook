@@ -1,17 +1,28 @@
+"""应用配置。
+
+导入本模块时只读取环境变量并复用 ``app.bootstrap`` 的数据库解析结果；
+嵌入模型、分块器、重排器与 FFmpeg 探测全部延后到首次使用，
+因此 ``import app.config`` 不会下载模型或建立连接。
+"""
+
 import os
 import shutil
-import warnings
 from pathlib import Path
 
-from chonkie import AutoEmbeddings, CodeChunker, RecursiveChunker
-from dotenv import load_dotenv
-from rerankers import Reranker
+from app.bootstrap import bootstrap, current_settings
+from app.config import models
 
 # Get the base directory of the project
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 env_file = BASE_DIR / ".env"
-load_dotenv(env_file)
+
+_UNSET = object()
+
+_ffmpeg_ready = False
+
+# 唯一引导：解析数据库运行模式，并把选定环境文件补进进程环境。
+_settings = current_settings() or bootstrap()
 
 
 def is_ffmpeg_installed():
@@ -24,8 +35,11 @@ def is_ffmpeg_installed():
     return shutil.which("ffmpeg") is not None
 
 
-class Config:
-    # Check if ffmpeg is installed
+def ensure_ffmpeg() -> None:
+    """首次需要 FFmpeg 时探测并按需回退到 static_ffmpeg。"""
+    global _ffmpeg_ready
+    if _ffmpeg_ready:
+        return
     if not is_ffmpeg_installed():
         import static_ffmpeg
 
@@ -36,9 +50,15 @@ class Config:
             raise ValueError(
                 "FFmpeg is not installed on the system. Please install it to use the Taiyi Podcaster."
             )
+    _ffmpeg_ready = True
 
-    # Database
-    DATABASE_URL = os.getenv("DATABASE_URL")
+
+class Config:
+    # Database：来自唯一引导解析器，导入期不会建目录或连接。
+    APP_PROFILE = _settings.profile
+    DATABASE_URL = _settings.url
+    DATABASE_TARGET_ID = _settings.target_id
+    DATABASE_CHECKPOINT_PATH = _settings.checkpoint_path
 
     NEXT_FRONTEND_URL = os.getenv("NEXT_FRONTEND_URL")
     # Backend URL to override the http to https in the OAuth redirect URI
@@ -94,83 +114,10 @@ class Config:
     AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
     AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
 
-    # Pass Azure credentials to embeddings when using Azure OpenAI
-    embedding_kwargs = {}
-    if AZURE_OPENAI_ENDPOINT:
-        embedding_kwargs["azure_endpoint"] = AZURE_OPENAI_ENDPOINT
-    if AZURE_OPENAI_API_KEY:
-        embedding_kwargs["azure_api_key"] = AZURE_OPENAI_API_KEY
-    if OPENAI_BASE_URL:
-        embedding_kwargs["base_url"] = OPENAI_BASE_URL
-    if OPENAI_API_KEY:
-        embedding_kwargs["api_key"] = OPENAI_API_KEY
-    if OPENAI_EMBEDDING_TOKENIZER:
-        try:
-            import tiktoken
-
-            embedding_kwargs["tokenizer"] = tiktoken.get_encoding(
-                OPENAI_EMBEDDING_TOKENIZER
-            )
-        except Exception as exc:
-            raise ValueError(
-                "OPENAI_EMBEDDING_TOKENIZER is set but could not be loaded. "
-                "Install tiktoken and use a valid encoding name (e.g., cl100k_base)."
-            ) from exc
-    if OPENAI_EMBEDDING_DIMENSION:
-        embedding_kwargs["dimension"] = int(OPENAI_EMBEDDING_DIMENSION)
-    if OPENAI_EMBEDDING_MAX_TOKENS:
-        embedding_kwargs["max_tokens"] = int(OPENAI_EMBEDDING_MAX_TOKENS)
-
-    if EMBEDDING_MODEL and EMBEDDING_MODEL.startswith("openai://"):
-        openai_model = EMBEDDING_MODEL.split("://", 1)[1]
-        from chonkie.embeddings.openai import OpenAIEmbeddings
-
-        if openai_model not in OpenAIEmbeddings.AVAILABLE_MODELS:
-            missing = []
-            if "tokenizer" not in embedding_kwargs:
-                missing.append("OPENAI_EMBEDDING_TOKENIZER")
-            if "dimension" not in embedding_kwargs:
-                missing.append("OPENAI_EMBEDDING_DIMENSION")
-            if "max_tokens" not in embedding_kwargs:
-                missing.append("OPENAI_EMBEDDING_MAX_TOKENS")
-            if missing:
-                raise ValueError(
-                    "Custom OpenAI-compatible embedding models require tokenizer, "
-                    "dimension, and max token settings. Missing: "
-                    f"{', '.join(missing)}."
-                )
-
-    embedding_model_instance = AutoEmbeddings.get_embeddings(
-        EMBEDDING_MODEL,
-        **embedding_kwargs,
-    )
-    chunker_instance = RecursiveChunker(
-        chunk_size=getattr(embedding_model_instance, "max_seq_length", 512)
-    )
-    try:
-        code_chunker_instance = CodeChunker(
-            chunk_size=getattr(embedding_model_instance, "max_seq_length", 512)
-        )
-    except ImportError as exc:
-        warnings.warn(
-            f"CodeChunker dependencies are missing, falling back to RecursiveChunker: {exc}",
-            stacklevel=2,
-        )
-        code_chunker_instance = RecursiveChunker(
-            chunk_size=getattr(embedding_model_instance, "max_seq_length", 512)
-        )
-
-    # Reranker's Configuration | Pinecode, Cohere etc. Read more at https://github.com/AnswerDotAI/rerankers?tab=readme-ov-file#usage
+    # Reranker's Configuration | Pinecode, Cohere etc.
     RERANKERS_ENABLED = os.getenv("RERANKERS_ENABLED", "FALSE").upper() == "TRUE"
-    if RERANKERS_ENABLED:
-        RERANKERS_MODEL_NAME = os.getenv("RERANKERS_MODEL_NAME")
-        RERANKERS_MODEL_TYPE = os.getenv("RERANKERS_MODEL_TYPE")
-        reranker_instance = Reranker(
-            model_name=RERANKERS_MODEL_NAME,
-            model_type=RERANKERS_MODEL_TYPE,
-        )
-    else:
-        reranker_instance = None
+    RERANKERS_MODEL_NAME = os.getenv("RERANKERS_MODEL_NAME")
+    RERANKERS_MODEL_TYPE = os.getenv("RERANKERS_MODEL_TYPE")
 
     # OAuth JWT
     SECRET_KEY = os.getenv("SECRET_KEY")
@@ -265,25 +212,53 @@ class Config:
         10, min(500, int(os.getenv("WRITING_MAX_SNAPSHOTS_PER_CHAPTER", "50")))
     )
 
-    # Validation Checks
-    # Check embedding dimension
-    if (
-        hasattr(embedding_model_instance, "dimension")
-        and embedding_model_instance.dimension > 2000
-    ):
-        raise ValueError(
-            f"Embedding dimension for Model: {EMBEDDING_MODEL} "
-            f"has {embedding_model_instance.dimension} dimensions, which "
-            f"exceeds the maximum of 2000 allowed by PGVector."
-        )
+    # 惰性构造的模型相关对象：首次访问前保持未初始化。
+    _embedding_model_instance = _UNSET
+    _chunkers = None
+    _reranker_instance = _UNSET
+
+    @property
+    def is_local(self) -> bool:
+        return self.APP_PROFILE == "local"
+
+    @property
+    def embedding_model_instance(self):
+        """首次访问时才构造嵌入模型。"""
+        if self._embedding_model_instance is _UNSET:
+            self._embedding_model_instance = models.build_embedding_model(self)
+        return self._embedding_model_instance
+
+    def _get_chunkers(self):
+        if self._chunkers is None:
+            embedding_model = None
+            if not self.is_local:
+                embedding_model = self.embedding_model_instance
+            self._chunkers = models.build_chunkers(embedding_model)
+        return self._chunkers
+
+    @property
+    def chunker_instance(self):
+        return self._get_chunkers()[0]
+
+    @property
+    def code_chunker_instance(self):
+        return self._get_chunkers()[1]
+
+    @property
+    def reranker_instance(self):
+        if self._reranker_instance is _UNSET:
+            self._reranker_instance = models.build_reranker(self)
+        return self._reranker_instance
 
     @classmethod
     def get_settings(cls):
-        """Get all settings as a dictionary."""
+        """Get all scalar settings as a dictionary without building models."""
         return {
             key: value
             for key, value in cls.__dict__.items()
-            if not key.startswith("_") and not callable(value)
+            if not key.startswith("_")
+            and not isinstance(value, property)
+            and not callable(value)
         }
 
 

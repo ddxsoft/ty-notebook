@@ -9,7 +9,7 @@ from ffmpeg.asyncio import FFmpeg
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
-from app.config import config as app_config
+from app.config import config as app_config, ensure_ffmpeg
 from app.services.kokoro_tts_service import get_kokoro_tts_service
 from app.services.llm_service import get_document_summary_llm
 
@@ -187,6 +187,8 @@ async def create_merged_podcast_audio(
 
     # Merge audio files using ffmpeg
     try:
+        # FFmpeg 探测只在真正需要合成音频时执行。
+        ensure_ffmpeg()
         # Create FFmpeg instance with the first input
         ffmpeg = FFmpeg().option("y")
 

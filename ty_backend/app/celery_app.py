@@ -4,10 +4,11 @@ import os
 import sys
 
 from celery import Celery
-from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+from app.bootstrap import bootstrap
+
+# 引导必须先于任何应用模块导入：解析数据库目标并补齐选定环境文件的值。
+bootstrap()
 
 # Get Celery configuration from environment
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")

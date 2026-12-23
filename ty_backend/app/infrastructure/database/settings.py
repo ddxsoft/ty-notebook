@@ -87,6 +87,7 @@ def resolve_profile(
     root: Path,
     env_file: Path | None = None,
     required: str | None = None,
+    file_values: Mapping[str, str] | None = None,
 ) -> DatabaseSettings:
     """解析并校验数据库运行模式。
 
@@ -95,6 +96,7 @@ def resolve_profile(
         root: ty_backend 根目录，用于归一化相对路径。
         env_file: 显式指定的环境文件；缺省只用 ``root/.env``。
         required: 专用入口要求的模式，``local``/``server``/``None``。
+        file_values: 已读取的环境文件内容；用于保证一次启动只读一次文件。
 
     Raises:
         DatabaseSettingsError: 模式、驱动、库名或路径任一不合法。
@@ -105,7 +107,8 @@ def resolve_profile(
         )
 
     root_path = Path(root).resolve()
-    file_values = _load_env_file(root_path, env_file)
+    if file_values is None:
+        file_values = _load_env_file(root_path, env_file)
 
     profile_value, profile_origin = _lookup(file_values, env, "APP_PROFILE")
     url_value, url_origin = _lookup(file_values, env, "DATABASE_URL")
@@ -174,6 +177,14 @@ def resolve_profile(
     return settings
 
 
+def read_env_file(path: Path) -> dict[str, str]:
+    """读取一份环境文件；调用方负责决定是否合并进进程环境。"""
+    candidate = Path(path)
+    if not candidate.is_file():
+        raise DatabaseSettingsError("env_file: 指定的环境文件不存在")
+    return _parse_env_file(candidate)
+
+
 def _load_env_file(root_path: Path, env_file: Path | None) -> dict[str, str]:
     if env_file is None:
         candidate = root_path / ENV_FILE_NAME
@@ -182,9 +193,7 @@ def _load_env_file(root_path: Path, env_file: Path | None) -> dict[str, str]:
     candidate = Path(env_file)
     if not candidate.is_absolute():
         candidate = root_path / candidate
-    if not candidate.is_file():
-        raise DatabaseSettingsError("env_file: 指定的环境文件不存在")
-    return _parse_env_file(candidate)
+    return read_env_file(candidate)
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
