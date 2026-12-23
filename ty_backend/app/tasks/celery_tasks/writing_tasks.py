@@ -15,6 +15,10 @@ from sqlalchemy import select
 
 from app.celery_app import celery_app
 from app.db import Book, BookChapter, BookJob
+from app.infrastructure.database.engine import (
+    dispose_session_maker,
+    make_task_session_maker,
+)
 from app.services.writing.bible_sync_service import run_bible_sync
 from app.services.writing.chapter_draft_service import (
     ChapterDraftCancelledError,
@@ -26,7 +30,6 @@ from app.services.writing.exporter.export_service import (
     run_book_export,
 )
 from app.services.writing.exporter.models import PDF_PAGE_SIZES, ExportOptions
-from app.tasks.celery_tasks.document_tasks import get_celery_session_maker
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +131,7 @@ async def _execute_book_job(
     session_maker: Any | None = None,
 ) -> bool:
     """Run one book job to completion, cancellation or failure."""
-    maker = session_maker or get_celery_session_maker()
+    maker = session_maker or make_task_session_maker()
 
     async with maker() as session:
         job = await session.get(BookJob, job_id)
@@ -319,9 +322,18 @@ def run_book_job_task(self, job_id: int) -> bool:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
-        return loop.run_until_complete(_execute_book_job(job_id))
+        return loop.run_until_complete(_run_book_job_with_owned_engine(job_id))
     finally:
         loop.close()
+
+
+async def _run_book_job_with_owned_engine(job_id: int) -> bool:
+    """任务入口自建引擎，并保证退出时释放。"""
+    maker = make_task_session_maker()
+    try:
+        return await _execute_book_job(job_id, session_maker=maker)
+    finally:
+        await dispose_session_maker(maker)
 
 
 __all__ = [

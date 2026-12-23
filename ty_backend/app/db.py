@@ -20,11 +20,12 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, relationship
 
 from app.bootstrap import bootstrap
 from app.config import config
+from app.infrastructure.database.engine import make_engine
 from app.infrastructure.database.types import (
     GUID,
     UTCDateTime,
@@ -1242,7 +1243,7 @@ class BookConsistencyReport(BaseModel, TimestampMixin):
     )
 
 
-engine = create_async_engine(DATABASE_URL)
+engine = make_engine(_settings)
 async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
 

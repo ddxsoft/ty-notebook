@@ -19,6 +19,10 @@ from app.db import (
     ReaderItem,
     TranslationJob,
 )
+from app.infrastructure.database.engine import (
+    dispose_session_maker,
+    make_task_session_maker,
+)
 from app.services.translation.base import (
     TranslationProvider,
     TranslationProviderError,
@@ -31,9 +35,11 @@ from app.services.translation.service import (
     match_glossary_terms,
     upsert_block_translation,
 )
-from app.tasks.celery_tasks.document_tasks import get_celery_session_maker
 
 logger = logging.getLogger(__name__)
+
+# 兼容既有调用与测试注入：任务专用 session maker（自持引擎）。
+get_celery_session_maker = make_task_session_maker
 
 _PROGRESS_BATCH_SIZE = 5
 _RATE_LIMIT_BACKOFF_SECONDS = 1.0
@@ -419,14 +425,17 @@ async def _translate_reader_item_async(
     skip_references: bool = True,
     skip_user_edited: bool = True,
 ) -> bool:
-    session_maker = get_celery_session_maker()
-    async with session_maker() as session:
-        return await _run_translation_job(
-            session,
-            job_id,
-            skip_references=skip_references,
-            skip_user_edited=skip_user_edited,
-        )
+    maker = get_celery_session_maker()
+    try:
+        async with maker() as session:
+            return await _run_translation_job(
+                session,
+                job_id,
+                skip_references=skip_references,
+                skip_user_edited=skip_user_edited,
+            )
+    finally:
+        await dispose_session_maker(maker)
 
 
 @celery_app.task(name="translate_reader_item_task", bind=True)

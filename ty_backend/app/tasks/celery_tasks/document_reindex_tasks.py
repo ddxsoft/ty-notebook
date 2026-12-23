@@ -4,13 +4,11 @@ import logging
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import selectinload
-from sqlalchemy.pool import NullPool
 
 from app.celery_app import celery_app
-from app.config import config
 from app.db import Document
+from app.infrastructure.database.engine import task_session
 from app.services.llm_service import get_document_summary_llm
 from app.services.task_logging_service import TaskLoggingService
 from app.utils.blocknote_converter import convert_blocknote_to_markdown
@@ -20,16 +18,6 @@ from app.utils.document_converters import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def get_celery_session_maker():
-    """Create async session maker for Celery tasks."""
-    engine = create_async_engine(
-        config.DATABASE_URL,
-        poolclass=NullPool,
-        echo=False,
-    )
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 @celery_app.task(name="reindex_document", bind=True)
@@ -54,7 +42,7 @@ def reindex_document_task(self, document_id: int, user_id: str):
 
 async def _reindex_document(document_id: int, user_id: str):
     """Async function to reindex a document."""
-    async with get_celery_session_maker()() as session:
+    async with task_session() as session:
         # First, get the document to get search_space_id for logging
         result = await session.execute(
             select(Document)

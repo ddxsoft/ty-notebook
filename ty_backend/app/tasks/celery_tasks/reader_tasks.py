@@ -10,19 +10,25 @@ from sqlalchemy.future import select
 
 from app.celery_app import celery_app
 from app.db import ReaderItem
+from app.infrastructure.database.engine import (
+    dispose_session_maker,
+    make_task_session_maker,
+)
 from app.services.reader.file_parser import parse_uploaded_file
 from app.services.reader.persistence import persist_parsed_book
-from app.tasks.celery_tasks.document_tasks import get_celery_session_maker
 
 logger = logging.getLogger(__name__)
+
+# 兼容既有调用与测试注入：任务专用 session maker（自持引擎）。
+get_celery_session_maker = make_task_session_maker
 
 
 async def _parse_reader_item_async(
     reader_item_id: int, file_path: str, format_hint: str
 ) -> bool:
-    session_maker = get_celery_session_maker()
+    maker = get_celery_session_maker()
     try:
-        async with session_maker() as session:
+        async with maker() as session:
             result = await session.execute(
                 select(ReaderItem).where(ReaderItem.id == reader_item_id)
             )
@@ -64,6 +70,7 @@ async def _parse_reader_item_async(
                     )
                 return False
     finally:
+        await dispose_session_maker(maker)
         # The upload route hands ownership of this temporary file to the task.
         Path(file_path).unlink(missing_ok=True)
 

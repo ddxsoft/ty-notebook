@@ -2,28 +2,11 @@
 
 import logging
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
-
 from app.celery_app import celery_app
-from app.config import config
+from app.infrastructure.database.engine import task_session
 from app.services.task_logging_service import TaskLoggingService
 
 logger = logging.getLogger(__name__)
-
-
-def get_celery_session_maker():
-    """
-    Create a new async session maker for Celery tasks.
-    This is necessary because Celery tasks run in a new event loop,
-    and the default session maker is bound to the main app's event loop.
-    """
-    engine = create_async_engine(
-        config.DATABASE_URL,
-        poolclass=NullPool,  # Don't use connection pooling for Celery tasks
-        echo=False,
-    )
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 @celery_app.task(name="process_file_upload", bind=True)
@@ -58,7 +41,7 @@ async def _process_file_upload(
     """Process file upload with new session."""
     from app.tasks.document_processors.file_processors import process_file_in_background
 
-    async with get_celery_session_maker()() as session:
+    async with task_session() as session:
         task_logger = TaskLoggingService(session, search_space_id)
 
         log_entry = await task_logger.log_task_start(

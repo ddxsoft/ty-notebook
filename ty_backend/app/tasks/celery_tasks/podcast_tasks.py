@@ -4,15 +4,12 @@ import asyncio
 import logging
 import sys
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
-
 # Import for content-based podcast (new-chat)
 from app.agents.podcaster.graph import graph as podcaster_graph
 from app.agents.podcaster.state import State as PodcasterState
 from app.celery_app import celery_app
-from app.config import config
 from app.db import Podcast
+from app.infrastructure.database.engine import task_session
 
 logger = logging.getLogger(__name__)
 
@@ -23,20 +20,6 @@ if sys.platform.startswith("win"):
         logger.warning(
             "WindowsProactorEventLoopPolicy is unavailable; async subprocess support may fail."
         )
-
-
-def get_celery_session_maker():
-    """
-    Create a new async session maker for Celery tasks.
-    This is necessary because Celery tasks run in a new event loop,
-    and the default session maker is bound to the main app's event loop.
-    """
-    engine = create_async_engine(
-        config.DATABASE_URL,
-        poolclass=NullPool,  # Don't use connection pooling for Celery tasks
-        echo=False,
-    )
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 # =============================================================================
@@ -118,7 +101,7 @@ async def _generate_content_podcast(
     user_prompt: str | None = None,
 ) -> dict:
     """Generate content-based podcast with new session."""
-    async with get_celery_session_maker()() as session:
+    async with task_session() as session:
         # Insert placeholder record immediately so the Podcasts page shows it
         # under "处理中" while generation is running in the background.
         podcast = Podcast(
