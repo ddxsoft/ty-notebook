@@ -190,7 +190,8 @@ def _citation_from_source(
     )
 
 
-def _bibliography_line(citation: CompiledCitation) -> str:
+def bibliography_line(citation: CompiledCitation) -> str:
+    """One rendered reference line, shared by Markdown/EPUB/PDF renderers."""
     segments = [f"[{citation.index}]"]
     if citation.author:
         segments.append(f"{citation.author}.")
@@ -289,7 +290,7 @@ def resolve_citations(
     ]
     if mode == "endnotes" and resolution.citations:
         lines = [f"## {bibliography_title}", ""]
-        lines.extend(_bibliography_line(citation) for citation in resolution.citations)
+        lines.extend(bibliography_line(citation) for citation in resolution.citations)
         resolution.bibliography_markdown = "\n".join(lines)
     return resolution
 
@@ -342,6 +343,7 @@ __all__ = [
     "ChapterCitationResult",
     "CitationResolution",
     "CitationSource",
+    "bibliography_line",
     "locator_text",
     "render_bibtex",
     "resolve_citations",
