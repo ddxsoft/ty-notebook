@@ -130,11 +130,18 @@ def _inspect(url: str) -> dict:
     }
 
 
+def _drop_oauth(url: str) -> dict:
+    with _connect(url) as connection, connection.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS oauth_account CASCADE")
+        connection.commit()
+    return {"dropped": "oauth_account"}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--mode",
-        choices=["alembic", "create_all", "seed_legacy", "inspect"],
+        choices=["alembic", "create_all", "seed_legacy", "inspect", "drop_oauth"],
         required=True,
     )
     parser.add_argument("--url", required=True)
@@ -151,6 +158,8 @@ def main() -> int:
         payload = _create_all(opts.url)
     elif opts.mode == "seed_legacy":
         payload = _seed_legacy(opts.url)
+    elif opts.mode == "drop_oauth":
+        payload = _drop_oauth(opts.url)
     else:
         payload = _inspect(opts.url)
 
