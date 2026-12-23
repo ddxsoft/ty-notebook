@@ -394,6 +394,8 @@ async def create_entity(
     session: AsyncSession,
     book_id: int,
     payload: dict[str, Any],
+    *,
+    commit: bool = True,
 ) -> BookEntity:
     """Create one truth-library entity after validating its chapter bindings."""
     _validate_fields(payload)
@@ -422,7 +424,8 @@ async def create_entity(
     session.add(entity)
     try:
         await session.flush()
-        await session.commit()
+        if commit:
+            await session.commit()
     except IntegrityError as exc:
         await session.rollback()
         if _is_duplicate_integrity_error(exc):
@@ -457,6 +460,8 @@ async def update_entity(
     book_id: int,
     entity_id: int,
     payload: dict[str, Any],
+    *,
+    commit: bool = True,
 ) -> BookEntity:
     """Apply a partial entity update, keeping chapter/type invariants intact."""
     _validate_fields(payload)
@@ -500,7 +505,8 @@ async def update_entity(
 
     try:
         await session.flush()
-        await session.commit()
+        if commit:
+            await session.commit()
     except IntegrityError as exc:
         await session.rollback()
         if _is_duplicate_integrity_error(exc):

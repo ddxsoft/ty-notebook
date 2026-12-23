@@ -497,3 +497,147 @@ async def test_chapter_draft_service_respects_cancellation_between_beats(
         assert proposals == []
         refreshed = await session.get(BookChapter, 1)
         assert refreshed.content_md == "已有开头。"
+
+
+async def test_bible_sync_skips_in_batch_duplicate_new_entities(
+    session_maker,
+) -> None:
+    async with session_maker() as session:
+        book = make_book()
+        chapter = make_chapter(1, content_md="本构模型与 Constitutive Model 的推导。")
+        session.add(book)
+        session.add(chapter)
+        await session.commit()
+
+        llm = _FakeChatModel(
+            """```json
+            {
+              "entities": [
+                {
+                  "entity_type": "concept",
+                  "name": "本构模型",
+                  "aliases": ["Constitutive Model"],
+                  "summary": "描述应力应变关系的数学模型。",
+                  "attributes": {"domain": "mechanics"}
+                },
+                {
+                  "entity_type": "concept",
+                  "name": "本构模型",
+                  "aliases": [],
+                  "summary": "重复抽取条目。",
+                  "attributes": {}
+                },
+                {
+                  "entity_type": "concept",
+                  "name": "Constitutive Model",
+                  "aliases": [],
+                  "summary": "别名重复抽取条目。",
+                  "attributes": {}
+                }
+              ]
+            }
+            ```"""
+        )
+        with patch(
+            "app.services.writing.bible_sync_service.get_writing_llm",
+            new=AsyncMock(return_value=llm),
+        ):
+            proposals = await run_bible_sync(session, book=book, chapter_ids=[1])
+
+        entity_proposals = [
+            item
+            for item in proposals
+            if item.proposal_type in {"entity_create", "entity_update"}
+        ]
+        assert len(entity_proposals) == 1
+        assert entity_proposals[0].proposal_type == "entity_create"
+        assert entity_proposals[0].target_id is None
+        assert entity_proposals[0].payload["name"] == "本构模型"
+
+
+def test_consistency_rules_respect_word_boundaries_and_bilingual_annotations() -> None:
+    book = make_book()
+    chapter = make_chapter(
+        1,
+        content_md=(
+            "本文讨论 MAIN 算法在 FAIL 场景下的表现。\n\n"
+            "有限元方法（Finite Element）是核心数值工具。\n\n"
+            "下一段仅写 Finite Element 而不带规范译名。"
+        ),
+    )
+    merged_glossary = [
+        {"source_term": "AI", "target_term": "人工智能"},
+        {"source_term": "Finite Element", "target_term": "有限元方法"},
+    ]
+
+    issues = run_rule_consistency_checks(book, [chapter], merged_glossary, [], [])
+    # "AI" must not match inside "MAIN" or "FAIL"
+    assert not any("AI" in item["description"] for item in issues)
+    # Bilingual first-mention paragraph with canonical target_term is allowed,
+    # while the later paragraph with bare "Finite Element" is flagged once.
+    fe_issues = [item for item in issues if "Finite Element" in item["description"]]
+    assert len(fe_issues) == 1
+    assert "下一段仅写" in fe_issues[0]["excerpt"]
+
+
+async def test_chapter_draft_falls_back_to_outline_brief_and_errors_when_empty(
+    session_maker,
+) -> None:
+    async with session_maker() as session:
+        book = make_book()
+        chapter = make_chapter(
+            1,
+            outline_brief="本章概述能量守恒的基本推导。",
+            beat_sheet=[],
+            content_md="",
+        )
+        session.add(book)
+        session.add(chapter)
+        await session.commit()
+
+        context = AssembledBookContext(
+            prompt_text="<book_context>上下文</book_context>",
+            estimated_tokens=10,
+            budget_tokens=1000,
+            citations={},
+        )
+
+        # 1) Unconfigured LLM raises RuntimeError
+        with (
+            patch(
+                "app.services.writing.chapter_draft_service.get_writing_llm",
+                new=AsyncMock(return_value=None),
+            ),
+            pytest.raises(RuntimeError, match="写作模型未配置"),
+        ):
+            await run_chapter_draft(session, book=book, chapter=chapter)
+
+        # 2) No beats, but outline_brief exists -> falls back to 1 synthesized beat
+        llm = _FakeChatModel("能量守恒推导正文。")
+        with (
+            patch(
+                "app.services.writing.chapter_draft_service.get_writing_llm",
+                new=AsyncMock(return_value=llm),
+            ),
+            patch(
+                "app.services.writing.chapter_draft_service.assemble_book_context",
+                new=AsyncMock(return_value=context),
+            ),
+        ):
+            proposal = await run_chapter_draft(session, book=book, chapter=chapter)
+
+        assert proposal is not None
+        assert len(llm.calls) == 1
+        assert "能量守恒推导正文。" in proposal.payload["replacement_text"]
+
+        # 3) Neither unfinished beats nor outline_brief -> raises ValueError
+        chapter.outline_brief = ""
+        await session.commit()
+        with (
+            patch(
+                "app.services.writing.chapter_draft_service.get_writing_llm",
+                new=AsyncMock(return_value=llm),
+            ),
+            pytest.raises(ValueError, match="没有未完成的节拍或细纲"),
+        ):
+            await run_chapter_draft(session, book=book, chapter=chapter)

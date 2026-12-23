@@ -194,6 +194,9 @@ async def run_bible_sync(
 
         existing = index.get(name.casefold())
         if existing is not None:
+            if existing.id is None:
+                # Duplicate of a brand-new entity already queued in this batch.
+                continue
             aliases = _merge_aliases(existing, raw.get("aliases"))
             attributes = _merge_attributes(existing, raw.get("attributes"))
             chapter_ids_value = list(
@@ -247,7 +250,8 @@ async def run_bible_sync(
             )
         session.add(proposal)
         created.append(proposal)
-        # Keep the in-request index current so two identical proposals fold.
+        # Keep the in-request index current so duplicate names/aliases in the
+        # same LLM response are skipped instead of producing target_id=None updates.
         if existing is None:
             placeholder = BookEntity(
                 book_id=book.id,
@@ -262,6 +266,10 @@ async def run_bible_sync(
                 source_refs=[],
             )
             index[name.casefold()] = placeholder
+            for alias in proposal.payload.get("aliases") or []:
+                alias_key = str(alias).strip().casefold()
+                if alias_key:
+                    index.setdefault(alias_key, placeholder)
 
     summary_text = str(payload.get("summary") or "").strip()
     if summary_text:

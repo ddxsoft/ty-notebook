@@ -479,3 +479,24 @@ async def test_proposal_routes_enforce_book_scope_and_rbac(
             app, "POST", "/api/v1/books/1/proposals/999/reject", json={}
         )
         assert denied.status_code == 403
+
+
+async def test_apply_chapter_patch_respects_mode_override(session_maker):
+    async with session_maker() as session:
+        await _seed_book(session)
+        proposal = make_proposal(
+            proposal_type="chapter_patch",
+            payload={"mode": "append", "replacement_text": "全新整章正文"},
+            chapter_id=1,
+        )
+        session.add(proposal)
+        await session.commit()
+
+        result = await apply_proposal(
+            session,
+            make_book(),
+            proposal.id,
+            user_id=USER_ID,
+            payload_override={"mode": "replace_all"},
+        )
+        assert result["chapter"].content_md == "全新整章正文"

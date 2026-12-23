@@ -104,14 +104,24 @@ async def run_chapter_draft(
     """Draft every unfinished beat and queue one non-destructive chapter patch."""
     beats = _unfinished_beats(chapter, beat_ids)
     if not beats:
-        return None
+        outline_brief = (chapter.outline_brief or "").strip()
+        if beat_ids is None and outline_brief:
+            beats = [
+                {
+                    "id": "outline-brief",
+                    "heading": chapter.title or "本章",
+                    "goal": outline_brief,
+                }
+            ]
+        else:
+            raise ValueError("该章节没有未完成的节拍或细纲，无法起草")
 
     if is_cancelled and await maybe_await(is_cancelled()):
         raise ChapterDraftCancelledError()
 
     model = await get_writing_llm(temperature=0.35)
     if model is None:
-        return None
+        raise RuntimeError("写作模型未配置，无法起草章节")
 
     total = len(beats)
     sections: list[str] = []

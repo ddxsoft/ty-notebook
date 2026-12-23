@@ -60,7 +60,7 @@ def _merge_payload(payload: dict[str, Any], override: dict[str, Any] | None):
     merged = dict(payload or {})
     if override:
         for key, value in override.items():
-            if key in {"mode", "expected_version", "summary_is_manual"}:
+            if key in {"expected_version", "summary_is_manual"}:
                 continue
             merged[key] = value
     return merged
@@ -117,7 +117,7 @@ async def _apply_entity_create(
     user_id: UUID | None,
 ) -> dict[str, Any]:
     try:
-        entity = await create_entity(session, book.id, payload)
+        entity = await create_entity(session, book.id, payload, commit=False)
     except DuplicateEntityError as exc:
         raise ProposalConflictError(str(exc)) from exc
     _approved(proposal, user_id)
@@ -163,7 +163,9 @@ async def _apply_entity_update(
         merged.update(incoming)
         update["attributes"] = merged
     try:
-        updated = await update_entity(session, book.id, int(target_id), update)
+        updated = await update_entity(
+            session, book.id, int(target_id), update, commit=False
+        )
     except DuplicateEntityError as exc:
         raise ProposalConflictError(str(exc)) from exc
     except LookupError as exc:

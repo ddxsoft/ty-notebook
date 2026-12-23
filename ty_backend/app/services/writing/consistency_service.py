@@ -30,8 +30,40 @@ from app.services.writing.entity_service import list_merged_glossary
 from app.services.writing.llm_factory import get_writing_llm
 
 CITATION_RE = re.compile(r"\[citation:([^\]\s]+)\]")
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 ISSUE_SEVERITIES = ("error", "warning", "info")
 MAX_EXCERPT_CONTEXT = 120
+
+
+def _iter_term_indices(content: str, term: str) -> list[int]:
+    """Return all match start indices (substring for CJK, word-bounded for Latin)."""
+    if not content or not term:
+        return []
+    if _CJK_RE.search(term):
+        indices: list[int] = []
+        start = 0
+        while True:
+            pos = content.find(term, start)
+            if pos < 0:
+                break
+            indices.append(pos)
+            start = pos + len(term)
+        return indices
+    pattern = r"(?<![A-Za-z0-9_])" + re.escape(term) + r"(?![A-Za-z0-9_])"
+    return [match.start() for match in re.finditer(pattern, content)]
+
+
+def _find_term_index(content: str, term: str) -> int:
+    """Match CJK terms as substrings and Latin terms on ASCII word boundaries."""
+    indices = _iter_term_indices(content, term)
+    return indices[0] if indices else -1
+
+
+def _paragraph_around(content: str, index: int) -> str:
+    start = content.rfind("\n\n", 0, index)
+    start = 0 if start < 0 else start + 2
+    end = content.find("\n\n", index)
+    return content[start:] if end < 0 else content[start:end]
 
 
 def _issue_id(
@@ -111,7 +143,7 @@ def run_rule_consistency_checks(
         if str(item).strip()
     ]
 
-    glossary_rules: list[tuple[str, str]] = []
+    glossary_rules: list[tuple[str, str, bool]] = []
     for entity in entities:
         if entity.entity_type != "glossary":
             continue
@@ -123,20 +155,20 @@ def run_rule_consistency_checks(
         if isinstance(forbidden, list):
             for raw in forbidden:
                 if isinstance(raw, str) and raw.strip():
-                    glossary_rules.append((raw.strip(), target.strip()))
+                    glossary_rules.append((raw.strip(), target.strip(), True))
     for term in merged_glossary:
         target = term.get("target_term")
         if not isinstance(target, str) or not target.strip():
             continue
         source_term = term.get("source_term")
         if isinstance(source_term, str) and source_term.strip():
-            glossary_rules.append((source_term.strip(), target.strip()))
+            glossary_rules.append((source_term.strip(), target.strip(), False))
 
     for chapter in chapters:
         content = chapter.content_md or ""
 
         for phrase in forbidden_phrases:
-            index = content.find(phrase)
+            index = _find_term_index(content, phrase)
             if index < 0:
                 continue
             issues.append(
@@ -152,11 +184,21 @@ def run_rule_consistency_checks(
             )
 
         seen_glossary: set[tuple[str, str]] = set()
-        for forbidden, target in glossary_rules:
+        for forbidden, target, is_forbidden_translation in glossary_rules:
             if forbidden == target or (forbidden, target) in seen_glossary:
                 continue
-            index = content.find(forbidden)
-            if index < 0:
+            match_index = -1
+            for candidate in _iter_term_indices(content, forbidden):
+                # Allow first-mention bilingual annotations such as
+                # 「有限元方法（Finite Element）」 when the canonical target term
+                # already appears in the same paragraph.
+                if not is_forbidden_translation:
+                    paragraph = _paragraph_around(content, candidate)
+                    if _find_term_index(paragraph, target) >= 0:
+                        continue
+                match_index = candidate
+                break
+            if match_index < 0:
                 continue
             seen_glossary.add((forbidden, target))
             issues.append(
@@ -164,7 +206,7 @@ def run_rule_consistency_checks(
                     category="glossary",
                     severity="warning",
                     chapter=chapter,
-                    excerpt=_excerpt_around(content, index, forbidden),
+                    excerpt=_excerpt_around(content, match_index, forbidden),
                     conflict_with=target,
                     description=f"术语「{forbidden}」与真相库统一译法「{target}」不一致。",
                     suggested_fix=f"将「{forbidden}」统一替换为「{target}」。",
