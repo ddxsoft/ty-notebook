@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -25,6 +27,7 @@ from app.schemas.writing import (
     ConsistencyIssueUpdate,
     ConsistencyReportRead,
 )
+from app.services.writing.exporter.export_service import resolve_safe_export_path
 from app.tasks.celery_tasks.writing_tasks import run_book_job_task
 from app.users import current_active_user
 from app.utils.rbac import check_permission
@@ -38,6 +41,13 @@ JOB_TYPES = frozenset(
 JOB_STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CHAPTER_REQUIRED_TYPES = frozenset({"draft_chapter"})
+AI_JOB_TYPES = frozenset({"draft_chapter", "consistency_check", "bible_sync"})
+EXPORT_MEDIA_TYPES = {
+    "markdown_zip": "application/zip",
+    "epub": "application/epub+zip",
+    "pdf": "application/pdf",
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+}
 
 
 async def _require_writing_enabled() -> None:
@@ -48,6 +58,11 @@ async def _require_writing_enabled() -> None:
 async def _require_writing_ai_enabled() -> None:
     if not config.WRITING_AI_ENABLED:
         raise HTTPException(status_code=503, detail="Book writing AI is disabled")
+
+
+async def _require_writing_export_enabled() -> None:
+    if not config.WRITING_EXPORT_ENABLED:
+        raise HTTPException(status_code=503, detail="Book export is disabled")
 
 
 router = APIRouter(prefix="/books", tags=["book-jobs"])
@@ -121,10 +136,7 @@ async def _load_report(
     "/{book_id}/jobs",
     response_model=BookJobRead,
     status_code=201,
-    dependencies=[
-        Depends(_require_writing_enabled),
-        Depends(_require_writing_ai_enabled),
-    ],
+    dependencies=[Depends(_require_writing_enabled)],
 )
 async def create_book_job(
     book_id: int,
@@ -132,12 +144,18 @@ async def create_book_job(
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
 ):
-    book = await _load_book_with_permission(
-        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
-    )
     job_type = payload.job_type
     if job_type not in JOB_TYPES:
         raise HTTPException(status_code=400, detail="Unknown job type")
+    # Export-only installs keep working with the AI switch off, and vice versa.
+    if job_type == "export_book":
+        await _require_writing_export_enabled()
+    elif job_type in AI_JOB_TYPES:
+        await _require_writing_ai_enabled()
+
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
 
     chapter_id = payload.chapter_id
     if job_type in CHAPTER_REQUIRED_TYPES and chapter_id is None:
@@ -176,6 +194,55 @@ async def create_book_job(
         job.celery_task_id = str(task_id)
     await session.commit()
     return BookJobRead.model_validate(job)
+
+
+@router.get(
+    "/{book_id}/exports/{job_id}/download",
+    dependencies=[
+        Depends(_require_writing_enabled),
+        Depends(_require_writing_export_enabled),
+    ],
+)
+async def download_book_export(
+    book_id: int,
+    job_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    job = await _load_job(session, book, job_id)
+    if job.job_type != "export_book":
+        raise HTTPException(status_code=404, detail="Export job not found")
+    if job.status != "completed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Export job is {job.status}, not completed",
+        )
+    if not job.artifact_path:
+        raise HTTPException(status_code=404, detail="Export artifact not found")
+    try:
+        artifact = resolve_safe_export_path(
+            job.artifact_path,
+            space_id=int(book.search_space_id),
+            book_id=int(book.id),
+        )
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(
+            status_code=403, detail="Invalid export artifact path"
+        ) from exc
+
+    payload = job.result_payload if isinstance(job.result_payload, dict) else {}
+    filename = str(payload.get("filename") or Path(artifact).name)
+    media_type = EXPORT_MEDIA_TYPES.get(
+        str(payload.get("format") or ""), "application/octet-stream"
+    )
+    return FileResponse(
+        path=artifact,
+        media_type=media_type,
+        filename=filename,
+    )
 
 
 @router.get(

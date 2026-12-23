@@ -21,12 +21,46 @@ from app.services.writing.chapter_draft_service import (
     run_chapter_draft,
 )
 from app.services.writing.consistency_service import run_consistency_check
+from app.services.writing.exporter.export_service import (
+    ExportCancelledError,
+    run_book_export,
+)
+from app.services.writing.exporter.models import PDF_PAGE_SIZES, ExportOptions
 from app.tasks.celery_tasks.document_tasks import get_celery_session_maker
 
 logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 AI_JOB_TYPES = frozenset({"draft_chapter", "consistency_check", "bible_sync"})
+EXPORT_JOB_TYPES = frozenset({"export_book"})
+_CITATION_MODES = frozenset({"endnotes", "chapter_notes", "inline"})
+
+
+def _export_options_from_params(params: dict[str, Any]) -> ExportOptions:
+    """Translate a queued job's JSON params into validated export options."""
+    raw_statuses = params.get("include_statuses")
+    include_statuses = (
+        tuple(str(item) for item in raw_statuses)
+        if isinstance(raw_statuses, list) and raw_statuses
+        else None
+    )
+    citation_mode = str(params.get("citation_mode") or "endnotes").lower()
+    if citation_mode not in _CITATION_MODES:
+        citation_mode = "endnotes"
+    page_size = str(params.get("pdf_page_size") or "A4")
+    if page_size not in PDF_PAGE_SIZES:
+        page_size = "A4"
+    return ExportOptions(
+        include_statuses=include_statuses,
+        auto_number_chapters=bool(params.get("auto_number_chapters", True)),
+        normalize_typography=bool(params.get("normalize_typography", True)),
+        normalize_punctuation=bool(params.get("normalize_punctuation", False)),
+        citation_mode=citation_mode,  # type: ignore[arg-type]
+        pdf_page_size=page_size,  # type: ignore[arg-type]
+        include_cover=bool(params.get("include_cover", True)),
+        include_toc=bool(params.get("include_toc", True)),
+        create_export_snapshot=bool(params.get("create_export_snapshot", False)),
+    )
 
 
 async def _job_status(session_maker: Any, job_id: int) -> str | None:
@@ -64,6 +98,7 @@ async def _finish_job(
     error_message: str | None = None,
     progress_current: int | None = None,
     progress_total: int | None = None,
+    artifact_path: str | None = None,
 ) -> None:
     async with session_maker() as session:
         job = await session.get(BookJob, job_id)
@@ -83,6 +118,8 @@ async def _finish_job(
             job.progress_current = max(0, int(progress_current))
         if progress_total is not None:
             job.progress_total = max(0, int(progress_total))
+        if artifact_path is not None:
+            job.artifact_path = str(artifact_path)[:500]
         await session.commit()
 
 
@@ -117,6 +154,7 @@ async def _execute_book_job(
         job_type = str(job.job_type)
         chapter_id = job.chapter_id
         params = job.params if isinstance(job.params, dict) else {}
+        created_by_id = job.created_by_id
         chapter: BookChapter | None = None
         if chapter_id is not None:
             chapter = await session.get(BookChapter, int(chapter_id))
@@ -218,14 +256,36 @@ async def _execute_book_job(
                 return True
 
             if job_type == "export_book":
-                # Reserved for M4: keep the row visible without pretending work.
+                export_format = str(
+                    params.get("format")
+                    or params.get("export_format")
+                    or "markdown_zip"
+                ).lower()
+                artifact = await run_book_export(
+                    session,
+                    book=book,
+                    export_format=export_format,
+                    options=_export_options_from_params(params),
+                    user_id=created_by_id,
+                    progress_callback=progress_callback,
+                    is_cancelled=is_cancelled,
+                )
                 await _finish_job(
                     maker,
                     job_id,
-                    "failed",
-                    error_message="export_book is not available before M4",
+                    "completed",
+                    result_payload={
+                        "filename": artifact.filename,
+                        "size_bytes": artifact.size_bytes,
+                        "format": artifact.export_format,
+                        "path": artifact.relative_path,
+                    },
+                    message="导出完成",
+                    progress_current=3,
+                    progress_total=3,
+                    artifact_path=artifact.relative_path,
                 )
-                return False
+                return True
 
             await _finish_job(
                 maker,
@@ -235,6 +295,9 @@ async def _execute_book_job(
             )
             return False
     except ChapterDraftCancelledError:
+        await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+        return True
+    except ExportCancelledError:
         await _finish_job(maker, job_id, "cancelled", message="任务已取消")
         return True
     except Exception as exc:
@@ -263,6 +326,7 @@ def run_book_job_task(self, job_id: int) -> bool:
 
 __all__ = [
     "AI_JOB_TYPES",
+    "EXPORT_JOB_TYPES",
     "TERMINAL_STATUSES",
     "_execute_book_job",
     "_finish_job",

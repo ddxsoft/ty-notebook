@@ -480,3 +480,20 @@ class ConsistencyReportRead(BaseModel):
 
 class ConsistencyIssueUpdate(BaseModel):
     resolved: bool
+
+
+class BookPublishToReaderRequest(BaseModel):
+    """Options for pushing the current book draft into the Reader Layer."""
+
+    include_statuses: list[ChapterStatus] | None = None
+    auto_number_chapters: bool = True
+    normalize_typography: bool = True
+    citation_mode: Literal["endnotes", "chapter_notes", "inline"] = "inline"
+
+
+class BookPublishToReaderResponse(BaseModel):
+    reader_item_id: int
+    created: bool
+    total_chapters: int
+    total_blocks: int
+    inherited_translations: int = 0

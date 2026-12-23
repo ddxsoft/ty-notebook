@@ -24,6 +24,8 @@ from app.schemas.writing import (
     BookEntityRead,
     BookEntityUpdate,
     BookListResponse,
+    BookPublishToReaderRequest,
+    BookPublishToReaderResponse,
     BookRead,
     BookSourceCreate,
     BookSourceRead,
@@ -66,6 +68,7 @@ from app.services.writing.entity_service import (
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
 )
+from app.services.writing.exporter.models import ExportOptions
 from app.services.writing.proposal_service import (
     ProposalConflictError,
     ProposalNotFoundError,
@@ -73,6 +76,10 @@ from app.services.writing.proposal_service import (
     apply_proposal,
     list_proposals,
     reject_proposal,
+)
+from app.services.writing.reader_publish_service import (
+    ReaderDisabledError,
+    publish_book_to_reader,
 )
 from app.services.writing.snapshot_service import (
     build_line_diff,
@@ -99,6 +106,11 @@ _DELETE_MESSAGE = "You don't have permission to delete this book"
 async def _require_writing_enabled() -> None:
     if not config.WRITING_ENABLED:
         raise HTTPException(status_code=503, detail="Book writing is disabled")
+
+
+async def _require_reader_enabled() -> None:
+    if not config.READER_ENABLED:
+        raise HTTPException(status_code=503, detail="Reader is disabled")
 
 
 router = APIRouter(prefix="/books", tags=["books"])
@@ -979,3 +991,39 @@ async def reject_book_proposal(
     except ProposalStateError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ProposalRead.model_validate(proposal)
+
+
+@router.post(
+    "/{book_id}/publish-to-reader",
+    response_model=BookPublishToReaderResponse,
+    dependencies=[
+        Depends(_require_writing_enabled),
+        Depends(_require_reader_enabled),
+    ],
+)
+async def publish_book_to_reader_endpoint(
+    book_id: int,
+    payload: BookPublishToReaderRequest | None = None,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    """Create or losslessly resync the Reader copy of this book draft."""
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    request = payload or BookPublishToReaderRequest()
+    options = ExportOptions(
+        include_statuses=(
+            tuple(request.include_statuses) if request.include_statuses else None
+        ),
+        auto_number_chapters=request.auto_number_chapters,
+        normalize_typography=request.normalize_typography,
+        citation_mode=request.citation_mode,
+    )
+    try:
+        result = await publish_book_to_reader(session, book, options=options)
+    except ReaderDisabledError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BookPublishToReaderResponse(**result)
