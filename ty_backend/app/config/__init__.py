@@ -247,6 +247,24 @@ class Config:
         os.getenv("LONG_TERM_MEMORY_ENABLED", "FALSE").upper() == "TRUE"
     )
 
+    # Book Writing Studio (v0.4.0)
+    WRITING_ENABLED = os.getenv("WRITING_ENABLED", "TRUE").upper() == "TRUE"
+    WRITING_AI_ENABLED = os.getenv("WRITING_AI_ENABLED", "TRUE").upper() == "TRUE"
+    WRITING_EXPORT_ENABLED = (
+        os.getenv("WRITING_EXPORT_ENABLED", "TRUE").upper() == "TRUE"
+    )
+    LLM_WRITING_MODEL = os.getenv("LLM_WRITING_MODEL", "").strip()
+    WRITING_BASE_URL = os.getenv("WRITING_BASE_URL", "").strip()
+    WRITING_API_KEY = os.getenv("WRITING_API_KEY", "").strip()
+    WRITING_TEMPERATURE = float(os.getenv("WRITING_TEMPERATURE", "0.4"))
+    WRITING_EXPORT_DIR = os.getenv(
+        "WRITING_EXPORT_DIR",
+        str(BASE_DIR / "books_exports"),
+    ).strip()
+    WRITING_MAX_SNAPSHOTS_PER_CHAPTER = max(
+        10, min(500, int(os.getenv("WRITING_MAX_SNAPSHOTS_PER_CHAPTER", "50")))
+    )
+
     # Validation Checks
     # Check embedding dimension
     if (

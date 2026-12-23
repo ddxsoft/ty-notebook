@@ -1,0 +1,332 @@
+"""Pydantic v2 schemas for the v0.4.0 book writing studio (M1)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.services.writing.templates import get_book_template
+
+BookType = Literal["nonfiction", "technical", "academic", "fiction"]
+BookStatus = Literal["planning", "drafting", "revising", "completed", "archived"]
+ChapterNodeKind = Literal["frontmatter", "part", "chapter", "section", "appendix"]
+ChapterStatus = Literal["idea", "outlined", "drafting", "reviewing", "final"]
+SnapshotTrigger = Literal[
+    "manual", "autosave", "ai_pre_apply", "pre_rollback", "export"
+]
+EntityType = Literal[
+    "glossary",
+    "concept",
+    "argument",
+    "case",
+    "figure_formula",
+    "character",
+    "world_rule",
+    "location",
+    "faction",
+    "timeline",
+]
+
+
+class StyleGuideUpdate(BaseModel):
+    """Partial style-guide override; unknown keys stay forward-compatible."""
+
+    model_config = ConfigDict(extra="allow")
+
+    pov: str | None = None
+    tone: str | None = None
+    tense: str | None = None
+    citation_style: str | None = None
+    formatting_rules: list[str] | None = None
+    forbidden_phrases: list[str] | None = None
+    sample_prose: str | None = None
+    custom_instructions: str | None = None
+    enabled_entity_types: list[EntityType] | None = None
+
+
+class WritingStatusResponse(BaseModel):
+    """Degraded-state friendly status, readable even when writing is disabled."""
+
+    enabled: bool
+    ai_enabled: bool
+    export_enabled: bool
+    writing_model: str = ""
+    temperature: float = 0.4
+    max_snapshots_per_chapter: int = 50
+    export_formats: list[str] = Field(default_factory=list)
+
+
+class BookTemplateRead(BaseModel):
+    key: str
+    name: str
+    description: str
+    style_guide: dict[str, Any]
+    enabled_entity_types: list[str]
+    default_target_word_count: int
+    initial_chapters: list[dict[str, Any]]
+
+
+class BeatItem(BaseModel):
+    """One beat in a chapter's beat sheet."""
+
+    id: str | None = None
+    heading: str
+    goal: str | None = None
+    key_points: list[str] = Field(default_factory=list)
+    target_words: int | None = None
+    required_citations: list[str] = Field(default_factory=list)
+    done: bool = False
+
+
+class BookCreate(BaseModel):
+    search_space_id: int
+    title: str = Field(min_length=1, max_length=500)
+    subtitle: str | None = Field(default=None, max_length=500)
+    author: str | None = Field(default=None, max_length=300)
+    book_type: BookType = "nonfiction"
+    language: str = Field(default="zh-CN", max_length=16)
+    status: BookStatus = "planning"
+    description: str | None = None
+    target_audience: str | None = Field(default=None, max_length=500)
+    target_word_count: int | None = Field(default=None, gt=0, le=10_000_000)
+    style_guide: dict[str, Any] | None = None
+    source_scope: dict[str, Any] | None = None
+    cover_config: dict[str, Any] | None = None
+    initialize_from_template: bool = True
+
+
+class BookUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    subtitle: str | None = Field(default=None, max_length=500)
+    author: str | None = Field(default=None, max_length=300)
+    book_type: BookType | None = None
+    language: str | None = Field(default=None, max_length=16)
+    status: BookStatus | None = None
+    description: str | None = None
+    target_audience: str | None = Field(default=None, max_length=500)
+    target_word_count: int | None = Field(default=None, gt=0, le=10_000_000)
+    style_guide: StyleGuideUpdate | None = None
+    source_scope: dict[str, Any] | None = None
+    cover_config: dict[str, Any] | None = None
+
+
+class BookRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    search_space_id: int
+    created_by_id: UUID | None = None
+    title: str
+    subtitle: str | None = None
+    author: str | None = None
+    book_type: str
+    language: str
+    status: str
+    description: str | None = None
+    target_audience: str | None = None
+    target_word_count: int
+    style_guide: dict[str, Any] = Field(default_factory=dict)
+    source_scope: dict[str, Any] = Field(default_factory=dict)
+    cover_config: dict[str, Any] = Field(default_factory=dict)
+    linked_reader_item_id: int | None = None
+    total_chapters: int = 0
+    total_word_count: int = 0
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @computed_field
+    @property
+    def enabled_entity_types(self) -> list[str]:
+        """Effective truth-library tabs: book override, else template default."""
+        raw = (self.style_guide or {}).get("enabled_entity_types")
+        if isinstance(raw, list):
+            return [str(item) for item in raw]
+        return list(get_book_template(self.book_type).enabled_entity_types)
+
+
+class BookListResponse(BaseModel):
+    items: list[BookRead]
+    total: int
+
+
+class ChapterOutlineItem(BaseModel):
+    """Lightweight outline node (never carries the full Markdown body)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    parent_id: int | None = None
+    chapter_key: str
+    node_kind: str
+    order_index: int
+    level: int
+    title: str
+    status: str
+    outline_brief: str | None = None
+    word_count: int = 0
+    target_word_count: int | None = None
+    version: int = 1
+    updated_at: datetime | None = None
+    children: list[ChapterOutlineItem] = Field(default_factory=list)
+
+
+class ChapterCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    node_kind: ChapterNodeKind = "chapter"
+    parent_id: int | None = None
+    chapter_key: str | None = Field(default=None, max_length=128)
+    status: ChapterStatus = "idea"
+    outline_brief: str | None = None
+    beat_sheet: list[BeatItem] = Field(default_factory=list)
+    target_word_count: int | None = Field(default=None, gt=0, le=10_000_000)
+
+
+class ChapterUpdate(BaseModel):
+    expected_version: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    outline_brief: str | None = None
+    status: ChapterStatus | None = None
+    content_md: str | None = None
+    target_word_count: int | None = Field(default=None, gt=0, le=10_000_000)
+    beat_sheet: list[BeatItem] | None = None
+    citations_json: dict[str, Any] | None = None
+    summary: str | None = None
+    summary_is_manual: bool | None = None
+    create_snapshot: bool = True
+    snapshot_trigger: SnapshotTrigger | None = None
+    snapshot_label: str | None = Field(default=None, max_length=200)
+
+
+class BookEntityCreate(BaseModel):
+    entity_type: Any
+    name: str = Field(min_length=1, max_length=300)
+    aliases: list[str] = Field(default_factory=list)
+    summary: str = ""
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    chapter_ids: list[int] = Field(default_factory=list)
+    is_always_inject: bool = False
+    sort_order: int = 0
+    source_refs: list[Any] = Field(default_factory=list)
+
+
+class BookEntityUpdate(BaseModel):
+    entity_type: Any = None
+    name: str | None = Field(default=None, min_length=1, max_length=300)
+    aliases: list[str] | None = None
+    summary: str | None = None
+    attributes: dict[str, Any] | None = None
+    chapter_ids: list[int] | None = None
+    is_always_inject: bool | None = None
+    sort_order: int | None = None
+    source_refs: list[Any] | None = None
+
+
+class BookEntityRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    entity_type: str
+    name: str
+    aliases: list[str] = Field(default_factory=list)
+    summary: str = ""
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    chapter_ids: list[int] = Field(default_factory=list)
+    is_always_inject: bool = False
+    sort_order: int = 0
+    source_refs: list[Any] = Field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class MergedGlossaryTermRead(BaseModel):
+    source_term: str
+    target_term: str
+    notes: str | None = None
+    scope: Literal["book", "space"]
+    entity_id: int | None = None
+    overrides_space: bool = False
+
+
+class ChapterRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    parent_id: int | None = None
+    chapter_key: str
+    node_kind: str
+    order_index: int
+    level: int
+    title: str
+    status: str
+    outline_brief: str | None = None
+    beat_sheet: list[BeatItem] = Field(default_factory=list)
+    content_md: str = ""
+    summary: str | None = None
+    summary_is_manual: bool = False
+    citations_json: dict[str, Any] = Field(default_factory=dict)
+    word_count: int = 0
+    target_word_count: int | None = None
+    content_hash: str = ""
+    version: int = 1
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ChapterReorderItem(BaseModel):
+    id: int
+    parent_id: int | None = None
+
+
+class ChapterReorderRequest(BaseModel):
+    items: list[ChapterReorderItem] = Field(min_length=1)
+
+
+class SnapshotCreate(BaseModel):
+    label: str | None = Field(default=None, max_length=200)
+
+
+class SnapshotRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    chapter_id: int
+    version: int
+    trigger: str
+    label: str | None = None
+    title: str
+    outline_brief: str | None = None
+    word_count: int = 0
+    created_by_id: UUID | None = None
+    created_at: datetime | None = None
+
+
+class SnapshotDiffLine(BaseModel):
+    op: Literal["equal", "insert", "delete"]
+    old_line: int | None = None
+    new_line: int | None = None
+    text: str
+
+
+class SnapshotDiffResponse(BaseModel):
+    snapshot_id: int
+    chapter_id: int
+    snapshot_version: int
+    current_version: int
+    added_lines: int
+    removed_lines: int
+    old_word_count: int
+    new_word_count: int
+    word_delta: int
+    lines: list[SnapshotDiffLine]
+
+
+class SnapshotRestoreResponse(BaseModel):
+    snapshot_id: int
+    chapter: ChapterRead

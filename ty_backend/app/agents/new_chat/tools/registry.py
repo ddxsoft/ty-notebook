@@ -45,6 +45,13 @@ from .knowledge_base import create_search_knowledge_base_tool
 from .link_preview import create_link_preview_tool
 from .podcast import create_generate_podcast_tool
 from .scrape_webpage import create_scrape_webpage_tool
+from .writing import (
+    create_get_book_overview_tool,
+    create_list_chapter_sources_tool,
+    create_propose_book_update_tool,
+    create_read_book_chapter_tool,
+    create_search_book_entities_tool,
+)
 from .zenkb import (
     create_expand_zenkb_chunk_tool,
     create_read_zenkb_document_tool,
@@ -135,6 +142,37 @@ BUILTIN_TOOLS: list[ToolDefinition] = [
         name="read_zenkb_document",
         description="Read a ZenKB document page by page using a citation handle",
         factory=lambda deps: create_read_zenkb_document_tool(),
+        requires=[],
+    ),
+    # Book writing tools - hidden by TaiyiDynamicPromptMiddleware outside writing mode
+    ToolDefinition(
+        name="get_book_overview",
+        description="Read the bound book's metadata, style guide and outline skeleton",
+        factory=lambda deps: create_get_book_overview_tool(),
+        requires=[],
+    ),
+    ToolDefinition(
+        name="read_book_chapter",
+        description="Read a chapter's outline, beats, summary and body by character range",
+        factory=lambda deps: create_read_book_chapter_tool(),
+        requires=[],
+    ),
+    ToolDefinition(
+        name="search_book_entities",
+        description="Search the book truth library and the merged book/space glossary",
+        factory=lambda deps: create_search_book_entities_tool(),
+        requires=[],
+    ),
+    ToolDefinition(
+        name="list_chapter_sources",
+        description="List the evidence sources bound to a chapter or the whole book",
+        factory=lambda deps: create_list_chapter_sources_tool(),
+        requires=[],
+    ),
+    ToolDefinition(
+        name="propose_book_update",
+        description="Queue a pending proposal for author review instead of editing directly",
+        factory=lambda deps: create_propose_book_update_tool(),
         requires=[],
     ),
     # Note: write_todos is now provided by TodoListMiddleware from deepagents

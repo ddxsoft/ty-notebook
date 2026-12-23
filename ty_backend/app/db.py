@@ -838,7 +838,7 @@ class TranslationJob(BaseModel, TimestampMixin):
     )
     chapter_id = Column(
         Integer,
-        ForeignKey("reader_chapters.id", ondelete="CASCADE"),
+        ForeignKey("reader_chapters.id", ondelete="SET NULL"),
         nullable=True,
     )
     target_lang = Column(String(16), nullable=False)
@@ -861,6 +861,364 @@ class TranslationJob(BaseModel, TimestampMixin):
         default=_utcnow,
         onupdate=_utcnow,
         index=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Book Writing Studio (v0.4.0 M1)
+# ---------------------------------------------------------------------------
+
+
+class Book(BaseModel, TimestampMixin):
+    """A book project scoped to exactly one search space."""
+
+    __tablename__ = "books"
+    __table_args__ = (
+        Index("ix_books_space_updated", "search_space_id", text("updated_at DESC")),
+    )
+
+    search_space_id = Column(
+        Integer,
+        ForeignKey("searchspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    title = Column(String(500), nullable=False)
+    subtitle = Column(String(500), nullable=True)
+    author = Column(String(300), nullable=True)
+    book_type = Column(
+        String(32), nullable=False, default="nonfiction", server_default="nonfiction"
+    )
+    language = Column(
+        String(16), nullable=False, default="zh-CN", server_default="zh-CN"
+    )
+    status = Column(
+        String(32), nullable=False, default="planning", server_default="planning"
+    )
+    description = Column(Text, nullable=True)
+    target_audience = Column(String(500), nullable=True)
+    target_word_count = Column(
+        Integer, nullable=False, default=50000, server_default="50000"
+    )
+    style_guide = Column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+    source_scope = Column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+    cover_config = Column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+    linked_reader_item_id = Column(
+        Integer,
+        ForeignKey("reader_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    total_chapters = Column(Integer, nullable=False, default=0, server_default="0")
+    total_word_count = Column(Integer, nullable=False, default=0, server_default="0")
+    updated_at = Column(
+        TIMESTAMP(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        index=True,
+    )
+
+
+class BookChapter(BaseModel, TimestampMixin):
+    """A node of the multi-level卷/章/节 outline tree with its Markdown body."""
+
+    __tablename__ = "book_chapters"
+    __table_args__ = (
+        UniqueConstraint("book_id", "chapter_key", name="uq_book_chapter_key"),
+        Index("ix_book_chapters_book_order", "book_id", "order_index"),
+    )
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    parent_id = Column(
+        Integer,
+        ForeignKey("book_chapters.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    chapter_key = Column(String(128), nullable=False)
+    node_kind = Column(
+        String(16), nullable=False, default="chapter", server_default="chapter"
+    )
+    order_index = Column(Integer, nullable=False, default=0, server_default="0")
+    level = Column(Integer, nullable=False, default=1, server_default="1")
+    title = Column(String(500), nullable=False)
+    status = Column(String(32), nullable=False, default="idea", server_default="idea")
+    outline_brief = Column(Text, nullable=True)
+    beat_sheet = Column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    content_md = Column(Text, nullable=False, default="", server_default="")
+    summary = Column(Text, nullable=True)
+    summary_is_manual = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    citations_json = Column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+    word_count = Column(Integer, nullable=False, default=0, server_default="0")
+    target_word_count = Column(Integer, nullable=True)
+    content_hash = Column(String(64), nullable=False, default="", server_default="")
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    updated_at = Column(
+        TIMESTAMP(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        index=True,
+    )
+
+
+class BookChapterSnapshot(BaseModel, TimestampMixin):
+    """An immutable snapshot of one chapter, used for diffing and rollback."""
+
+    __tablename__ = "book_chapter_snapshots"
+    __table_args__ = (
+        Index("ix_book_snapshots_chapter_created", "chapter_id", "created_at"),
+    )
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chapter_id = Column(
+        Integer,
+        ForeignKey("book_chapters.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    trigger = Column(String(32), nullable=False)
+    label = Column(String(200), nullable=True)
+    title = Column(String(500), nullable=False)
+    outline_brief = Column(Text, nullable=True)
+    content_md = Column(Text, nullable=False, default="", server_default="")
+    word_count = Column(Integer, nullable=False, default=0, server_default="0")
+    created_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class BookEntity(BaseModel, TimestampMixin):
+    """The unified dual-mode truth library (glossary/concept/argument or character/world)."""
+
+    __tablename__ = "book_entities"
+    __table_args__ = (
+        UniqueConstraint("book_id", "entity_type", "name", name="uq_book_entity_name"),
+        Index("ix_book_entities_book_type", "book_id", "entity_type"),
+    )
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    entity_type = Column(String(32), nullable=False)
+    name = Column(String(300), nullable=False)
+    aliases = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    summary = Column(Text, nullable=False, default="", server_default="")
+    attributes = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    chapter_ids = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    is_always_inject = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    sort_order = Column(Integer, nullable=False, default=0, server_default="0")
+    source_refs = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    updated_at = Column(
+        TIMESTAMP(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        index=True,
+    )
+
+
+class BookChapterSource(BaseModel, TimestampMixin):
+    """A reader excerpt, note or ZenKB chunk bound to a chapter or the whole book."""
+
+    __tablename__ = "book_chapter_sources"
+    __table_args__ = (Index("ix_book_sources_book_chapter", "book_id", "chapter_id"),)
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chapter_id = Column(
+        Integer,
+        ForeignKey("book_chapters.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    source_type = Column(String(32), nullable=False)
+    source_ref_id = Column(String(255), nullable=True)
+    citation_key = Column(String(64), nullable=True)
+    title = Column(String(500), nullable=False)
+    excerpt = Column(Text, nullable=False, default="", server_default="")
+    locator = Column(JSONB, nullable=True)
+    usage_role = Column(
+        String(32), nullable=False, default="evidence", server_default="evidence"
+    )
+    author_note = Column(Text, nullable=True)
+
+
+class BookJob(BaseModel, TimestampMixin):
+    """A background drafting, consistency-check, bible-sync or export job."""
+
+    __tablename__ = "book_jobs"
+    __table_args__ = (Index("ix_book_jobs_book_status", "book_id", "status"),)
+
+    search_space_id = Column(
+        Integer,
+        ForeignKey("searchspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chapter_id = Column(
+        Integer,
+        ForeignKey("book_chapters.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    job_type = Column(String(32), nullable=False)
+    status = Column(
+        String(32),
+        nullable=False,
+        default="queued",
+        server_default="queued",
+        index=True,
+    )
+    params = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    progress_current = Column(Integer, nullable=False, default=0, server_default="0")
+    progress_total = Column(Integer, nullable=False, default=0, server_default="0")
+    progress_message = Column(String(500), nullable=True)
+    result_payload = Column(JSONB, nullable=True)
+    artifact_path = Column(String(500), nullable=True)
+    celery_task_id = Column(String(255), nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_at = Column(
+        TIMESTAMP(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        index=True,
+    )
+
+
+class BookProposal(BaseModel, TimestampMixin):
+    """A human-in-the-loop proposal awaiting author approval."""
+
+    __tablename__ = "book_proposals"
+    __table_args__ = (Index("ix_book_proposals_book_status", "book_id", "status"),)
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chapter_id = Column(
+        Integer,
+        ForeignKey("book_chapters.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    proposal_type = Column(String(32), nullable=False)
+    target_id = Column(Integer, nullable=True)
+    title = Column(String(300), nullable=False)
+    rationale = Column(Text, nullable=False, default="", server_default="")
+    payload = Column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    status = Column(
+        String(32), nullable=False, default="pending", server_default="pending"
+    )
+    source_job_id = Column(
+        Integer,
+        ForeignKey("book_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
+
+class BookConsistencyReport(BaseModel, TimestampMixin):
+    """A cross-chapter consistency audit result."""
+
+    __tablename__ = "book_consistency_reports"
+
+    book_id = Column(
+        Integer,
+        ForeignKey("books.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    scope = Column(
+        String(32), nullable=False, default="chapter", server_default="chapter"
+    )
+    target_chapter_ids = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    summary = Column(Text, nullable=False, default="", server_default="")
+    issues = Column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    error_count = Column(Integer, nullable=False, default=0, server_default="0")
+    warning_count = Column(Integer, nullable=False, default=0, server_default="0")
+    job_id = Column(
+        Integer,
+        ForeignKey("book_jobs.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
 

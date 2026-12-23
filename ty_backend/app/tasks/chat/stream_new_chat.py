@@ -30,6 +30,8 @@ from app.agents.new_chat.context import TaiyiContext
 from app.agents.new_chat.memory_store import get_memory_store
 from app.config import config
 from app.db import (
+    Book,
+    BookChapter,
     Document,
     NewChatMessage,
     NewChatMessageRole,
@@ -40,6 +42,8 @@ from app.db import (
 from app.schemas.new_chat import ChatAttachment
 from app.services.llm_service import get_agent_llm, get_research_llm
 from app.services.new_streaming_service import VercelStreamingService
+from app.services.writing.context_assembler import assemble_book_context
+from app.services.writing.llm_factory import get_writing_llm
 from app.services.zenkb_client import get_zenkb_client
 from app.services.zenkb_scope import resolve_space_zenkb_scope
 from app.tasks.chat.tool_step_presenter import (
@@ -348,6 +352,66 @@ async def _load_pre_stream_db_context(
         return await _query(db)
 
 
+WRITING_CONTEXT_BUDGET_RATIO = 0.35
+
+
+class WritingBindingError(Exception):
+    """A book/chapter binding that cannot be used for this chat turn."""
+
+    def __init__(self, message: str, *, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+async def _prepare_writing_context(
+    *,
+    search_space_id: int,
+    book_id: int,
+    chapter_id: int | None,
+    session: AsyncSession | None = None,
+    session_maker: Any = None,
+) -> tuple[Book, BookChapter | None, str]:
+    """Load the bound book/chapter and assemble a compact writing context."""
+
+    async def _query(db: AsyncSession) -> tuple[Book, BookChapter | None, str]:
+        result = await db.execute(select(Book).where(Book.id == book_id))
+        book = result.scalars().first()
+        if book is None:
+            raise WritingBindingError("Book not found", status=404)
+        if int(book.search_space_id) != int(search_space_id):
+            raise WritingBindingError(
+                "Book does not belong to this search space (403)", status=403
+            )
+
+        chapter: BookChapter | None = None
+        if chapter_id is not None:
+            chapter_result = await db.execute(
+                select(BookChapter).where(
+                    BookChapter.id == chapter_id,
+                    BookChapter.book_id == book.id,
+                )
+            )
+            chapter = chapter_result.scalars().first()
+            if chapter is None:
+                raise WritingBindingError("Chapter not found", status=404)
+
+        assembled = await assemble_book_context(
+            db,
+            book=book,
+            chapter=chapter,
+            max_tokens=max(
+                1200, int(config.LLM_CONTEXT_WINDOW * WRITING_CONTEXT_BUDGET_RATIO)
+            ),
+        )
+        return book, chapter, assembled.prompt_text
+
+    if session is not None:
+        return await _query(session)
+    maker = session_maker or async_session_maker
+    async with maker() as db:
+        return await _query(db)
+
+
 def _build_initial_thinking_step(
     *,
     step_id: str,
@@ -458,6 +522,8 @@ async def stream_new_chat(
     attachments: list[ChatAttachment] | None = None,
     mentioned_document_ids: list[int] | None = None,
     user_id: str = "anonymous",
+    book_id: int | None = None,
+    chapter_id: int | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream chat responses from the Taiyi deep agent using Vercel AI SDK SSE.
 
@@ -470,7 +536,39 @@ async def stream_new_chat(
     current_text_id: str | None = None
 
     try:
+        writing_prompt = ""
+        writing_book: Book | None = None
+        writing_chapter: BookChapter | None = None
+        if book_id is not None:
+            if not (config.WRITING_ENABLED and config.WRITING_AI_ENABLED):
+                yield streaming_service.format_error(
+                    "Book writing AI is disabled (503: WRITING_AI_ENABLED=FALSE)."
+                )
+                yield streaming_service.format_done()
+                return
+            try:
+                (
+                    writing_book,
+                    writing_chapter,
+                    writing_prompt,
+                ) = await _prepare_writing_context(
+                    search_space_id=search_space_id,
+                    book_id=book_id,
+                    chapter_id=chapter_id,
+                    session=session,
+                    session_maker=async_session_maker,
+                )
+            except WritingBindingError as exc:
+                yield streaming_service.format_error(f"{exc.status}: {exc}")
+                yield streaming_service.format_done()
+                return
+
+        writing_mode = writing_book is not None
         llm = await get_agent_llm(session, search_space_id)
+        if writing_mode:
+            writing_llm = await get_writing_llm()
+            if writing_llm is not None:
+                llm = writing_llm
         if not llm:
             yield streaming_service.format_error(
                 "LLM is not configured. Set ANTHROPIC_MODEL/ANTHROPIC_API_KEY "
@@ -527,6 +625,12 @@ async def stream_new_chat(
             zenkb_allowed_collections=zenkb_collection_ids,
             zenkb_enabled_for_space=zenkb_enabled_for_space,
             zenkb_collection_catalog=zenkb_collection_catalog,
+            book_id=int(writing_book.id) if writing_book is not None else None,
+            chapter_id=(
+                int(writing_chapter.id) if writing_chapter is not None else chapter_id
+            ),
+            writing_mode=writing_mode,
+            writing_context_prompt=writing_prompt,
         )
 
         context_parts: list[str] = []

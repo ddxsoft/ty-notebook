@@ -27,6 +27,7 @@ from app.agents.new_chat.middleware import (
     ZenKBResilienceMiddleware,
 )
 from app.agents.new_chat.subagents import (
+    ZENKB_RESEARCHER_NAME,
     SubagentToolProgressMiddleware,
     build_taiyi_subagents,
 )
@@ -91,19 +92,6 @@ def create_taiyi_deep_agent(
 
     resolved_middleware: list[Any] = list(middleware) if middleware else []
     include_memory_prompt = memories_enabled and store is not None
-    if not any(
-        isinstance(m, TaiyiDynamicPromptMiddleware) for m in resolved_middleware
-    ):
-        resolved_middleware.append(
-            TaiyiDynamicPromptMiddleware(include_memory_prompt=include_memory_prompt)
-        )
-    for required_middleware in (
-        ZenKBResilienceMiddleware,
-        TodoListMiddleware,
-    ):
-        if not any(isinstance(m, required_middleware) for m in resolved_middleware):
-            resolved_middleware.append(required_middleware())
-
     if subagents is not None:
         resolved_subagents = list(subagents) if subagent_enabled else []
     else:
@@ -112,6 +100,29 @@ def create_taiyi_deep_agent(
             research_llm=research_llm,
             enabled=subagent_enabled,
         )
+    # Delegation stays useful as long as at least one subagent is not ZenKB-backed,
+    # so the dynamic prompt middleware must not hide "task" for those runs.
+    has_non_zenkb_subagents = any(
+        str(spec.get("name")) != ZENKB_RESEARCHER_NAME
+        for spec in resolved_subagents
+        if isinstance(spec, dict)
+    )
+    if not any(
+        isinstance(m, TaiyiDynamicPromptMiddleware) for m in resolved_middleware
+    ):
+        resolved_middleware.append(
+            TaiyiDynamicPromptMiddleware(
+                include_memory_prompt=include_memory_prompt,
+                has_non_zenkb_subagents=has_non_zenkb_subagents,
+            )
+        )
+    for required_middleware in (
+        ZenKBResilienceMiddleware,
+        TodoListMiddleware,
+    ):
+        if not any(isinstance(m, required_middleware) for m in resolved_middleware):
+            resolved_middleware.append(required_middleware())
+
     tracked_subagents = frozenset(
         str(spec["name"])
         for spec in resolved_subagents

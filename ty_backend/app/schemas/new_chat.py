@@ -163,3 +163,6 @@ class NewChatRequest(BaseModel):
     mentioned_document_ids: list[int] | None = (
         None  # Optional document IDs mentioned with @ in the chat
     )
+    # v0.4.0 writing studio: optional book/chapter binding for companion writing.
+    book_id: int | None = None
+    chapter_id: int | None = None

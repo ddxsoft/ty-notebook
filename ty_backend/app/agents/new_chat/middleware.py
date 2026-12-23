@@ -16,6 +16,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from app.agents.new_chat.context import TaiyiContext
 from app.agents.new_chat.progress_events import emit_custom_event
 from app.agents.new_chat.system_prompt import build_zenkb_prompt_addendum
+from app.agents.new_chat.tools.writing import WRITING_TOOL_NAMES
 from app.agents.new_chat.tools.zenkb import ZENKB_TOOL_NAMES
 from app.config import config
 from app.services.zenkb_client import ZenKBError
@@ -33,6 +34,28 @@ tokens, credentials, or sensitive personal data. Do not attempt to access anothe
 space or user's memory, and do not claim to remember something that is absent from
 /memories/ and the current conversation.
 </long_term_memory>
+""".strip()
+
+WRITING_WORKSPACE_PROMPT_ADDENDUM = """
+<writing_workspace_context>
+The user is writing a book with Taiyi's book studio. The current run is bound to
+that book; every writing tool is scoped to it, so never ask for a book id and
+never try to reach another book or search space.
+
+Hard rules (human-in-the-loop):
+- You must never claim to have already rewritten, overwritten or saved the
+  chapter body. Only the author applies changes, through the editor or an
+  explicit diff card.
+- Structural edits (new/updated settings cards, chapter summaries, chapter
+  patches, outline changes) go through `propose_book_update`, which queues a
+  pending proposal for the author to review. Explain what you proposed and why.
+- Cite only handles returned by the tools or present in this context
+  (`[citation:123]`, `[citation:zk-N]`). If evidence is missing, say so or use
+  `propose_book_update` to flag a TODO instead of inventing sources.
+- Follow the book's style guide and forbidden-phrase list exactly.
+
+{collected_context}
+</writing_workspace_context>
 """.strip()
 
 
@@ -62,9 +85,15 @@ def _emit_zenkb_warning(
 class TaiyiDynamicPromptMiddleware(AgentMiddleware):
     """Dynamically toggles ZenKB tools and prompt instructions per TaiyiContext."""
 
-    def __init__(self, *, include_memory_prompt: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        include_memory_prompt: bool | None = None,
+        has_non_zenkb_subagents: bool = False,
+    ) -> None:
         super().__init__()
         self._include_memory_prompt = include_memory_prompt
+        self._has_non_zenkb_subagents = has_non_zenkb_subagents
 
     def _apply(self, request: ModelRequest) -> ModelRequest:
         runtime = getattr(request, "runtime", None)
@@ -75,17 +104,32 @@ class TaiyiDynamicPromptMiddleware(AgentMiddleware):
         update_kwargs: dict[str, Any] = {}
         addenda: list[str] = []
 
+        hidden_tool_names: set[str] = set()
         if not ctx.zenkb_enabled_for_space:
-            # The only specialized subagent is ZenKB-backed. Hide delegation when
-            # ZenKB is unavailable for this space so the model cannot hand work to
-            # a researcher that has no usable evidence tools.
-            hidden_tool_names = {*ZENKB_TOOL_NAMES, "task"}
-            filtered_tools = [
-                t for t in request.tools if _tool_name(t) not in hidden_tool_names
-            ]
-            update_kwargs["tools"] = filtered_tools
+            # ZenKB-backed tools are unusable for this space.
+            hidden_tool_names.update(ZENKB_TOOL_NAMES)
+            # Hide delegation only when no subagent can do useful work: a
+            # non-ZenKB subagent (for example a future continuity reviewer) must
+            # stay reachable even though ZenKB is unavailable.
+            if not self._has_non_zenkb_subagents:
+                hidden_tool_names.add("task")
         else:
             addenda.append(build_zenkb_prompt_addendum(ctx.zenkb_collection_catalog))
+
+        if not ctx.writing_mode or ctx.book_id is None:
+            # Home chat and reader companion runs keep the v0.2.0 tool surface.
+            hidden_tool_names.update(WRITING_TOOL_NAMES)
+        else:
+            addenda.append(
+                WRITING_WORKSPACE_PROMPT_ADDENDUM.format(
+                    collected_context=ctx.writing_context_prompt or "(未装配书稿上下文)"
+                )
+            )
+
+        if hidden_tool_names:
+            update_kwargs["tools"] = [
+                t for t in request.tools if _tool_name(t) not in hidden_tool_names
+            ]
 
         memory_prompt_enabled = (
             config.LONG_TERM_MEMORY_ENABLED

@@ -78,6 +78,11 @@ class TaiyiContext:
     zenkb_enabled_for_space: bool = False
     zenkb_collection_catalog: tuple[tuple[str, str], ...] = ()
     citation_registry: CitationRegistry = field(default_factory=CitationRegistry)
+    # v0.4.0 book writing: book/chapter bound to this run, plus assembled context.
+    book_id: int | None = None
+    chapter_id: int | None = None
+    writing_mode: bool = False
+    writing_context_prompt: str = ""
 
 
 # Backwards-compatible alias for existing imports

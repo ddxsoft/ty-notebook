@@ -1,0 +1,778 @@
+"""M1 REST surface for the book writing studio: /api/v1/books/*."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import config
+from app.db import (
+    Book,
+    BookChapter,
+    BookChapterSnapshot,
+    Permission,
+    User,
+    get_async_session,
+)
+from app.schemas.writing import (
+    BookCreate,
+    BookEntityCreate,
+    BookEntityRead,
+    BookEntityUpdate,
+    BookListResponse,
+    BookRead,
+    BookTemplateRead,
+    BookUpdate,
+    ChapterCreate,
+    ChapterOutlineItem,
+    ChapterRead,
+    ChapterReorderRequest,
+    ChapterUpdate,
+    MergedGlossaryTermRead,
+    SnapshotCreate,
+    SnapshotDiffResponse,
+    SnapshotRead,
+    SnapshotRestoreResponse,
+    WritingStatusResponse,
+)
+from app.services.writing.book_service import (
+    OutlineValidationError,
+    VersionConflictError,
+    create_book_with_optional_template,
+    create_chapter,
+    delete_chapter,
+    reorder_chapters,
+    update_chapter,
+)
+from app.services.writing.entity_service import (
+    DuplicateEntityError,
+    create_entity,
+    delete_entity,
+    list_entities,
+    list_merged_glossary,
+    update_entity,
+)
+from app.services.writing.snapshot_service import (
+    build_line_diff,
+    create_chapter_snapshot,
+    restore_chapter_from_snapshot,
+)
+from app.services.writing.templates import get_book_template, list_book_templates
+from app.users import current_active_user
+from app.utils.rbac import check_permission
+
+SUPPORTED_EXPORT_FORMATS = ("markdown_zip", "epub", "pdf", "docx")
+
+_READ_MESSAGE = "You don't have permission to read this book"
+_CREATE_MESSAGE = "You don't have permission to create books in this search space"
+_UPDATE_MESSAGE = "You don't have permission to edit this book"
+_DELETE_MESSAGE = "You don't have permission to delete this book"
+
+
+async def _require_writing_enabled() -> None:
+    if not config.WRITING_ENABLED:
+        raise HTTPException(status_code=503, detail="Book writing is disabled")
+
+
+router = APIRouter(prefix="/books", tags=["books"])
+writing_router = router
+
+
+async def _load_book(session: AsyncSession, book_id: int) -> Book:
+    result = await session.execute(select(Book).where(Book.id == book_id))
+    book = result.scalar_one_or_none()
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return book
+
+
+async def _load_chapter(
+    session: AsyncSession, book: Book, chapter_id: int
+) -> BookChapter:
+    result = await session.execute(
+        select(BookChapter).where(
+            BookChapter.id == chapter_id,
+            BookChapter.book_id == book.id,
+        )
+    )
+    chapter = result.scalar_one_or_none()
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    return chapter
+
+
+async def _load_book_with_permission(
+    session: AsyncSession,
+    user: User,
+    book_id: int,
+    permission: Permission,
+    message: str,
+) -> Book:
+    book = await _load_book(session, book_id)
+    await check_permission(
+        session,
+        user,
+        book.search_space_id,
+        permission.value,
+        message,
+    )
+    return book
+
+
+async def _load_chapters(session: AsyncSession, book: Book) -> list[BookChapter]:
+    result = await session.execute(
+        select(BookChapter)
+        .where(BookChapter.book_id == book.id)
+        .order_by(BookChapter.order_index, BookChapter.id)
+    )
+    return list(result.scalars().all())
+
+
+def _build_outline_tree(chapters: list[BookChapter]) -> list[ChapterOutlineItem]:
+    ordered = sorted(
+        chapters,
+        key=lambda chapter: (chapter.order_index or 0, chapter.id or 0),
+    )
+    items = {
+        chapter.id: ChapterOutlineItem.model_validate(chapter) for chapter in ordered
+    }
+    roots: list[ChapterOutlineItem] = []
+    for chapter in ordered:
+        item = items[chapter.id]
+        parent = items.get(chapter.parent_id) if chapter.parent_id else None
+        if parent is None:
+            roots.append(item)
+        else:
+            parent.children.append(item)
+    return roots
+
+
+def _conflict_error(exc: VersionConflictError) -> HTTPException:
+    updated_at = exc.current_updated_at
+    return HTTPException(
+        status_code=409,
+        detail={
+            "message": str(exc),
+            "current_version": exc.current_version,
+            "current_updated_at": (
+                updated_at.isoformat()
+                if isinstance(updated_at, datetime)
+                else updated_at
+            ),
+        },
+    )
+
+
+def _validation_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(exc) or "Invalid request")
+
+
+def _template_read(spec) -> BookTemplateRead:
+    return BookTemplateRead(
+        key=spec.key,
+        name=spec.name,
+        description=spec.description,
+        style_guide=spec.style_guide,
+        enabled_entity_types=list(spec.enabled_entity_types),
+        default_target_word_count=spec.default_target_word_count,
+        initial_chapters=[_seed_to_dict(node) for node in spec.initial_chapters],
+    )
+
+
+def _seed_to_dict(node: dict[str, Any]) -> dict[str, Any]:
+    data = {key: value for key, value in node.items() if key != "children"}
+    data["children"] = [_seed_to_dict(child) for child in node.get("children") or ()]
+    return data
+
+
+@router.get("/status", response_model=WritingStatusResponse)
+async def get_writing_status(
+    user: User = Depends(current_active_user),
+):
+    """Always readable so the frontend can render a graceful degraded state."""
+    enabled = bool(config.WRITING_ENABLED)
+    return WritingStatusResponse(
+        enabled=enabled,
+        ai_enabled=enabled and bool(config.WRITING_AI_ENABLED),
+        export_enabled=enabled and bool(config.WRITING_EXPORT_ENABLED),
+        writing_model=config.LLM_WRITING_MODEL or config.LLM_MODEL or "",
+        temperature=float(config.WRITING_TEMPERATURE),
+        max_snapshots_per_chapter=int(config.WRITING_MAX_SNAPSHOTS_PER_CHAPTER),
+        export_formats=(
+            list(SUPPORTED_EXPORT_FORMATS)
+            if enabled and config.WRITING_EXPORT_ENABLED
+            else []
+        ),
+    )
+
+
+@router.get(
+    "/templates",
+    response_model=list[BookTemplateRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book_templates(
+    user: User = Depends(current_active_user),
+):
+    return [_template_read(spec) for spec in list_book_templates()]
+
+
+@router.get(
+    "",
+    response_model=BookListResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_books(
+    search_space_id: int = Query(..., ge=1),
+    book_type: str | None = Query(default=None),
+    query: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    await check_permission(
+        session,
+        user,
+        search_space_id,
+        Permission.DOCUMENTS_READ.value,
+        _READ_MESSAGE,
+    )
+    filters = [Book.search_space_id == search_space_id]
+    if book_type:
+        try:
+            filters.append(Book.book_type == get_book_template(book_type).key)
+        except ValueError as exc:
+            raise _validation_error(exc) from exc
+    if query:
+        filters.append(Book.title.ilike(f"%{query.strip()}%"))
+
+    total = (
+        await session.execute(
+            select(func.count()).select_from(select(Book.id).where(*filters).subquery())
+        )
+    ).scalar() or 0
+    result = await session.execute(
+        select(Book)
+        .where(*filters)
+        .order_by(Book.updated_at.desc(), Book.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    books = list(result.scalars().all())
+    return BookListResponse(
+        items=[BookRead.model_validate(book) for book in books],
+        total=int(total),
+    )
+
+
+@router.post(
+    "",
+    response_model=BookRead,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_book(
+    payload: BookCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    await check_permission(
+        session,
+        user,
+        payload.search_space_id,
+        Permission.DOCUMENTS_CREATE.value,
+        _CREATE_MESSAGE,
+    )
+    data = payload.model_dump(exclude_unset=False)
+    data.pop("search_space_id", None)
+    try:
+        book = await create_book_with_optional_template(
+            session,
+            search_space_id=payload.search_space_id,
+            user_id=user.id,
+            payload=data,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BookRead.model_validate(book)
+
+
+@router.get(
+    "/{book_id}",
+    response_model=BookRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book(
+    book_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    return BookRead.model_validate(book)
+
+
+@router.put(
+    "/{book_id}",
+    response_model=BookRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def update_book(
+    book_id: int,
+    payload: BookUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    data = payload.model_dump(exclude_unset=True)
+    if "title" in data:
+        title = str(data.pop("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Book title must not be empty")
+        book.title = title
+    for field in (
+        "subtitle",
+        "author",
+        "book_type",
+        "language",
+        "status",
+        "description",
+        "target_audience",
+        "target_word_count",
+        "style_guide",
+        "source_scope",
+        "cover_config",
+    ):
+        if field in data:
+            setattr(book, field, data[field])
+    book.updated_at = datetime.now(UTC)
+    await session.commit()
+    return BookRead.model_validate(book)
+
+
+@router.delete(
+    "/{book_id}",
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def delete_book(
+    book_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_DELETE, _DELETE_MESSAGE
+    )
+    await session.delete(book)
+    await session.commit()
+    return {"message": "Book deleted", "book_id": book_id}
+
+
+@router.get(
+    "/{book_id}/chapters",
+    response_model=list[ChapterOutlineItem],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_chapters(
+    book_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    return _build_outline_tree(await _load_chapters(session, book))
+
+
+@router.post(
+    "/{book_id}/chapters",
+    response_model=ChapterRead,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_book_chapter(
+    book_id: int,
+    payload: ChapterCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        chapter = await create_chapter(session, book, payload.model_dump())
+    except (OutlineValidationError, ValueError) as exc:
+        raise _validation_error(exc) from exc
+    return ChapterRead.model_validate(chapter)
+
+
+@router.put(
+    "/{book_id}/chapters/reorder",
+    response_model=list[ChapterOutlineItem],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def reorder_book_chapters(
+    book_id: int,
+    payload: ChapterReorderRequest,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        chapters = await reorder_chapters(
+            session,
+            book,
+            [item.model_dump() for item in payload.items],
+        )
+    except OutlineValidationError as exc:
+        raise _validation_error(exc) from exc
+    return _build_outline_tree(chapters)
+
+
+@router.get(
+    "/{book_id}/chapters/{chapter_id}",
+    response_model=ChapterRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book_chapter(
+    book_id: int,
+    chapter_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    return ChapterRead.model_validate(chapter)
+
+
+@router.put(
+    "/{book_id}/chapters/{chapter_id}",
+    response_model=ChapterRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def update_book_chapter(
+    book_id: int,
+    chapter_id: int,
+    payload: ChapterUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    try:
+        chapter = await update_chapter(
+            session,
+            book,
+            chapter,
+            payload.model_dump(exclude_unset=True),
+            user_id=user.id,
+        )
+    except VersionConflictError as exc:
+        raise _conflict_error(exc) from exc
+    except (OutlineValidationError, ValueError) as exc:
+        raise _validation_error(exc) from exc
+    return ChapterRead.model_validate(chapter)
+
+
+@router.delete(
+    "/{book_id}/chapters/{chapter_id}",
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def delete_book_chapter(
+    book_id: int,
+    chapter_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    try:
+        deleted = await delete_chapter(session, book, chapter)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "message": "Chapter deleted",
+        "chapter_id": chapter_id,
+        "deleted_chapter_ids": [item.id for item in deleted],
+        "total_chapters": book.total_chapters,
+        "total_word_count": book.total_word_count,
+    }
+
+
+@router.get(
+    "/{book_id}/chapters/{chapter_id}/snapshots",
+    response_model=list[SnapshotRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_chapter_snapshots(
+    book_id: int,
+    chapter_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    result = await session.execute(
+        select(BookChapterSnapshot)
+        .where(BookChapterSnapshot.chapter_id == chapter.id)
+        .order_by(
+            BookChapterSnapshot.created_at.desc(),
+            BookChapterSnapshot.id.desc(),
+        )
+    )
+    return [
+        SnapshotRead.model_validate(snapshot) for snapshot in result.scalars().all()
+    ]
+
+
+@router.post(
+    "/{book_id}/chapters/{chapter_id}/snapshots",
+    response_model=SnapshotRead,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_snapshot(
+    book_id: int,
+    chapter_id: int,
+    payload: SnapshotCreate | None = None,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    snapshot = await create_chapter_snapshot(
+        session,
+        chapter,
+        trigger="manual",
+        label=payload.label if payload else None,
+        created_by_id=user.id,
+    )
+    await session.commit()
+    return SnapshotRead.model_validate(snapshot)
+
+
+async def _load_snapshot(
+    session: AsyncSession,
+    book: Book,
+    chapter: BookChapter,
+    snapshot_id: int,
+) -> BookChapterSnapshot:
+    result = await session.execute(
+        select(BookChapterSnapshot).where(
+            BookChapterSnapshot.id == snapshot_id,
+            BookChapterSnapshot.chapter_id == chapter.id,
+            BookChapterSnapshot.book_id == book.id,
+        )
+    )
+    snapshot = result.scalar_one_or_none()
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    return snapshot
+
+
+@router.get(
+    "/{book_id}/chapters/{chapter_id}/snapshots/{snapshot_id}/diff",
+    response_model=SnapshotDiffResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_snapshot_diff(
+    book_id: int,
+    chapter_id: int,
+    snapshot_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    snapshot = await _load_snapshot(session, book, chapter, snapshot_id)
+    diff = build_line_diff(snapshot.content_md, chapter.content_md)
+    return SnapshotDiffResponse(
+        snapshot_id=snapshot.id,
+        chapter_id=chapter.id,
+        snapshot_version=int(snapshot.version or 1),
+        current_version=int(chapter.version or 1),
+        added_lines=diff["added_lines"],
+        removed_lines=diff["removed_lines"],
+        old_word_count=diff["old_word_count"],
+        new_word_count=diff["new_word_count"],
+        word_delta=diff["word_delta"],
+        lines=diff["lines"],
+    )
+
+
+@router.post(
+    "/{book_id}/chapters/{chapter_id}/snapshots/{snapshot_id}/restore",
+    response_model=SnapshotRestoreResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def restore_snapshot(
+    book_id: int,
+    chapter_id: int,
+    snapshot_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    chapter = await _load_chapter(session, book, chapter_id)
+    try:
+        chapter = await restore_chapter_from_snapshot(
+            session, book, chapter, snapshot_id, user_id=user.id
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return SnapshotRestoreResponse(
+        snapshot_id=snapshot_id,
+        chapter=ChapterRead.model_validate(chapter),
+    )
+
+
+def _entity_conflict_error(exc: DuplicateEntityError) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get(
+    "/{book_id}/entities",
+    response_model=list[BookEntityRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_book_entities(
+    book_id: int,
+    entity_type: str | None = Query(default=None),
+    chapter_id: int | None = Query(default=None, ge=1),
+    query: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    try:
+        entities = await list_entities(
+            session,
+            book.id,
+            entity_type=entity_type,
+            chapter_id=chapter_id,
+            query=query,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return [BookEntityRead.model_validate(entity) for entity in entities]
+
+
+@router.post(
+    "/{book_id}/entities",
+    response_model=BookEntityRead,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_book_entity(
+    book_id: int,
+    payload: BookEntityCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        entity = await create_entity(session, book.id, payload.model_dump())
+    except DuplicateEntityError as exc:
+        raise _entity_conflict_error(exc) from exc
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BookEntityRead.model_validate(entity)
+
+
+@router.put(
+    "/{book_id}/entities/{entity_id}",
+    response_model=BookEntityRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def update_book_entity(
+    book_id: int,
+    entity_id: int,
+    payload: BookEntityUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        entity = await update_entity(
+            session,
+            book.id,
+            entity_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except DuplicateEntityError as exc:
+        raise _entity_conflict_error(exc) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BookEntityRead.model_validate(entity)
+
+
+@router.delete(
+    "/{book_id}/entities/{entity_id}",
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def delete_book_entity(
+    book_id: int,
+    entity_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        await delete_entity(session, book.id, entity_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"message": "Entity deleted", "entity_id": entity_id}
+
+
+@router.get(
+    "/{book_id}/glossary",
+    response_model=list[MergedGlossaryTermRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book_glossary(
+    book_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    items = await list_merged_glossary(
+        session,
+        search_space_id=book.search_space_id,
+        book_id=book.id,
+    )
+    return [MergedGlossaryTermRead.model_validate(item) for item in items]

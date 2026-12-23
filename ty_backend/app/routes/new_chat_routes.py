@@ -24,7 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.config import config
 from app.db import (
+    Book,
+    BookChapter,
     NewChatMessage,
     NewChatMessageRole,
     NewChatThread,
@@ -678,6 +681,34 @@ async def handle_new_chat(
             "You don't have permission to chat in this search space",
         )
 
+        # v0.4.0 writing companion: validate the optional book binding before streaming.
+        if request.book_id is not None:
+            if not config.WRITING_ENABLED or not config.WRITING_AI_ENABLED:
+                raise HTTPException(
+                    status_code=503, detail="Book writing AI is disabled"
+                )
+            book = (
+                await session.execute(select(Book).where(Book.id == request.book_id))
+            ).scalar_one_or_none()
+            if book is None:
+                raise HTTPException(status_code=404, detail="Book not found")
+            if book.search_space_id != thread.search_space_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Book does not belong to this search space",
+                )
+            if request.chapter_id is not None:
+                chapter = (
+                    await session.execute(
+                        select(BookChapter).where(
+                            BookChapter.id == request.chapter_id,
+                            BookChapter.book_id == book.id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if chapter is None:
+                    raise HTTPException(status_code=404, detail="Chapter not found")
+
         # Return streaming response without holding the request DB session open
         return StreamingResponse(
             stream_new_chat(
@@ -687,6 +718,8 @@ async def handle_new_chat(
                 attachments=request.attachments,
                 mentioned_document_ids=request.mentioned_document_ids,
                 user_id=str(user.id),
+                book_id=request.book_id,
+                chapter_id=request.chapter_id,
             ),
             media_type="text/event-stream",
             headers={
