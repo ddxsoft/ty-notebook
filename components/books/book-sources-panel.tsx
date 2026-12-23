@@ -23,6 +23,7 @@ import {
 export interface BookSourcesPanelProps {
     bookId: number;
     chapterId: number | null;
+    refreshToken?: number;
     onInsertSourceCitation?: (source: BookSourceRead) => void;
     onOpenCitation?: (citationKey: string) => void;
     onError?: (message: string) => void;
@@ -50,6 +51,7 @@ const USAGE_META: Record<string, { label: string; className: string }> = {
 export function BookSourcesPanel({
     bookId,
     chapterId,
+    refreshToken = 0,
     onInsertSourceCitation,
     onOpenCitation,
     onError,
@@ -94,7 +96,7 @@ export function BookSourcesPanel({
 
     React.useEffect(() => {
         void reload();
-    }, [reload]);
+    }, [reload, refreshToken]);
 
     const needle = query.trim().toLowerCase();
     const filtered = needle

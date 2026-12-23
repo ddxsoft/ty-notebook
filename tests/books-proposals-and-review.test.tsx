@@ -463,4 +463,106 @@ describe("M3 review and background jobs", () => {
             screen.getByRole("button", { name: "拒绝提案 新增实体提案" }),
         ).not.toBeDisabled()
     })
+
+    it("loads book-wide proposals by default and only sends expected_version for active chapter patches", async () => {
+        const mixedProposals: ProposalRead[] = [
+            {
+                id: 201,
+                book_id: 1,
+                chapter_id: null,
+                proposal_type: "entity_create",
+                target_id: null,
+                title: "全书设定同步",
+                rationale: "全书公共概念",
+                payload: { entity_type: "concept", name: "连续介质力学", summary: "核心学科" },
+                status: "pending",
+            },
+            {
+                id: 202,
+                book_id: 1,
+                chapter_id: 2,
+                proposal_type: "chapter_patch",
+                target_id: null,
+                title: "第二章补写提案",
+                rationale: "来自第二章任务",
+                payload: { mode: "append", content_md: "第二章内容" },
+                status: "pending",
+            },
+        ]
+        vi.mocked(api.getBookProposals).mockResolvedValue({
+            items: mixedProposals,
+            pending_count: 2,
+        })
+        vi.mocked(api.applyBookProposal).mockResolvedValue({
+            proposal: { ...mixedProposals[0], status: "approved" },
+            chapter: null,
+            created_chapter_ids: [],
+        })
+
+        render(
+            <BookProposalsTab
+                bookId={1}
+                chapterId={1}
+                expectedVersion={3}
+                aiEnabled
+            />,
+        )
+
+        expect(await screen.findByText("全书设定同步")).toBeInTheDocument()
+        expect(screen.getByText("第二章补写提案")).toBeInTheDocument()
+        expect(api.getBookProposals).toHaveBeenCalledWith(1, {
+            status: "pending",
+            chapterId: undefined,
+        })
+
+        // Book-wide entity_create should NOT send active chapter's expected_version
+        fireEvent.click(
+            screen.getByRole("button", { name: "采纳提案 全书设定同步" }),
+        )
+        await waitFor(() =>
+            expect(api.applyBookProposal).toHaveBeenCalledWith(1, 201, {}),
+        )
+
+        // Other-chapter chapter_patch should NOT send active chapter's expected_version
+        fireEvent.click(
+            screen.getByRole("button", { name: "采纳提案 第二章补写提案" }),
+        )
+        await waitFor(() =>
+            expect(api.applyBookProposal).toHaveBeenCalledWith(1, 202, {}),
+        )
+
+        // Switching scope to 本章 passes chapterId: 1
+        fireEvent.click(screen.getByRole("button", { name: "本章" }))
+        await waitFor(() =>
+            expect(api.getBookProposals).toHaveBeenLastCalledWith(1, {
+                status: "pending",
+                chapterId: 1,
+            }),
+        )
+    })
+
+    it("embeds ConsistencyReportPanel inside BookCompanionDrawer review tab", async () => {
+        render(
+            <BookCompanionDrawer
+                book={BOOK}
+                chapterId={1}
+                chapterTitle="第一章 研究背景"
+                aiEnabled
+                open
+                onClose={vi.fn()}
+                onInsertAtCursor={vi.fn()}
+                onAppendToChapter={vi.fn()}
+                onCitationClick={vi.fn()}
+                requestedTab={{
+                    tab: "review",
+                    reviewSection: "consistency",
+                    token: 1,
+                }}
+            />,
+        )
+
+        expect(
+            await screen.findByText("悬空引用：引用 999 不存在"),
+        ).toBeInTheDocument()
+    })
 })

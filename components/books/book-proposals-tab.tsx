@@ -50,6 +50,7 @@ export function BookProposalsTab({
     onError,
 }: BookProposalsTabProps) {
     const [items, setItems] = React.useState<ProposalRead[]>([]);
+    const [scope, setScope] = React.useState<"all" | "chapter">("all");
     const [loading, setLoading] = React.useState(false);
     const [busyId, setBusyId] = React.useState<number | null>(null);
     const [error, setError] = React.useState<string | null>(null);
@@ -63,7 +64,10 @@ export function BookProposalsTab({
         try {
             const result = await getBookProposals(bookId, {
                 status: "pending",
-                chapterId: chapterId ?? undefined,
+                chapterId:
+                    scope === "chapter" && chapterId != null
+                        ? chapterId
+                        : undefined,
             });
             setItems(result.items);
             onPendingCountChange?.(result.pending_count);
@@ -75,7 +79,7 @@ export function BookProposalsTab({
         } finally {
             setLoading(false);
         }
-    }, [bookId, chapterId, onError, onPendingCountChange]);
+    }, [bookId, chapterId, onError, onPendingCountChange, scope]);
 
     React.useEffect(() => {
         void load();
@@ -93,7 +97,12 @@ export function BookProposalsTab({
                 expected_version?: number | null;
                 payload_override?: Record<string, unknown>;
             } = {};
-            if (typeof expectedVersion === "number") {
+            if (
+                typeof expectedVersion === "number" &&
+                proposal.proposal_type === "chapter_patch" &&
+                proposal.chapter_id != null &&
+                proposal.chapter_id === chapterId
+            ) {
                 payload.expected_version = expectedVersion;
             }
             if (proposal.proposal_type === "summary_update") {
@@ -221,16 +230,46 @@ export function BookProposalsTab({
                 <p className="text-[11px] font-semibold text-foreground">
                     待审提案 {items.length}
                 </p>
-                <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 rounded-full px-2 text-[10px]"
-                    onClick={() => void load()}
-                    disabled={loading}
-                >
-                    {loading ? "刷新中…" : "刷新"}
-                </Button>
+                <div className="flex items-center gap-1">
+                    {chapterId != null ? (
+                        <div className="flex rounded-full border border-border/60 bg-background/60 p-0.5 text-[10px]">
+                            <button
+                                type="button"
+                                aria-pressed={scope === "all"}
+                                onClick={() => setScope("all")}
+                                className={
+                                    scope === "all"
+                                        ? "rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary"
+                                        : "rounded-full px-2 py-0.5 text-muted-foreground"
+                                }
+                            >
+                                全书
+                            </button>
+                            <button
+                                type="button"
+                                aria-pressed={scope === "chapter"}
+                                onClick={() => setScope("chapter")}
+                                className={
+                                    scope === "chapter"
+                                        ? "rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary"
+                                        : "rounded-full px-2 py-0.5 text-muted-foreground"
+                                }
+                            >
+                                本章
+                            </button>
+                        </div>
+                    ) : null}
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 rounded-full px-2 text-[10px]"
+                        onClick={() => void load()}
+                        disabled={loading}
+                    >
+                        {loading ? "刷新中…" : "刷新"}
+                    </Button>
+                </div>
             </div>
 
             {!aiEnabled ? (

@@ -28,6 +28,7 @@ import type {
     ProposalApplyResponse,
 } from "@/lib/api/books";
 import { BookProposalsTab } from "./book-proposals-tab";
+import { ConsistencyReportPanel } from "./consistency-report-panel";
 
 export interface BookCompanionDrawerProps {
     book: BookRead;
@@ -45,11 +46,19 @@ export interface BookCompanionDrawerProps {
     /** v0.4.0 M3: review tab wiring. */
     expectedVersion?: number | null;
     refreshToken?: number;
+    requestedTab?: {
+        tab: CompanionTab;
+        reviewSection?: ReviewSection;
+        token: number;
+    } | null;
     onChapterUpdated?: (chapter: ChapterRead) => void;
     onReviewSettled?: () => void;
+    onLocateIssue?: (chapterId: number, excerpt: string) => void;
+    onJobCreated?: () => void;
 }
 
 type CompanionTab = "companion" | "review";
+type ReviewSection = "proposals" | "consistency";
 
 const NONFICTION_PROMPTS = [
     "从知识库补一条论据",
@@ -84,8 +93,11 @@ export function BookCompanionDrawer({
     onCitationClick,
     expectedVersion,
     refreshToken = 0,
+    requestedTab,
     onChapterUpdated,
     onReviewSettled,
+    onLocateIssue,
+    onJobCreated,
 }: BookCompanionDrawerProps) {
     const companionTitle = `伴写 · ${book.title}`;
     const {
@@ -104,9 +116,21 @@ export function BookCompanionDrawer({
     const [loadingThread, setLoadingThread] = React.useState(false);
     const [threadError, setThreadError] = React.useState<string | null>(null);
     const [tab, setTab] = React.useState<CompanionTab>("companion");
+    const [reviewSection, setReviewSection] =
+        React.useState<ReviewSection>("proposals");
     const [pendingCount, setPendingCount] = React.useState(0);
     const bottomRef = React.useRef<HTMLDivElement | null>(null);
     const threadIdRef = React.useRef<number | null>(null);
+
+    React.useEffect(() => {
+        if (!requestedTab) {
+            return;
+        }
+        setTab(requestedTab.tab);
+        if (requestedTab.reviewSection) {
+            setReviewSection(requestedTab.reviewSection);
+        }
+    }, [requestedTab]);
 
     React.useEffect(() => {
         threadIdRef.current = threadId;
@@ -417,16 +441,59 @@ export function BookCompanionDrawer({
             </div>
 
             {tab === "review" ? (
-                <BookProposalsTab
-                    bookId={book.id}
-                    chapterId={chapterId}
-                    expectedVersion={expectedVersion}
-                    aiEnabled={aiEnabled}
-                    refreshToken={refreshToken}
-                    onApplied={handleApplied}
-                    onRejected={handleRejected}
-                    onError={(message) => setThreadError(message)}
-                />
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5">
+                        <button
+                            type="button"
+                            aria-pressed={reviewSection === "proposals"}
+                            onClick={() => setReviewSection("proposals")}
+                            className={cn(
+                                "rounded-full px-2.5 py-0.5 text-[10px] transition",
+                                reviewSection === "proposals"
+                                    ? "bg-primary/10 font-semibold text-primary"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            待审提案
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={reviewSection === "consistency"}
+                            onClick={() => setReviewSection("consistency")}
+                            className={cn(
+                                "rounded-full px-2.5 py-0.5 text-[10px] transition",
+                                reviewSection === "consistency"
+                                    ? "bg-primary/10 font-semibold text-primary"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            一致性体检
+                        </button>
+                    </div>
+                    {reviewSection === "proposals" ? (
+                        <BookProposalsTab
+                            bookId={book.id}
+                            chapterId={chapterId}
+                            expectedVersion={expectedVersion}
+                            aiEnabled={aiEnabled}
+                            refreshToken={refreshToken}
+                            onApplied={handleApplied}
+                            onRejected={handleRejected}
+                            onPendingCountChange={setPendingCount}
+                            onError={setThreadError}
+                        />
+                    ) : (
+                        <ConsistencyReportPanel
+                            bookId={book.id}
+                            chapterId={chapterId}
+                            aiEnabled={aiEnabled}
+                            refreshToken={refreshToken}
+                            onLocateIssue={onLocateIssue ?? (() => {})}
+                            onJobCreated={onJobCreated}
+                            onError={setThreadError}
+                        />
+                    )}
+                </div>
             ) : !aiEnabled ? (
                 <div className="space-y-2 p-3">
                     <p

@@ -45,6 +45,7 @@ export interface BinderProps {
     onOpenStyleGuide?: () => void;
     onError?: (message: string) => void;
     /** v0.4.0 M3: 素材箱 wiring (optional for M1 callers/tests). */
+    sourcesRefreshToken?: number;
     onInsertSourceCitation?: (source: BookSourceRead) => void;
     onOpenCitation?: (citationKey: string) => void;
 }
@@ -427,6 +428,7 @@ export function BookBinderSidebar({
     onBookUpdated,
     onOpenStyleGuide,
     onError,
+    sourcesRefreshToken,
     onInsertSourceCitation,
     onOpenCitation,
 }: BinderProps) {
@@ -557,6 +559,7 @@ export function BookBinderSidebar({
                 <BookSourcesPanel
                     bookId={book.id}
                     chapterId={activeChapterId}
+                    refreshToken={sourcesRefreshToken}
                     onInsertSourceCitation={onInsertSourceCitation}
                     onOpenCitation={onOpenCitation}
                     onError={onError}

@@ -44,7 +44,6 @@ import { StyleGuideModal } from "./style-guide-modal";
 import { SnapshotDiffModal } from "./snapshot-diff-modal";
 import { SendToBookModal } from "./send-to-book-modal";
 import { BookJobsBadge } from "./book-jobs-badge";
-import { ConsistencyReportPanel } from "./consistency-report-panel";
 import { bookStatusMeta } from "./book-meta";
 
 interface BookStudioShellProps {
@@ -145,7 +144,12 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     const [sendToBook, setSendToBook] =
         React.useState<BookSourceDraftInput | null>(null);
     const [reviewRefresh, setReviewRefresh] = React.useState(0);
-    const [reportPanelOpen, setReportPanelOpen] = React.useState(false);
+    const [sourcesRefresh, setSourcesRefresh] = React.useState(0);
+    const [companionRequest, setCompanionRequest] = React.useState<{
+        tab: "companion" | "review";
+        reviewSection?: "proposals" | "consistency";
+        token: number;
+    } | null>(null);
     const [locateRequest, setLocateRequest] = React.useState<{
         text: string;
         token: number;
@@ -648,14 +652,24 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
     );
 
     const handleRunConsistencyCheck = React.useCallback(() => {
-        setReportPanelOpen(true);
+        setCompanionOpen(true);
+        setCompanionRequest({
+            tab: "review",
+            reviewSection: "consistency",
+            token: Date.now(),
+        });
         void startBookJob("consistency_check", chapter?.id ?? null, {
             scope: "chapter",
         });
     }, [chapter?.id, startBookJob]);
 
     const handleSyncBible = React.useCallback(() => {
-        setReportPanelOpen(true);
+        setCompanionOpen(true);
+        setCompanionRequest({
+            tab: "review",
+            reviewSection: "proposals",
+            token: Date.now(),
+        });
         void startBookJob("bible_sync", chapter?.id ?? null, {});
     }, [chapter?.id, startBookJob]);
 
@@ -1082,6 +1096,7 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                 onBookUpdated={(updated) => setBook(updated)}
                                 onOpenStyleGuide={() => setStyleGuideOpen(true)}
                                 onError={(message) => setActionError(message)}
+                                sourcesRefreshToken={sourcesRefresh}
                                 onInsertSourceCitation={insertSourceCitation}
                                 onOpenCitation={(key) => {
                                     setCitationId(key);
@@ -1197,8 +1212,13 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                                 }}
                                 expectedVersion={chapter?.version ?? null}
                                 refreshToken={reviewRefresh}
+                                requestedTab={companionRequest}
                                 onChapterUpdated={handleReviewChapterUpdated}
                                 onReviewSettled={handleJobsSettled}
+                                onLocateIssue={handleLocateIssue}
+                                onJobCreated={() =>
+                                    setReviewRefresh((value) => value + 1)
+                                }
                             />
                         ) : null}
                     </div>
@@ -1236,45 +1256,14 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                         searchSpaceId={book.search_space_id}
                         initialSource={sendToBook ?? EMPTY_SEND_TO_BOOK}
                         onClose={() => setSendToBook(null)}
-                        onSaved={(saved) =>
+                        onSaved={(saved) => {
                             setSources((current) => [
                                 ...current.filter((item) => item.id !== saved.id),
                                 saved,
-                            ])
-                        }
+                            ]);
+                            setSourcesRefresh((value) => value + 1);
+                        }}
                     />
-
-                    {reportPanelOpen ? (
-                        <aside
-                            aria-label="一致性体检报告"
-                            className="fixed right-4 top-24 z-40 flex max-h-[72vh] w-[360px] flex-col rounded-2xl border border-border/70 bg-card/95 p-2 shadow-2xl backdrop-blur"
-                        >
-                            <div className="flex items-center justify-between gap-2 px-1 pb-1">
-                                <p className="text-[11px] font-semibold text-foreground">
-                                    一致性体检与提案
-                                </p>
-                                <button
-                                    type="button"
-                                    aria-label="关闭体检报告"
-                                    onClick={() => setReportPanelOpen(false)}
-                                    className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
-                                >
-                                    <X className="h-3.5 w-3.5" />
-                                </button>
-                            </div>
-                            <ConsistencyReportPanel
-                                bookId={bookId}
-                                chapterId={chapter?.id ?? null}
-                                aiEnabled={aiEnabled}
-                                refreshToken={reviewRefresh}
-                                onLocateIssue={handleLocateIssue}
-                                onJobCreated={() =>
-                                    setReviewRefresh((value) => value + 1)
-                                }
-                                onError={(message) => setActionError(message)}
-                            />
-                        </aside>
-                    ) : null}
 
                     {pendingDelete ? (
                         <div
