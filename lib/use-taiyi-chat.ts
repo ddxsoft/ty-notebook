@@ -40,6 +40,9 @@ export interface SendMessageOptions {
     searchSpaceId: number;
     chatId: number;
     mentionedDocumentIds?: number[];
+    /** v0.4.0 book studio: bind this turn to a book/chapter (writing mode). */
+    bookId?: number;
+    chapterId?: number;
 }
 
 interface RawSseEvent {
@@ -390,6 +393,8 @@ export function useTaiyiChat() {
                         options.mentionedDocumentIds.length > 0
                             ? options.mentionedDocumentIds
                             : undefined,
+                    book_id: options.bookId,
+                    chapter_id: options.chapterId,
                 }),
                 signal: controller.signal,
             });
