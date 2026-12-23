@@ -63,6 +63,9 @@ from app.services.writing.entity_service import (
     list_merged_glossary,
     update_entity,
 )
+from app.services.writing.exporter.export_service import (
+    list_available_export_formats,
+)
 from app.services.writing.proposal_service import (
     ProposalConflictError,
     ProposalNotFoundError,
@@ -86,8 +89,6 @@ from app.services.writing.source_service import (
 from app.services.writing.templates import get_book_template, list_book_templates
 from app.users import current_active_user
 from app.utils.rbac import check_permission
-
-SUPPORTED_EXPORT_FORMATS = ("markdown_zip", "epub", "pdf", "docx")
 
 _READ_MESSAGE = "You don't have permission to read this book"
 _CREATE_MESSAGE = "You don't have permission to create books in this search space"
@@ -224,11 +225,7 @@ async def get_writing_status(
         writing_model=config.LLM_WRITING_MODEL or config.LLM_MODEL or "",
         temperature=float(config.WRITING_TEMPERATURE),
         max_snapshots_per_chapter=int(config.WRITING_MAX_SNAPSHOTS_PER_CHAPTER),
-        export_formats=(
-            list(SUPPORTED_EXPORT_FORMATS)
-            if enabled and config.WRITING_EXPORT_ENABLED
-            else []
-        ),
+        export_formats=list_available_export_formats() if enabled else [],
     )
 
 

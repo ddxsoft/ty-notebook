@@ -42,6 +42,11 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.2",
 ]
 
+[project.optional-dependencies]
+# Optional Word export; the exporter degrades to a clear 503-style error when
+# this extra is not installed.
+docx = ["python-docx>=1.1.0"]
+
 [dependency-groups]
 dev = [
     "ruff>=0.12.5",

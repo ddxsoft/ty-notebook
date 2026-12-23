@@ -19,7 +19,9 @@ _LIST_RE = re.compile(r"^(?:\s*)([-*+]|\d+[.)])\s+(.*)$")
 _TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$")
 _CODE_TOKEN = "\x01C{}\x01"
 _LINK_TOKEN = "\x01L{}\x01"
+_MATH_TOKEN = "\x01M{}\x01"
 _CITATION_RE = re.compile(r"\[(\d+)\]")
+_INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?!\$)([^$\n]+?)(?<!\\)\$")
 
 _CSS = """\
 body {
@@ -55,7 +57,7 @@ a.citation { text-decoration: none; vertical-align: super; font-size: 0.75em; }
 """
 
 
-def _inline_html(text: str) -> str:
+def _inline_html(text: str, *, math: bool = False) -> str:
     """Render one line of inline Markdown, escaping every literal character."""
     code_store: list[str] = []
 
@@ -78,6 +80,15 @@ def _inline_html(text: str) -> str:
 
     protected = re.sub(r"\[([^\]\n]+)\]\(([^)\s]+)\)", stash_link, protected)
 
+    math_store: list[str] = []
+    if math:
+
+        def stash_math(match: re.Match[str]) -> str:
+            math_store.append(match.group(1).strip())
+            return _MATH_TOKEN.format(len(math_store) - 1)
+
+        protected = _INLINE_MATH_RE.sub(stash_math, protected)
+
     escaped = html.escape(protected)
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
     escaped = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", escaped)
@@ -94,6 +105,11 @@ def _inline_html(text: str) -> str:
         )
     for index, link in enumerate(link_store):
         escaped = escaped.replace(_LINK_TOKEN.format(index), link)
+    for index, expression in enumerate(math_store):
+        escaped = escaped.replace(
+            _MATH_TOKEN.format(index),
+            f'<span class="math">{html.escape(expression)}</span>',
+        )
     return escaped
 
 
@@ -101,16 +117,18 @@ def _table_cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def _table_html(header: list[str], rows: list[list[str]]) -> str:
-    head = "".join(f"<th>{_inline_html(cell)}</th>" for cell in header)
+def _table_html(header: list[str], rows: list[list[str]], *, math: bool) -> str:
+    head = "".join(f"<th>{_inline_html(cell, math=math)}</th>" for cell in header)
     body = "".join(
-        "<tr>" + "".join(f"<td>{_inline_html(cell)}</td>" for cell in row) + "</tr>"
+        "<tr>"
+        + "".join(f"<td>{_inline_html(cell, math=math)}</td>" for cell in row)
+        + "</tr>"
         for row in rows
     )
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def render_markdown_xhtml(markdown: str) -> str:
+def render_markdown_xhtml(markdown: str, *, math: bool = False) -> str:
     """Convert the supported Markdown subset into semantic XHTML."""
     lines = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     output: list[str] = []
@@ -122,7 +140,7 @@ def render_markdown_xhtml(markdown: str) -> str:
         text = " ".join(part.strip() for part in paragraph if part.strip())
         paragraph.clear()
         if text:
-            output.append(f"<p>{_inline_html(text)}</p>")
+            output.append(f"<p>{_inline_html(text, math=math)}</p>")
 
     index = 0
     while index < len(lines):
@@ -131,6 +149,25 @@ def render_markdown_xhtml(markdown: str) -> str:
         if not stripped:
             flush_paragraph()
             index += 1
+            continue
+
+        if math and stripped.startswith("$$"):
+            flush_paragraph()
+            if len(stripped) > 2 and stripped.endswith("$$"):
+                expression = stripped[2:-2].strip()
+                index += 1
+            else:
+                expression_lines: list[str] = []
+                index += 1
+                while index < len(lines):
+                    candidate = lines[index].strip()
+                    index += 1
+                    if candidate.endswith("$$"):
+                        expression_lines.append(candidate[:-2])
+                        break
+                    expression_lines.append(candidate)
+                expression = "\n".join(expression_lines).strip()
+            output.append(f'<div class="math-block">{html.escape(expression)}</div>')
             continue
 
         fence = _FENCE_RE.match(stripped)
@@ -160,7 +197,9 @@ def render_markdown_xhtml(markdown: str) -> str:
         if heading:
             flush_paragraph()
             level = len(heading.group(1))
-            output.append(f"<h{level}>{_inline_html(heading.group(2))}</h{level}>")
+            output.append(
+                f"<h{level}>{_inline_html(heading.group(2), math=math)}</h{level}>"
+            )
             index += 1
             continue
 
@@ -176,7 +215,7 @@ def render_markdown_xhtml(markdown: str) -> str:
             while index < len(lines) and lines[index].strip().startswith("|"):
                 rows.append(_table_cells(lines[index].strip()))
                 index += 1
-            output.append(_table_html(header, rows))
+            output.append(_table_html(header, rows, math=math))
             continue
 
         list_match = _LIST_RE.match(stripped)
@@ -188,7 +227,7 @@ def render_markdown_xhtml(markdown: str) -> str:
                 item_match = _LIST_RE.match(lines[index].strip())
                 if item_match is None:
                     break
-                items.append(f"<li>{_inline_html(item_match.group(2))}</li>")
+                items.append(f"<li>{_inline_html(item_match.group(2), math=math)}</li>")
                 index += 1
             tag = "ol" if ordered else "ul"
             output.append(f"<{tag}>" + "".join(items) + f"</{tag}>")
@@ -201,7 +240,8 @@ def render_markdown_xhtml(markdown: str) -> str:
                 quoted.append(lines[index].strip().lstrip(">").strip())
                 index += 1
             output.append(
-                f"<blockquote><p>{_inline_html(' '.join(quoted))}</p></blockquote>"
+                f"<blockquote><p>{_inline_html(' '.join(quoted), math=math)}"
+                "</p></blockquote>"
             )
             continue
 
