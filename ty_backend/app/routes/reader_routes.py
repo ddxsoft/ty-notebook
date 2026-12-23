@@ -569,32 +569,47 @@ async def list_reader_items(
     await check_permission(
         session, user, search_space_id, Permission.DOCUMENTS_READ.value, _READ_MESSAGE
     )
-    statement = select(ReaderItem).where(ReaderItem.search_space_id == search_space_id)
+    conditions = [ReaderItem.search_space_id == search_space_id]
     filter_value = _source_filter_value(source_type, source)
     if filter_value:
         if filter_value == "local":
-            statement = statement.where(ReaderItem.source_type != "zenkb")
+            conditions.append(ReaderItem.source_type != "zenkb")
         else:
-            statement = statement.where(ReaderItem.source_type == filter_value)
+            conditions.append(ReaderItem.source_type == filter_value)
     normalized_kind = (kind or "").strip().lower()
     if normalized_kind and normalized_kind != "all":
-        statement = statement.where(ReaderItem.kind == normalized_kind)
+        conditions.append(ReaderItem.kind == normalized_kind)
     normalized_query = (query or "").strip()
     if normalized_query:
         pattern = f"%{normalized_query}%"
-        statement = statement.where(
+        conditions.append(
             or_(ReaderItem.title.ilike(pattern), ReaderItem.author.ilike(pattern))
         )
-    statement = statement.order_by(ReaderItem.updated_at.desc(), ReaderItem.id.desc())
-    result = await session.execute(statement)
-    all_items = list(result.scalars().all())
-    progress_by_item = await _progress_for_items(
-        session, user.id, [item.id for item in all_items]
-    )
+
+    count_statement = select(func.count(ReaderItem.id)).where(*conditions)
+    page_statement = select(ReaderItem).where(*conditions)
     if recent:
-        all_items = [item for item in all_items if item.id in progress_by_item]
-    total = len(all_items)
-    page_items = all_items[offset : offset + limit]
+        progress_join = and_(
+            ReadingProgress.reader_item_id == ReaderItem.id,
+            ReadingProgress.user_id == user.id,
+        )
+        count_statement = count_statement.join(ReadingProgress, progress_join)
+        page_statement = page_statement.join(ReadingProgress, progress_join).order_by(
+            ReadingProgress.last_read_at.desc(), ReaderItem.id.desc()
+        )
+    else:
+        page_statement = page_statement.order_by(
+            ReaderItem.updated_at.desc(), ReaderItem.id.desc()
+        )
+
+    page_statement = page_statement.offset(offset).limit(limit)
+    count_result = await session.execute(count_statement)
+    total = int(count_result.scalar() or 0)
+    result = await session.execute(page_statement)
+    page_items = list(result.scalars().all())
+    progress_by_item = await _progress_for_items(
+        session, user.id, [item.id for item in page_items]
+    )
 
     chapter_ids = [
         progress.last_chapter_id

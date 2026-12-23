@@ -96,18 +96,16 @@ class DeepLTranslationProvider(TranslationProvider):
         return payload
 
     async def translate_once(self, req: TranslationRequest) -> TranslationResult:
+        client = self._get_http_client(self.timeout)
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, trust_env=False
-            ) as client:
-                response = await client.post(
-                    self.endpoint,
-                    headers={
-                        "Authorization": f"DeepL-Auth-Key {self.api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=self._payload(req),
-                )
+            response = await client.post(
+                self.endpoint,
+                headers={
+                    "Authorization": f"DeepL-Auth-Key {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=self._payload(req),
+            )
         except httpx.TimeoutException as exc:
             raise TranslationTimeoutError(f"DeepL request timed out: {exc}") from exc
         except httpx.HTTPError as exc:

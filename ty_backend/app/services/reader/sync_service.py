@@ -252,6 +252,10 @@ def _restore_item_state(item: ReaderItem, state: dict[str, Any]) -> None:
         setattr(item, attribute, value)
 
 
+def _normalize_chapter_title(title: Any) -> str:
+    return " ".join(str(title or "").strip().casefold().split())
+
+
 def _restore_progress_state(snapshots: list[_ProgressSnapshot]) -> None:
     for snapshot in snapshots:
         snapshot.progress.last_chapter_id = snapshot.last_chapter_id
@@ -287,6 +291,14 @@ async def sync_reader_item_revision(
     old_chapter_keys = {
         chapter.id: str(chapter.chapter_key) for chapter in old_chapters
     }
+    old_chapter_titles = {
+        chapter.id: _normalize_chapter_title(chapter.title) for chapter in old_chapters
+    }
+    old_chapter_hashes: dict[int, set[str]] = {}
+    for block in old_blocks:
+        old_chapter_hashes.setdefault(block.chapter_id, set()).add(
+            str(block.content_hash)
+        )
     old_block_hashes = {block.id: str(block.content_hash) for block in old_blocks}
 
     try:
@@ -297,20 +309,26 @@ async def sync_reader_item_revision(
         new_chapters = await _load_chapters(session, item.id)
         new_blocks = await _load_blocks(session, item.id)
         new_chapter_by_key: dict[str, ReaderChapter] = {}
-        new_chapter_key_by_id: dict[int, str] = {}
+        new_chapter_by_title: dict[str, list[ReaderChapter]] = {}
+        new_chapter_hashes: dict[int, set[str]] = {}
         for chapter in new_chapters:
             chapter_key = str(chapter.chapter_key)
             new_chapter_by_key.setdefault(chapter_key, chapter)
-            new_chapter_key_by_id[chapter.id] = chapter_key
+            normalized_title = _normalize_chapter_title(chapter.title)
+            if normalized_title:
+                new_chapter_by_title.setdefault(normalized_title, []).append(chapter)
 
-        new_pair_to_block_id: dict[tuple[str, str], int] = {}
+        new_chapter_block_by_hash: dict[tuple[int, str], int] = {}
         new_hash_to_block_id: dict[str, int] = {}
+        new_block_chapter_by_id: dict[int, int] = {}
         for block in new_blocks:
             content_hash = str(block.content_hash)
             new_hash_to_block_id.setdefault(content_hash, block.id)
-            chapter_key = new_chapter_key_by_id.get(block.chapter_id)
-            if chapter_key is not None:
-                new_pair_to_block_id.setdefault((chapter_key, content_hash), block.id)
+            new_block_chapter_by_id[block.id] = block.chapter_id
+            new_chapter_block_by_hash.setdefault(
+                (block.chapter_id, content_hash), block.id
+            )
+            new_chapter_hashes.setdefault(block.chapter_id, set()).add(content_hash)
 
         translations_by_hash: dict[str, list[_TranslationSnapshot]] = {}
         for snapshot in translation_snapshots:
@@ -337,14 +355,61 @@ async def sync_reader_item_revision(
             session.add_all(inherited_rows)
             await session.flush()
 
+        chapter_id_map: dict[int, int | None] = {}
+
         def remap_chapter_id(old_chapter_id: Any) -> int | None:
             if old_chapter_id is None:
                 return None
-            chapter_key = old_chapter_keys.get(old_chapter_id)
-            if chapter_key is None:
-                return None
-            chapter = new_chapter_by_key.get(chapter_key)
-            return chapter.id if chapter is not None else None
+            if old_chapter_id in chapter_id_map:
+                return chapter_id_map[old_chapter_id]
+            old_key = old_chapter_keys.get(old_chapter_id)
+            old_title = old_chapter_titles.get(old_chapter_id, "")
+            old_hashes = old_chapter_hashes.get(old_chapter_id, set())
+
+            mapped: int | None = None
+            if old_hashes:
+                best_chapter: ReaderChapter | None = None
+                best_rank: tuple[int, int, int, int] = (0, 0, 0, 0)
+                for candidate in new_chapters:
+                    overlap = len(
+                        old_hashes & new_chapter_hashes.get(candidate.id, set())
+                    )
+                    if overlap <= 0:
+                        continue
+                    title_match = int(
+                        bool(old_title)
+                        and _normalize_chapter_title(candidate.title) == old_title
+                    )
+                    key_match = int(
+                        old_key is not None and str(candidate.chapter_key) == old_key
+                    )
+                    rank = (overlap, title_match, key_match, -candidate.order_index)
+                    if best_chapter is None or rank > best_rank:
+                        best_chapter = candidate
+                        best_rank = rank
+                if best_chapter is not None:
+                    mapped = best_chapter.id
+
+            if mapped is None and old_title:
+                title_matches = new_chapter_by_title.get(old_title, [])
+                if title_matches:
+                    chosen = next(
+                        (
+                            chapter
+                            for chapter in title_matches
+                            if old_key is not None
+                            and str(chapter.chapter_key) == old_key
+                        ),
+                        title_matches[0],
+                    )
+                    mapped = chosen.id
+
+            if mapped is None and old_key is not None:
+                chapter = new_chapter_by_key.get(old_key)
+                mapped = chapter.id if chapter is not None else None
+
+            chapter_id_map[old_chapter_id] = mapped
+            return mapped
 
         def remap_block_id(
             old_block_id: Any, mapped_chapter_id: int | None
@@ -354,43 +419,57 @@ async def sync_reader_item_revision(
             content_hash = old_block_hashes.get(old_block_id)
             if content_hash is None:
                 return None
-            mapped_chapter_key = (
-                new_chapter_key_by_id.get(mapped_chapter_id)
-                if mapped_chapter_id is not None
-                else None
-            )
-            if mapped_chapter_key is not None:
-                paired = new_pair_to_block_id.get((mapped_chapter_key, content_hash))
+            if mapped_chapter_id is not None:
+                paired = new_chapter_block_by_hash.get(
+                    (mapped_chapter_id, content_hash)
+                )
                 if paired is not None:
                     return paired
             return new_hash_to_block_id.get(content_hash)
 
         for progress in progress_rows:
-            mapped_chapter_id = remap_chapter_id(progress.last_chapter_id)
-            progress.last_chapter_id = mapped_chapter_id
-            progress.last_block_id = remap_block_id(
-                progress.last_block_id, mapped_chapter_id
+            candidate_chapter_id = remap_chapter_id(progress.last_chapter_id)
+            mapped_block_id = remap_block_id(
+                progress.last_block_id, candidate_chapter_id
             )
+            mapped_chapter_id = (
+                new_block_chapter_by_id.get(mapped_block_id, candidate_chapter_id)
+                if mapped_block_id is not None
+                else candidate_chapter_id
+            )
+            progress.last_chapter_id = mapped_chapter_id
+            progress.last_block_id = mapped_block_id
             remapped_bookmarks: list[dict[str, Any]] = []
             for raw_bookmark in progress.bookmarks or []:
                 if not isinstance(raw_bookmark, dict):
                     continue
                 bookmark = copy.deepcopy(raw_bookmark)
-                if "chapter_id" in bookmark:
-                    mapped_bookmark_chapter = remap_chapter_id(
-                        bookmark.get("chapter_id")
+                has_chapter = "chapter_id" in bookmark
+                has_block = "block_id" in bookmark
+                candidate_bookmark_chapter = (
+                    remap_chapter_id(bookmark.get("chapter_id"))
+                    if has_chapter
+                    else mapped_chapter_id
+                )
+                mapped_bookmark_block = (
+                    remap_block_id(bookmark.get("block_id"), candidate_bookmark_chapter)
+                    if has_block
+                    else None
+                )
+                if has_block and mapped_bookmark_block is None:
+                    continue
+                resolved_bookmark_chapter = (
+                    new_block_chapter_by_id.get(
+                        mapped_bookmark_block, candidate_bookmark_chapter
                     )
-                    if mapped_bookmark_chapter is None:
+                    if mapped_bookmark_block is not None
+                    else candidate_bookmark_chapter
+                )
+                if has_chapter:
+                    if resolved_bookmark_chapter is None:
                         continue
-                    bookmark["chapter_id"] = mapped_bookmark_chapter
-                else:
-                    mapped_bookmark_chapter = mapped_chapter_id
-                if "block_id" in bookmark:
-                    mapped_bookmark_block = remap_block_id(
-                        bookmark.get("block_id"), mapped_bookmark_chapter
-                    )
-                    if mapped_bookmark_block is None:
-                        continue
+                    bookmark["chapter_id"] = resolved_bookmark_chapter
+                if has_block:
                     bookmark["block_id"] = mapped_bookmark_block
                 remapped_bookmarks.append(bookmark)
             progress.bookmarks = remapped_bookmarks

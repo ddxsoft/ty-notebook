@@ -1,0 +1,18 @@
+# Local SDD scratch: task briefs, per-task reports, review snapshots
+.superpowers/
+
+# The Next.js frontend is its own git repository (ty_web/.git)
+ty_web/
+
+# Local temporary PostgreSQL instance used for migration/E2E verification
+.pgtest/
+
+# Local caches
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+
+# Local logs and OS noise
+*.log
+.DS_Store
+Thumbs.db

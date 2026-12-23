@@ -94,16 +94,26 @@ async def create_podcast_transcript(
     return {"podcast_transcript": podcast_transcript.podcast_transcripts}
 
 
+def _detect_kokoro_lang_code(entries: list[Any]) -> str:
+    """Detect whether podcast transcript entries are predominantly Chinese."""
+    cjk_count = 0
+    latin_count = 0
+    for entry in entries:
+        dialog = (
+            entry.dialog if hasattr(entry, "dialog") else str(entry.get("dialog", ""))
+        )
+        for ch in dialog:
+            if "\u4e00" <= ch <= "\u9fff":
+                cjk_count += 1
+            elif ch.isascii() and ch.isalpha():
+                latin_count += 1
+    return "z" if cjk_count > 0 and cjk_count * 2 >= latin_count else "a"
+
+
 async def create_merged_podcast_audio(
     state: State, config: RunnableConfig
 ) -> dict[str, Any]:
     """Generate audio for each transcript and merge them into a single podcast file."""
-
-    # configuration = Configuration.from_runnable_config(config)
-
-    starting_transcript = PodcastTranscriptEntry(
-        speaker_id=1, dialog="Welcome to Taiyi Podcast."
-    )
 
     transcript = state.podcast_transcript
 
@@ -114,6 +124,13 @@ async def create_merged_podcast_audio(
     else:
         transcript_entries = transcript
 
+    lang_code = _detect_kokoro_lang_code(transcript_entries)
+    starting_transcript = PodcastTranscriptEntry(
+        speaker_id=1,
+        dialog="欢迎收听太一播客。"
+        if lang_code == "z"
+        else "Welcome to Taiyi Podcast.",
+    )
     merged_transcript = [starting_transcript, *transcript_entries]
 
     # Create a temporary directory for audio files
@@ -124,6 +141,15 @@ async def create_merged_podcast_audio(
     session_id = str(uuid.uuid4())
     output_path = f"podcasts/{session_id}_podcast.mp3"
     os.makedirs("podcasts", exist_ok=True)
+
+    if app_config.TTS_SERVICE != "local/kokoro":
+        raise RuntimeError(
+            "External TTS is not supported. Use TTS_SERVICE=local/kokoro."
+        )
+
+    # Pre-initialize Kokoro TTS once before synthesizing segments to avoid
+    # concurrent model downloads/initializations.
+    kokoro_service = await get_kokoro_tts_service(lang_code=lang_code)
 
     # Generate audio for each transcript segment
     audio_files = []
@@ -137,30 +163,17 @@ async def create_merged_podcast_audio(
             speaker_id = segment.get("speaker_id", 0)
             dialog = segment.get("dialog", "")
 
-        # Select voice based on speaker_id
-        voice = get_voice_for_provider(app_config.TTS_SERVICE, speaker_id)
-
-        # Generate a unique filename for this segment
-        if app_config.TTS_SERVICE == "local/kokoro":
-            # Kokoro generates WAV files
-            filename = f"{temp_dir}/{session_id}_{index}.wav"
-        else:
-            # Other services generate MP3 files
-            filename = f"{temp_dir}/{session_id}_{index}.mp3"
+        # Select voice based on speaker_id and detected language
+        voice = get_voice_for_provider(
+            app_config.TTS_SERVICE, speaker_id, lang_code=lang_code
+        )
+        filename = f"{temp_dir}/{session_id}_{index}.wav"
 
         try:
-            if app_config.TTS_SERVICE == "local/kokoro":
-                # Use Kokoro TTS service
-                kokoro_service = await get_kokoro_tts_service(
-                    lang_code="a"
-                )  # American English
-                audio_path = await kokoro_service.generate_speech(
-                    text=dialog, voice=voice, speed=1.0, output_path=filename
-                )
-                return audio_path
-            raise RuntimeError(
-                "External TTS is not supported. Use TTS_SERVICE=local/kokoro."
+            audio_path = await kokoro_service.generate_speech(
+                text=dialog, voice=voice, speed=1.0, output_path=filename
             )
+            return audio_path
         except Exception as e:
             print(f"Error generating speech for segment {index}: {e!s}")
             raise

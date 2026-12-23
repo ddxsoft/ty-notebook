@@ -10,7 +10,7 @@ from pathlib import Path
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -195,19 +195,13 @@ async def stream_podcast(
         if not file_path or not os.path.isfile(file_path):
             raise HTTPException(status_code=404, detail="Podcast audio file not found")
 
-        # Define a generator function to stream the file
-        def iterfile():
-            with open(file_path, mode="rb") as file_like:
-                yield from file_like
-
-        # Return a streaming response with appropriate headers
-        return StreamingResponse(
-            iterfile(),
+        # FileResponse natively supports HTTP Range requests (206 Partial Content),
+        # Content-Length, Accept-Ranges: bytes, and ETag/Last-Modified.
+        return FileResponse(
+            path=file_path,
             media_type="audio/mpeg",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Disposition": f"inline; filename={Path(file_path).name}",
-            },
+            filename=Path(file_path).name,
+            content_disposition_type="inline",
         )
 
     except HTTPException as he:

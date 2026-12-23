@@ -10,6 +10,7 @@ from app.db import (
     Chunk,
     Document,
     Permission,
+    ReaderItem,
     SearchSpace,
     SearchSpaceMembership,
     User,
@@ -734,6 +735,16 @@ async def delete_document(
             Permission.DOCUMENTS_DELETE.value,
             "You don't have permission to delete documents in this search space",
         )
+
+        reader_result = await session.execute(
+            select(ReaderItem).where(
+                ReaderItem.search_space_id == document.search_space_id,
+                ReaderItem.source_type == "local_document",
+                ReaderItem.source_id == str(document.id),
+            )
+        )
+        for reader_item in reader_result.scalars().all():
+            await session.delete(reader_item)
 
         await session.delete(document)
         await session.commit()

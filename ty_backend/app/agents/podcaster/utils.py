@@ -1,16 +1,25 @@
-def get_voice_for_provider(provider: str, speaker_id: int) -> dict | str:
+def get_voice_for_provider(
+    provider: str, speaker_id: int, lang_code: str = "a"
+) -> dict | str:
     """
     Get the appropriate voice configuration based on the TTS provider and speaker ID.
 
     Args:
-        provider: The TTS provider (e.g., "openai/tts-1", "vertex_ai/test")
+        provider: The TTS provider (e.g., "local/kokoro", "openai/tts-1")
         speaker_id: The ID of the speaker (0-5)
+        lang_code: Language code for local/kokoro ("z" for Mandarin Chinese, "a" for English)
 
     Returns:
-        Voice configuration - string for OpenAI, dict for Vertex AI
+        Voice configuration - string for Kokoro/OpenAI, dict for Vertex AI
     """
     if provider == "local/kokoro":
         # Kokoro voice mapping - https://huggingface.co/hexgrad/Kokoro-82M/tree/main/voices
+        if lang_code == "z":
+            zh_voices = {
+                0: "zm_yunxi",
+                1: "zf_xiaoxiao",
+            }
+            return zh_voices.get(speaker_id, "zf_xiaobei")
         kokoro_voices = {
             0: "am_adam",  # Default/intro voice
             1: "af_bella",  # First speaker

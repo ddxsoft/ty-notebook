@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import logging
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,9 @@ logger = logging.getLogger(__name__)
 _ORIGINAL_PDF_READER = pypdf.PdfReader
 # Kept as a module attribute so tests/callers can substitute a reader factory.
 PdfReader = _ORIGINAL_PDF_READER
+_PDF_READER_CACHE: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_PDF_READER_CACHE", default=None
+)
 
 _MD_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _CHAPTER_RE = re.compile(r"^chapter\s+(?:\d+|[ivxlcdm]+)\b(.*)$", re.IGNORECASE)
@@ -45,10 +49,17 @@ _REFERENCES_RE = re.compile(r"\b(?:references|bibliography)\b|参考文献", re.
 
 
 def _pdf_reader(path: str | Path) -> Any:
+    key = str(path)
+    cache = _PDF_READER_CACHE.get()
+    if cache is not None and key in cache:
+        return cache[key]
     reader_cls = PdfReader
     if reader_cls is _ORIGINAL_PDF_READER:
         reader_cls = pypdf.PdfReader
-    return reader_cls(str(path))
+    reader = reader_cls(key)
+    if cache is not None:
+        cache[key] = reader
+    return reader
 
 
 def _extract_pdf_outline(file_path: str | Path) -> list[tuple[str, int, int]]:
@@ -592,6 +603,14 @@ def parse_pdf(file_path: str | Path) -> ParsedBook:
     """Parse a PDF preserving Docling formulas/tables and native outline pages."""
 
     path = Path(file_path)
+    cache_token = _PDF_READER_CACHE.set({})
+    try:
+        return _parse_pdf_cached(path)
+    finally:
+        _PDF_READER_CACHE.reset(cache_token)
+
+
+def _parse_pdf_cached(path: Path) -> ParsedBook:
     outline = _extract_pdf_outline(path)
     raw_pages = _extract_pdf_markdown_pages(path)
     if isinstance(raw_pages, dict):

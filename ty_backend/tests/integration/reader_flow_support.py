@@ -323,6 +323,18 @@ class ReaderFlowSession:
                 obj for obj in values if self._matches(statement.whereclause, obj)
             ]
         values = self._ordered(values, statement._order_by_clauses)
+        if (
+            len(raw_columns) == 1
+            and type(raw_columns[0]).__name__ == "count"
+            and getattr(raw_columns[0], "name", "").lower() == "count"
+        ):
+            return QueryResult(scalars=[len(values)], rows=[(len(values),)])
+        offset_val = getattr(statement, "_offset", None)
+        limit_val = getattr(statement, "_limit", None)
+        if isinstance(offset_val, int) and offset_val > 0:
+            values = values[offset_val:]
+        if isinstance(limit_val, int) and limit_val >= 0:
+            values = values[:limit_val]
         is_full_model = (
             len(descriptions) == 1
             and descriptions[0].get("expr") is model

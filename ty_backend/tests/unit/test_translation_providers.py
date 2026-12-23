@@ -222,3 +222,18 @@ def test_prompts_inject_style_glossary_and_context_without_leaking_placeholders(
     assert "流畅" in prompts["standard"]
     # Protected material must never be emitted as real prompt content.
     assert "无泄漏" not in prompts["standard"]
+
+
+async def test_openai_provider_reuses_pooled_client_and_closes():
+    provider = OpenAICompatibleTranslationProvider(
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen2.5:14b",
+        api_key="ollama",
+    )
+    first = provider._get_http_client(provider.timeout)
+    second = provider._get_http_client(provider.timeout)
+    assert first is second
+    assert not first.is_closed
+    await provider.aclose()
+    assert first.is_closed
+    assert provider._http_client is None

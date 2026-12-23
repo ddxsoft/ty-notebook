@@ -90,16 +90,14 @@ class AnthropicTranslationProvider(TranslationProvider):
         )
 
     async def translate_stream(self, req: TranslationRequest) -> AsyncIterator[str]:
+        client = self._get_http_client(self.timeout)
         try:
-            async with (
-                httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client,
-                client.stream(
-                    "POST",
-                    self.endpoint,
-                    headers=self._headers(),
-                    json=self._payload(req, stream=True),
-                ) as response,
-            ):
+            async with client.stream(
+                "POST",
+                self.endpoint,
+                headers=self._headers(),
+                json=self._payload(req, stream=True),
+            ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")
                     self._raise_for_status(response.status_code, body)
@@ -137,15 +135,13 @@ class AnthropicTranslationProvider(TranslationProvider):
             raise TranslationProviderError(f"Anthropic request failed: {exc}") from exc
 
     async def translate_once(self, req: TranslationRequest) -> TranslationResult:
+        client = self._get_http_client(self.timeout)
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, trust_env=False
-            ) as client:
-                response = await client.post(
-                    self.endpoint,
-                    headers=self._headers(),
-                    json=self._payload(req, stream=False),
-                )
+            response = await client.post(
+                self.endpoint,
+                headers=self._headers(),
+                json=self._payload(req, stream=False),
+            )
         except httpx.TimeoutException as exc:
             raise TranslationTimeoutError(
                 f"Anthropic request timed out: {exc}"

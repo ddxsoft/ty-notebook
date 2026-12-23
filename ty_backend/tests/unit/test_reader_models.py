@@ -96,12 +96,14 @@ def test_reader_foreign_keys_cascade_on_delete():
         ("reader_glossary_terms", "reader_item_id"): "reader_items.id",
         ("translation_jobs", "search_space_id"): "searchspaces.id",
         ("translation_jobs", "reader_item_id"): "reader_items.id",
-        ("translation_jobs", "chapter_id"): "reader_chapters.id",
     }
     for (table_name, column_name), target in expected.items():
         foreign_key = _foreign_key(table_name, column_name)
         assert foreign_key.target_fullname == target
         assert foreign_key.ondelete == "CASCADE", (table_name, column_name)
+    chapter_fk = _foreign_key("translation_jobs", "chapter_id")
+    assert chapter_fk.target_fullname == "reader_chapters.id"
+    assert chapter_fk.ondelete == "SET NULL"
     assert db.Base.metadata.tables["reader_chapters"].c.parent_id.nullable is True
 
 
@@ -161,6 +163,18 @@ def test_reader_migration_is_importable_and_chained_to_m1_head():
     assert module.down_revision == "b7c8d9e0f1a2"
     assert callable(module.upgrade)
     assert callable(module.downgrade)
+
+    fk_migration_path = (
+        MIGRATION_PATH.parent / "d9e0f1a2b3c4_set_null_translation_jobs_chapter_fk.py"
+    )
+    spec = importlib.util.spec_from_file_location("m4_fk_migration", fk_migration_path)
+    assert spec is not None and spec.loader is not None
+    fk_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fk_module)
+    assert fk_module.revision == "d9e0f1a2b3c4"
+    assert fk_module.down_revision == "c8d9e0f1a2b3"
+    assert callable(fk_module.upgrade)
+    assert callable(fk_module.downgrade)
 
 
 def test_reader_config_defaults_and_clamping(monkeypatch):

@@ -432,3 +432,38 @@ def test_persist_parsed_book_writes_chapters_and_blocks_atomically():
     assert failed_session.rolled_back == 1
     assert failed_session.committed == 0
     assert failed_item.parse_status == "parsing"
+
+
+def test_parse_pdf_reuses_single_pdf_reader_instance(monkeypatch):
+    from app.services.reader import pdf_parser
+
+    open_calls = 0
+
+    class FakePage:
+        def __init__(self, text):
+            self._text = text
+
+        def extract_text(self):
+            return self._text
+
+    class FakeReader:
+        outline = []
+        metadata = SimpleNamespace(title="Pooled PDF", author="Dr. Test")
+        pages = [FakePage("# Abstract\n\nSingle open paragraph.")]
+
+    def open_reader(path):
+        nonlocal open_calls
+        open_calls += 1
+        return FakeReader()
+
+    monkeypatch.setattr(pdf_parser, "PdfReader", open_reader)
+    monkeypatch.setattr(
+        pdf_parser,
+        "DoclingService",
+        lambda: (_ for _ in ()).throw(RuntimeError("docling disabled")),
+    )
+
+    parsed = pdf_parser.parse_pdf("single-open.pdf")
+    assert open_calls == 1
+    assert parsed.title == "Pooled PDF"
+    assert parsed.author == "Dr. Test"

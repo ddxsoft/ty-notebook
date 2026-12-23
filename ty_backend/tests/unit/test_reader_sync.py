@@ -670,6 +670,80 @@ async def test_sync_remaps_reading_progress_and_bookmarks():
     assert remapped.bookmarks[1]["block_id"] == new_by_text[text_second].id
 
 
+@pytest.mark.asyncio
+async def test_sync_remaps_progress_and_bookmarks_when_chapter_inserted_at_start():
+    from app.services.reader.sync_service import sync_reader_item_revision
+
+    text_intro = "Introduction paragraph unchanged."
+    text_methods = "Methods paragraph unchanged."
+    old_intro = _chapter(201, key="ch-1", title="Introduction", order_index=0)
+    old_methods = _chapter(202, key="ch-2", title="Methods", order_index=1)
+    old_block_intro = _block(301, 201, text_intro, order_index=0)
+    old_block_methods = _block(302, 202, text_methods, order_index=0)
+    progress = ReadingProgress(
+        id=401,
+        user_id=USER_ID,
+        reader_item_id=10,
+        last_chapter_id=202,
+        last_block_id=302,
+        progress_percent=70.0,
+        bookmarks=[
+            {
+                "chapter_id": 201,
+                "block_id": 301,
+                "label": "Intro note",
+                "note": "",
+                "created_at": "2026-12-21T10:00:00Z",
+            }
+        ],
+        view_prefs={},
+    )
+    item = _item(total_chapters=2, total_blocks=2)
+    session = InMemoryReaderSession(
+        items=[item],
+        chapters=[old_intro, old_methods],
+        blocks=[old_block_intro, old_block_methods],
+        progresses=[progress],
+    )
+    # New revision inserts a Preface at ch-1, shifting all chapter_keys by +1.
+    parsed = ParsedBook(
+        title="Updated Title",
+        kind="book",
+        format="zenkb_text",
+        source_lang="en",
+        chapters=[
+            ParsedChapter(
+                "ch-1",
+                "Preface",
+                1,
+                blocks=[ParsedBlock("paragraph", "Brand new preface.")],
+            ),
+            ParsedChapter(
+                "ch-2",
+                "Introduction",
+                1,
+                blocks=[ParsedBlock("paragraph", text_intro)],
+            ),
+            ParsedChapter(
+                "ch-3",
+                "Methods",
+                1,
+                blocks=[ParsedBlock("paragraph", text_methods)],
+            ),
+        ],
+    )
+
+    await sync_reader_item_revision(session, item, parsed, "rev-2")
+
+    new_by_title = {chapter.title: chapter for chapter in session.chapters}
+    new_by_text = {block.source_text: block for block in session.blocks}
+    remapped = session.progresses[0]
+    assert remapped.last_chapter_id == new_by_title["Methods"].id
+    assert remapped.last_block_id == new_by_text[text_methods].id
+    assert remapped.bookmarks[0]["chapter_id"] == new_by_title["Introduction"].id
+    assert remapped.bookmarks[0]["block_id"] == new_by_text[text_intro].id
+
+
 def _reader_app(session, check_permission):
     from app.routes.reader_routes import reader_router
 

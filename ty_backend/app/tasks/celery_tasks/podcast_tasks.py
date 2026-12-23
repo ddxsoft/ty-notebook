@@ -60,7 +60,12 @@ def _clear_active_podcast_redis_key(search_space_id: int) -> None:
         logger.warning(f"Could not clear active podcast key: {e}")
 
 
-@celery_app.task(name="generate_content_podcast", bind=True)
+@celery_app.task(
+    name="generate_content_podcast",
+    bind=True,
+    soft_time_limit=600,
+    time_limit=660,
+)
 def generate_content_podcast_task(
     self,
     source_content: str,
@@ -114,6 +119,18 @@ async def _generate_content_podcast(
 ) -> dict:
     """Generate content-based podcast with new session."""
     async with get_celery_session_maker()() as session:
+        # Insert placeholder record immediately so the Podcasts page shows it
+        # under "处理中" while generation is running in the background.
+        podcast = Podcast(
+            title=podcast_title,
+            podcast_transcript=[],
+            file_location="",
+            search_space_id=search_space_id,
+        )
+        session.add(podcast)
+        await session.commit()
+        await session.refresh(podcast)
+
         try:
             # Configure the podcaster graph
             graph_config = {
@@ -152,14 +169,9 @@ async def _generate_content_podcast(
                         }
                     )
 
-            # Save podcast to database
-            podcast = Podcast(
-                title=podcast_title,
-                podcast_transcript=serializable_transcript,
-                file_location=file_path,
-                search_space_id=search_space_id,
-            )
-            session.add(podcast)
+            # Update placeholder podcast record with generated transcript and audio
+            podcast.podcast_transcript = serializable_transcript
+            podcast.file_location = file_path
             await session.commit()
             await session.refresh(podcast)
 
@@ -175,4 +187,17 @@ async def _generate_content_podcast(
         except Exception as e:
             logger.error(f"Error in _generate_content_podcast: {e!s}")
             await session.rollback()
+            try:
+                stale_placeholder = await session.get(Podcast, podcast.id)
+                if (
+                    stale_placeholder is not None
+                    and not stale_placeholder.file_location
+                ):
+                    await session.delete(stale_placeholder)
+                    await session.commit()
+            except Exception as cleanup_error:
+                logger.warning(
+                    f"Failed to clean up placeholder podcast {podcast.id}: {cleanup_error}"
+                )
+                await session.rollback()
             raise

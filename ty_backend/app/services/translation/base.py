@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+
+import httpx
 
 
 class TranslationError(Exception):
@@ -57,6 +60,40 @@ class TranslationProvider(ABC):
     provider_name: str = "unknown"
     model_name: str = ""
     placeholder_mode: str = "llm"
+
+    _http_client: httpx.AsyncClient | None = None
+    _http_client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_http_client(self, timeout: float = 120.0) -> httpx.AsyncClient:
+        """Return a pooled AsyncClient bound to the current event loop."""
+        loop = asyncio.get_running_loop()
+        client = getattr(self, "_http_client", None)
+        client_loop = getattr(self, "_http_client_loop", None)
+        if client is not None and not client.is_closed and client_loop is loop:
+            return client
+        client = httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        self._http_client = client
+        self._http_client_loop = loop
+        return client
+
+    async def aclose(self) -> None:
+        """Close any pooled HTTP connections held by this provider."""
+        client = getattr(self, "_http_client", None)
+        client_loop = getattr(self, "_http_client_loop", None)
+        self._http_client = None
+        self._http_client_loop = None
+        if client is None or client.is_closed:
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if client_loop is None or client_loop is running_loop:
+            await client.aclose()
 
     @abstractmethod
     async def translate_stream(self, req: TranslationRequest) -> AsyncIterator[str]:

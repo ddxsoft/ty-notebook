@@ -271,6 +271,7 @@ async def _run_translation_job(
     if job.status in {"completed", "failed"}:
         return True
 
+    owned_provider = provider is None
     try:
         job.status = "running"
         job.error_message = None
@@ -405,6 +406,11 @@ async def _run_translation_job(
                 "Could not persist failed status for translation job %s", job_id
             )
         return False
+    finally:
+        if owned_provider and provider is not None:
+            aclose = getattr(provider, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
 
 async def _translate_reader_item_async(

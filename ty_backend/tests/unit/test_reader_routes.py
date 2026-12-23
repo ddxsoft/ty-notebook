@@ -843,6 +843,31 @@ async def test_import_url_schedules_kb_indexing_when_requested():
     queued_path.unlink(missing_ok=True)
 
 
+async def test_list_reader_items_pushes_count_offset_limit_to_sql():
+    item = _item(id=42, title="Paginated Book")
+    session = FakeSession(
+        results=[
+            _Result(scalar=15),
+            _Result(scalars=[item]),
+            _Result(scalars=[]),
+        ]
+    )
+    response = await _request(
+        _reader_app(session),
+        "GET",
+        "/api/v1/reader/items",
+        params={"search_space_id": SPACE_ID, "offset": 5, "limit": 10},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 15
+    assert [entry["id"] for entry in body["items"]] == [42]
+    count_sql = str(session.statements[0]).lower()
+    page_sql = str(session.statements[1]).lower()
+    assert "count(" in count_sql
+    assert "limit" in page_sql and "offset" in page_sql
+
+
 async def test_zenkb_documents_hydrates_reader_id_and_progress_in_real_time(
     monkeypatch,
 ):

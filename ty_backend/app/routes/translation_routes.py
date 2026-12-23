@@ -199,6 +199,10 @@ async def translate_chapter_stream(
                     "error": "Translation stream terminated unexpectedly",
                 }
             )
+        finally:
+            aclose = getattr(provider, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
     return StreamingResponse(
         event_stream(),

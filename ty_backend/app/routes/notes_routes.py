@@ -10,7 +10,14 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import Document, DocumentType, Permission, User, get_async_session
+from app.db import (
+    Document,
+    DocumentType,
+    Permission,
+    ReaderItem,
+    User,
+    get_async_session,
+)
 from app.schemas import DocumentRead, PaginatedResponse
 from app.users import current_active_user
 from app.utils.rbac import check_permission
@@ -230,6 +237,16 @@ async def delete_note(
 
     if not document:
         raise HTTPException(status_code=404, detail="Note not found")
+
+    reader_result = await session.execute(
+        select(ReaderItem).where(
+            ReaderItem.search_space_id == document.search_space_id,
+            ReaderItem.source_type == "local_document",
+            ReaderItem.source_id == str(document.id),
+        )
+    )
+    for reader_item in reader_result.scalars().all():
+        await session.delete(reader_item)
 
     # Delete document (chunks will be cascade deleted)
     await session.delete(document)
