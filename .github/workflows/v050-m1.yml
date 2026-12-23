@@ -1,0 +1,71 @@
+name: v0.5.0 M1 database contracts
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "ty_backend/**"
+      - ".github/workflows/v050-m1.yml"
+  pull_request:
+    paths:
+      - "ty_backend/**"
+      - ".github/workflows/v050-m1.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: ty_backend
+
+jobs:
+  local:
+    name: local sqlite contracts
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      M1_TEST_PROFILE: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install locked dependencies
+        run: uv sync --locked --group dev
+      - name: Run local database tests
+        shell: pwsh
+        run: |
+          uv run --locked pytest tests/m1 -q -ra --ignore=tests/m1/test_server.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  server:
+    name: server postgres contracts
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      M1_TEST_PROFILE: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install locked dependencies
+        run: uv sync --locked --group dev
+      - name: Run server database tests in a one-shot instance
+        shell: pwsh
+        run: |
+          $backend = (Resolve-Path .venv/Scripts/python.exe).Path
+          $root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $job = @(
+            'run','--no-project','--python','3.12','--with','pixeltable-pgserver==0.7.2',
+            'python','tests/baseline_v050/pg_job.py',
+            '--backend-python',$backend,
+            '--work-root',$root
+          )
+          uv @job -- tests/m1/test_server.py -q -ra -k 'not missing_extension'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv @job --without-vector -- tests/m1/test_server.py -q -ra -k 'missing_extension'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv @job -- tests/m1/test_contract.py -q -ra
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
