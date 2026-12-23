@@ -267,11 +267,19 @@ def _book_type_label(book_type: str | None) -> str:
 
 
 def _resolve_style_guide(book: Book) -> dict[str, Any]:
-    override = book.style_guide if isinstance(book.style_guide, dict) else {}
+    raw_override = book.style_guide if isinstance(book.style_guide, dict) else {}
+    override = dict(raw_override)
+    for legacy_key, canonical_key in (
+        ("perspective", "pov"),
+        ("sample_paragraph", "sample_prose"),
+        ("custom_instruction", "custom_instructions"),
+    ):
+        if not override.get(canonical_key) and override.get(legacy_key):
+            override[canonical_key] = override[legacy_key]
     try:
         return merge_style_guide(book.book_type or "nonfiction", override)
     except ValueError:
-        return dict(override)
+        return override
 
 
 def _entity_chapter_ids(entity: BookEntity) -> set[int]:
@@ -530,20 +538,24 @@ def _build_blueprint(
         for index, beat in enumerate(beats, start=1):
             if isinstance(beat, dict):
                 title = _one_line(
-                    beat.get("title")
+                    beat.get("heading")
+                    or beat.get("title")
                     or beat.get("name")
                     or beat.get("summary")
                     or beat.get("beat")
                 )
                 detail = _one_line(
-                    beat.get("description")
+                    beat.get("goal")
+                    or beat.get("description")
                     or beat.get("brief")
-                    or beat.get("goal")
                     or beat.get("content")
                 )
+                status_tag = "[已完成]" if beat.get("done") else "[待写]"
                 text = title or detail
                 if title and detail and detail != title:
                     text = f"{title}:{detail}"
+                if text:
+                    text = f"{status_tag} {text}"
             else:
                 text = _one_line(beat)
             if text:

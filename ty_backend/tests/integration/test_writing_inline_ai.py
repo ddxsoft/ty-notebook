@@ -583,3 +583,48 @@ class _SessionContext:
 
     async def __aexit__(self, *exc):
         return False
+
+
+@pytest.mark.asyncio
+async def test_inline_edit_add_evidence_keeps_local_citation_keys_consistent(
+    session_maker,
+):
+    from app.services.writing import inline_ai_service
+
+    class _FakeLLM:
+        async def astream(self, messages):
+            yield SimpleNamespace(content="据实验表明性能提升 15%[citation:42]。")
+
+    fake_xml = (
+        "<document><id>42</id><title>实验报告</title>"
+        "<content>测试环境下吞吐提升 15%。</content></document>"
+    )
+
+    async with session_maker() as session:
+        book = await session.get(Book, 1)
+        chapter = await session.get(BookChapter, 1)
+        with (
+            patch.object(config, "ZENKB_ENABLED", False),
+            patch.object(inline_ai_service, "get_writing_llm", return_value=_FakeLLM()),
+            patch.object(
+                inline_ai_service,
+                "search_knowledge_base_async",
+                return_value=fake_xml,
+            ),
+        ):
+            events = [
+                event
+                async for event in inline_ai_service.stream_inline_edit(
+                    session,
+                    book=book,
+                    chapter=chapter,
+                    selected_text="性能有所提升。",
+                    action="add_evidence",
+                )
+            ]
+
+    cmap = dict(events).get("citation_map") or {}
+    done = dict(events).get("done") or {}
+    assert "42" in (cmap.get("citations") or {})
+    assert "42" in (done.get("citations") or {})
+    assert "zk-1" not in (done.get("citations") or {})

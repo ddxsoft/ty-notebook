@@ -15,9 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.new_chat.context import CitationRegistry
 from app.config import config
 from app.db import Book, BookChapter, Permission, User, get_async_session
+from app.services.writing.context_assembler import assemble_book_context
 from app.services.writing.inline_ai_service import (
     InlineEditAction,
     format_sse,
+    prepare_inline_edit_inputs,
     stream_inline_edit,
     stream_outline_suggest,
 )
@@ -144,15 +146,26 @@ async def inline_edit(
     """Stream one inline rewrite (7 actions) as SSE start/citation_map/delta/done."""
     book = await _load_book_with_permission(session, user, book_id)
     chapter = await _load_chapter(session, book, chapter_id)
-
-    events = stream_inline_edit(
+    registry = CitationRegistry()
+    assembled, evidence_text, evidence_citations = await prepare_inline_edit_inputs(
         session,
         book=book,
         chapter=chapter,
         selected_text=payload.selected_text,
         action=payload.action,
+        citation_registry=registry,
+    )
+
+    events = stream_inline_edit(
+        None,
+        book=book,
+        chapter=chapter,
+        selected_text=payload.selected_text,
+        action=payload.action,
         custom_instruction=payload.custom_instruction,
-        citation_registry=CitationRegistry(),
+        citation_registry=registry,
+        preassembled=assembled,
+        precollected_evidence=(evidence_text, evidence_citations),
     )
     return _streaming_response(
         events, on_cancel=f"inline-edit book={book_id} chapter={chapter_id}"
@@ -179,12 +192,21 @@ async def outline_suggest(
         if payload.chapter_id is not None
         else None
     )
+    registry = CitationRegistry()
+    assembled = await assemble_book_context(
+        session,
+        book=book,
+        chapter=chapter,
+        selection_text=payload.topic,
+        citation_registry=registry,
+    )
 
     events = stream_outline_suggest(
-        session,
+        None,
         book=book,
         topic=payload.topic,
         chapter=chapter,
-        citation_registry=CitationRegistry(),
+        citation_registry=registry,
+        preassembled=assembled,
     )
     return _streaming_response(events, on_cancel=f"outline-suggest book={book_id}")

@@ -88,15 +88,16 @@ def _format_style_guide(style: dict[str, Any]) -> list[str]:
     if not isinstance(style, dict):
         return []
     lines: list[str] = []
-    for key, label in (
-        ("perspective", "视角"),
-        ("tone", "语气"),
-        ("tense", "时态"),
-        ("citation_style", "引用规范"),
-        ("sample_paragraph", "样例段落"),
-        ("custom_instruction", "自定义指令"),
+    for keys, label in (
+        (("pov", "perspective"), "视角"),
+        (("tone",), "语气"),
+        (("tense",), "时态"),
+        (("citation_style",), "引用规范"),
+        (("sample_prose", "sample_paragraph"), "样例段落"),
+        (("custom_instructions", "custom_instruction"), "自定义指令"),
     ):
-        value = _one_line(style.get(key), 300)
+        raw = next((style.get(k) for k in keys if style.get(k)), None)
+        value = _one_line(raw, 300)
         if value:
             lines.append(f"- {label}: {value}")
     forbidden = style.get("forbidden_phrases")
@@ -228,11 +229,22 @@ def create_read_book_chapter_tool():
             beat_lines: list[str] = []
             for index, beat in enumerate(beats, start=1):
                 if isinstance(beat, dict):
-                    detail = _one_line(beat.get("detail") or beat.get("summary"))
-                    title = _one_line(beat.get("title") or beat.get("name"))
-                    text = (
-                        f"{title}: {detail}" if title and detail else (title or detail)
+                    heading = _one_line(
+                        beat.get("heading") or beat.get("title") or beat.get("name")
                     )
+                    detail = _one_line(
+                        beat.get("goal") or beat.get("detail") or beat.get("summary")
+                    )
+                    status_tag = "[已完成]" if beat.get("done") else "[待写]"
+                    target_words = beat.get("target_words")
+                    words_tag = f" ({target_words}字)" if target_words else ""
+                    text = (
+                        f"{heading}: {detail}"
+                        if heading and detail and detail != heading
+                        else (heading or detail)
+                    )
+                    if text:
+                        text = f"{status_tag} {text}{words_tag}"
                 else:
                     text = _one_line(beat)
                 if text:

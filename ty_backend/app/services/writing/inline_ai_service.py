@@ -15,18 +15,21 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from typing import Any, Literal, get_args
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.new_chat.context import CitationEntry, CitationRegistry
 from app.agents.new_chat.tools.knowledge_base import search_knowledge_base_async
 from app.config import config
-from app.db import Book, BookChapter
+from app.db import Book, BookChapter, SearchSpace
 from app.services.writing.context_assembler import (
     AssembledBookContext,
     assemble_book_context,
 )
 from app.services.writing.llm_factory import get_writing_llm
 from app.services.writing.snapshot_service import build_line_diff
+from app.services.zenkb_client import get_zenkb_client
+from app.services.zenkb_scope import resolve_space_zenkb_scope
 
 logger = logging.getLogger(__name__)
 
@@ -119,17 +122,105 @@ def _parse_document_blocks(payload: str) -> list[dict[str, str]]:
     return documents
 
 
-def _evidence_prompt_block(documents: list[dict[str, str]]) -> str:
-    if not documents:
+def _evidence_prompt_block(
+    documents: list[dict[str, str]],
+    zenkb_items: list[tuple[str, str, str]] | None = None,
+) -> str:
+    if not documents and not zenkb_items:
         return ""
-    lines = ["## 可用于补证据的本地检索结果"]
+    lines = ["## 可用于补证据的检索结果"]
     for document in documents:
         doc_id = document.get("id") or ""
         title = document.get("title") or "未命名文档"
         content = " ".join((document.get("content") or "").split())
         lines.append(f"### [citation:{doc_id}] {title}")
         lines.append(content[:600])
+    for handle, title, content in zenkb_items or []:
+        lines.append(f"### [citation:{handle}] {title} (ZenKB)")
+        lines.append(" ".join((content or "").split())[:600])
     return "\n".join(lines)
+
+
+async def _collect_zenkb_evidence(
+    session: AsyncSession,
+    *,
+    search_space_id: int,
+    query: str,
+    citation_registry: CitationRegistry,
+) -> tuple[list[tuple[str, str, str]], dict[str, dict[str, Any]]]:
+    if not config.ZENKB_ENABLED:
+        return [], {}
+    zenkb_client = get_zenkb_client()
+    if zenkb_client is None:
+        return [], {}
+    try:
+        space_result = await session.execute(
+            select(SearchSpace).where(SearchSpace.id == int(search_space_id))
+        )
+        space = space_result.scalars().first()
+        zenkb_status = await zenkb_client.refresh_status()
+        scope = resolve_space_zenkb_scope(
+            zenkb_enabled=config.ZENKB_ENABLED,
+            client_ready=zenkb_status.ready,
+            space_collection_ids=space.zenkb_collection_ids if space else None,
+            default_collection_ids=config.ZENKB_COLLECTION_IDS,
+            authorized_collections=zenkb_status.collections,
+        )
+        if not scope.enabled:
+            return [], {}
+        response = await zenkb_client.search(
+            query=query,
+            top_k=4,
+            collection_ids=list(scope.allowed_ids) or None,
+        )
+    except Exception as exc:
+        logger.warning("Inline ZenKB evidence lookup failed: %s", exc, exc_info=True)
+        return [], {}
+
+    items: list[tuple[str, str, str]] = []
+    citations: dict[str, dict[str, Any]] = {}
+    hits = getattr(response, "hits", None) or (
+        response.get("hits", []) if isinstance(response, dict) else []
+    )
+    for hit in hits:
+        if isinstance(hit, dict):
+            chunk_id = str(hit.get("chunk_id") or "")
+            document_id = str(hit.get("document_id") or "")
+            title = str(hit.get("title") or hit.get("document_title") or "ZenKB 文档")
+            text = str(hit.get("text") or hit.get("content") or "")
+            revision_id = hit.get("revision_id")
+            collection_id = hit.get("collection_id")
+            reference = hit.get("reference")
+            locator = hit.get("locator")
+        else:
+            chunk_id = str(getattr(hit, "chunk_id", "") or "")
+            document_id = str(getattr(hit, "document_id", "") or "")
+            title = str(
+                getattr(hit, "title", None)
+                or getattr(hit, "document_title", None)
+                or "ZenKB 文档"
+            )
+            text = str(getattr(hit, "text", None) or getattr(hit, "content", "") or "")
+            revision_id = getattr(hit, "revision_id", None)
+            collection_id = getattr(hit, "collection_id", None)
+            reference = getattr(hit, "reference", None)
+            locator = getattr(hit, "locator", None)
+        if not chunk_id or not text.strip():
+            continue
+        entry = CitationEntry(
+            source="zenkb",
+            chunk_id=chunk_id,
+            document_id=document_id,
+            title=title,
+            revision_id=str(revision_id) if revision_id else None,
+            collection_id=str(collection_id) if collection_id else None,
+            reference=str(reference) if reference else None,
+            locator=locator if isinstance(locator, dict) else None,
+        )
+        handle = citation_registry.register(entry)
+        citations[handle] = entry.to_dict()
+        items.append((handle, title, text))
+    return items, citations
 
 
 async def _collect_evidence(
@@ -139,10 +230,13 @@ async def _collect_evidence(
     selected_text: str,
     citation_registry: CitationRegistry,
 ) -> tuple[str, dict[str, dict[str, Any]]]:
-    """Retrieve local evidence for ``add_evidence``; degrade silently on failure."""
+    """Retrieve local + optional ZenKB evidence for ``add_evidence``; degrade silently."""
     query = " ".join((selected_text or "").split())[:_EVIDENCE_QUERY_CHARS]
     if not query:
         return "", {}
+
+    documents: list[dict[str, str]] = []
+    citations: dict[str, dict[str, Any]] = {}
     try:
         raw = await search_knowledge_base_async(
             query=query,
@@ -150,25 +244,29 @@ async def _collect_evidence(
             db_session=session,
             top_k=5,
         )
+        documents = _parse_document_blocks(raw)
+        for document in documents:
+            doc_id = document.get("id")
+            if not doc_id:
+                continue
+            entry = CitationEntry(
+                source="local",
+                chunk_id=str(doc_id),
+                document_id=str(doc_id),
+                title=document.get("title") or "未命名文档",
+            )
+            citations[str(doc_id)] = entry.to_dict()
     except Exception as exc:
-        logger.warning("Inline evidence lookup failed: %s", exc, exc_info=True)
-        return "", {}
+        logger.warning("Inline local evidence lookup failed: %s", exc, exc_info=True)
 
-    documents = _parse_document_blocks(raw)
-    citations: dict[str, dict[str, Any]] = {}
-    for document in documents:
-        doc_id = document.get("id")
-        if not doc_id:
-            continue
-        entry = CitationEntry(
-            source="local",
-            chunk_id=str(doc_id),
-            document_id=str(doc_id),
-            title=document.get("title") or "未命名文档",
-        )
-        citation_registry.register(entry)
-        citations[str(doc_id)] = entry.to_dict()
-    return _evidence_prompt_block(documents), citations
+    zenkb_items, zenkb_citations = await _collect_zenkb_evidence(
+        session,
+        search_space_id=search_space_id,
+        query=query,
+        citation_registry=citation_registry,
+    )
+    citations.update(zenkb_citations)
+    return _evidence_prompt_block(documents, zenkb_items), citations
 
 
 def _format_context(context: AssembledBookContext | None) -> str:
@@ -234,8 +332,40 @@ async def _stream_llm_text(
         yield text
 
 
-async def stream_inline_edit(
+async def prepare_inline_edit_inputs(
     session: AsyncSession,
+    *,
+    book: Book,
+    chapter: BookChapter | None,
+    selected_text: str,
+    action: str,
+    citation_registry: CitationRegistry | None = None,
+) -> tuple[AssembledBookContext, str, dict[str, dict[str, Any]]]:
+    """Run all DB reads (context assembly + optional evidence) before SSE starts."""
+    registry = (
+        citation_registry if citation_registry is not None else CitationRegistry()
+    )
+    assembled = await assemble_book_context(
+        session,
+        book=book,
+        chapter=chapter,
+        selection_text=selected_text,
+        citation_registry=registry,
+    )
+    evidence_text = ""
+    evidence_citations: dict[str, dict[str, Any]] = {}
+    if action == "add_evidence":
+        evidence_text, evidence_citations = await _collect_evidence(
+            session,
+            search_space_id=int(book.search_space_id),
+            selected_text=selected_text,
+            citation_registry=registry,
+        )
+    return assembled, evidence_text, evidence_citations
+
+
+async def stream_inline_edit(
+    session: AsyncSession | None,
     *,
     book: Book,
     chapter: BookChapter | None,
@@ -243,6 +373,8 @@ async def stream_inline_edit(
     action: str,
     custom_instruction: str | None = None,
     citation_registry: CitationRegistry | None = None,
+    preassembled: AssembledBookContext | None = None,
+    precollected_evidence: tuple[str, dict[str, dict[str, Any]]] | None = None,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """Stream one inline rewrite as ``(event, payload)`` pairs."""
     normalized, error = validate_inline_action(action, custom_instruction)
@@ -274,24 +406,32 @@ async def stream_inline_edit(
             )
             return
 
-        assembled: AssembledBookContext | None = await assemble_book_context(
-            session,
-            book=book,
-            chapter=chapter,
-            selection_text=selected_text,
-            citation_registry=registry,
-        )
-
-        evidence_text = ""
-        if normalized == "add_evidence":
-            evidence_text, citations = await _collect_evidence(
+        if preassembled is not None:
+            assembled = preassembled
+            evidence_text, evidence_citations = precollected_evidence or ("", {})
+        else:
+            if session is None:
+                raise RuntimeError("session or preassembled context is required")
+            (
+                assembled,
+                evidence_text,
+                evidence_citations,
+            ) = await prepare_inline_edit_inputs(
                 session,
-                search_space_id=int(book.search_space_id),
+                book=book,
+                chapter=chapter,
                 selected_text=selected_text,
+                action=normalized,
                 citation_registry=registry,
             )
-            if citations:
-                yield "citation_map", {"citations": citations}
+
+        if evidence_citations:
+            yield "citation_map", {"citations": evidence_citations}
+
+        merged_citations: dict[str, dict[str, Any]] = {}
+        if assembled is not None and assembled.citations:
+            merged_citations.update(assembled.citations)
+        merged_citations.update(evidence_citations)
 
         messages = _build_inline_messages(
             action=normalized,
@@ -313,7 +453,7 @@ async def stream_inline_edit(
             {
                 "replacement_text": replacement,
                 "diff": build_line_diff(selected_text, replacement),
-                "citations": registry.to_dict(),
+                "citations": merged_citations,
             },
         )
     except Exception as exc:
@@ -328,12 +468,13 @@ async def stream_inline_edit(
 
 
 async def stream_outline_suggest(
-    session: AsyncSession,
+    session: AsyncSession | None,
     *,
     book: Book,
     topic: str,
     chapter: BookChapter | None = None,
     citation_registry: CitationRegistry | None = None,
+    preassembled: AssembledBookContext | None = None,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """Stream two structured outline directions for a book."""
     yield (
@@ -359,13 +500,18 @@ async def stream_outline_suggest(
             )
             return
 
-        assembled = await assemble_book_context(
-            session,
-            book=book,
-            chapter=chapter,
-            selection_text=topic,
-            citation_registry=registry,
-        )
+        if preassembled is not None:
+            assembled = preassembled
+        else:
+            if session is None:
+                raise RuntimeError("session or preassembled context is required")
+            assembled = await assemble_book_context(
+                session,
+                book=book,
+                chapter=chapter,
+                selection_text=topic,
+                citation_registry=registry,
+            )
         system = (
             "你是 Taiyi 书籍架构师。基于书稿上下文给出两套递进目录方案: "
             "方案 A 问题驱动型, 方案 B 体系递进型。"
@@ -414,6 +560,7 @@ __all__ = [
     "INLINE_EDIT_ACTIONS",
     "InlineEditAction",
     "format_sse",
+    "prepare_inline_edit_inputs",
     "stream_inline_edit",
     "stream_outline_suggest",
     "validate_inline_action",

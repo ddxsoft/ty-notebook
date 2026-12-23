@@ -392,6 +392,36 @@ async def test_writing_tools_are_strictly_scoped_to_context_book_and_space(
     assert "开篇正文内容" in chapter
     assert "他人章节" not in chapter
 
+    # Verify canonical style_guide keys (pov/sample_prose/custom_instructions) and
+    # BeatItem keys (heading/goal/done) are faithfully surfaced to the agent.
+    async with session_maker() as db:
+        book = await db.get(Book, ctx.book_id)
+        book.style_guide = {
+            "pov": "第三人称客观",
+            "tone": "克制",
+            "sample_prose": "先给判断,再给反例。",
+            "custom_instructions": "每节不超过 1200 字。",
+        }
+        ch = await db.get(BookChapter, ctx.chapter_id)
+        ch.beat_sheet = [
+            {"heading": "引出矛盾", "goal": "界定核心问题", "done": True},
+            {"heading": "数据反例", "goal": "", "target_words": 800, "done": False},
+        ]
+        await db.commit()
+
+    overview_with_style = await create_get_book_overview_tool().coroutine(
+        runtime=runtime
+    )
+    assert "第三人称客观" in overview_with_style
+    assert "先给判断,再给反例。" in overview_with_style
+    assert "每节不超过 1200 字。" in overview_with_style
+
+    chapter_with_beats = await create_read_book_chapter_tool().coroutine(
+        offset=0, limit=200, runtime=runtime
+    )
+    assert "[已完成] 引出矛盾: 界定核心问题" in chapter_with_beats
+    assert "[待写] 数据反例 (800字)" in chapter_with_beats
+
     entities = await create_search_book_entities_tool().coroutine(runtime=runtime)
     assert "结构决定性质" in entities
     assert "Elasticity" in entities
