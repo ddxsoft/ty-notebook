@@ -26,6 +26,7 @@ DATABASE_URL=postgresql+asyncpg://m1user:m1pass@m1.invalid:5432/m1db
 AUTH_TYPE=JWT
 SECRET_KEY=m1-synthetic-secret
 EMBEDDING_MODEL=synthetic://m1-server-embedding
+OPENAI_EMBEDDING_DIMENSION=768
 DEV_AUTO_USER=FALSE
 """
 
@@ -128,12 +129,8 @@ def test_all_entries_agree_on_one_target(
     assert targets["api"].startswith("server:m1.invalid:5432/m1db")
     for entry, data in results.items():
         names = {effect["name"] for effect in data["external_side_effects"]}
-        # Server 的两列向量维度仍来自嵌入配置；目前只有导入 app.db 的入口
-        # 会求值维度（T4 改为配置维度后应降为零）。分块器、重排器与
-        # FFmpeg 一律不得在导入期初始化。
-        assert names <= {"model_init"}, (entry, names)
-        if entry not in {"api", "alembic"}:
-            assert names == set(), (entry, names)
+        # 向量维度来自配置，导入期不得初始化任何模型、分块器、重排器或 FFmpeg。
+        assert names == set(), (entry, names)
         assert [item["path"] for item in data["config_reads"]] == [".env"], entry
 
     # Alembic 使用解析后的 URL，而不是 alembic.ini 里的默认连接串。

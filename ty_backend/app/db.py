@@ -1,14 +1,12 @@
+import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from enum import Enum
 
 from fastapi import Depends
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
-from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
-    ARRAY,
     JSON,
-    TIMESTAMP,
     Boolean,
     Column,
     Enum as SQLAlchemyEnum,
@@ -22,12 +20,19 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, relationship
 
 from app.bootstrap import bootstrap
 from app.config import config
+from app.infrastructure.database.types import (
+    GUID,
+    UTCDateTime,
+    embedding_type,
+    json_type,
+    string_array_type,
+    uuid_string_type,
+)
 
 if config.AUTH_TYPE == "GOOGLE":
     from fastapi_users.db import SQLAlchemyBaseOAuthAccountTableUUID
@@ -38,9 +43,7 @@ _settings = bootstrap()
 
 def _embedding_column():
     """Local 不生成向量：保留可空占位列；Server 使用配置维度。"""
-    if _settings.is_local:
-        return Column(Text, nullable=True)
-    return Column(Vector(config.embedding_model_instance.dimension))
+    return Column(embedding_type(), nullable=True)
 
 
 class DocumentType(str, Enum):
@@ -199,7 +202,7 @@ class TimestampMixin:
     @declared_attr
     def created_at(cls):  # noqa: N805
         return Column(
-            TIMESTAMP(timezone=True),
+            UTCDateTime(),
             nullable=False,
             default=lambda: datetime.now(UTC),
             index=True,
@@ -232,8 +235,18 @@ class NewChatThread(BaseModel, TimestampMixin):
 
     title = Column(String(500), nullable=False, default="New Chat", index=True)
     archived = Column(Boolean, nullable=False, default=False)
+
+    if _settings.is_local:
+        # Local 会话身份：整数 ID 会被复用，删除后新会话不得读到旧 Saver 状态。
+        session_uuid = Column(
+            uuid_string_type(),
+            nullable=False,
+            unique=True,
+            default=uuid.uuid4,
+        )
+
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
@@ -265,7 +278,7 @@ class NewChatMessage(BaseModel, TimestampMixin):
 
     role = Column(SQLAlchemyEnum(NewChatMessageRole), nullable=False)
     # Content stored as JSONB to support rich content (text, tool calls, etc.)
-    content = Column(JSONB, nullable=False)
+    content = Column(json_type(), nullable=False)
 
     # Foreign key to thread
     thread_id = Column(
@@ -292,7 +305,7 @@ class Document(BaseModel, TimestampMixin):
     embedding = _embedding_column()
 
     # BlockNote live editing state (NULL when never edited)
-    blocknote_document = Column(JSONB, nullable=True)
+    blocknote_document = Column(json_type(), nullable=True)
 
     # blocknote background reindex flag
     content_needs_reindexing = Column(
@@ -300,7 +313,7 @@ class Document(BaseModel, TimestampMixin):
     )
 
     # Track when document was last updated by indexers, processors, or editor
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=True, index=True)
+    updated_at = Column(UTCDateTime(), nullable=True, index=True)
 
     search_space_id = Column(
         Integer, ForeignKey("searchspaces.id", ondelete="CASCADE"), nullable=False
@@ -329,7 +342,9 @@ class Podcast(BaseModel, TimestampMixin):
     __tablename__ = "podcasts"
 
     title = Column(String(500), nullable=False)
-    podcast_transcript = Column(JSONB, nullable=True)  # List of transcript entries
+    podcast_transcript = Column(
+        json_type(), nullable=True
+    )  # List of transcript entries
     file_location = Column(Text, nullable=True)  # Path to the audio file
 
     search_space_id = Column(
@@ -351,12 +366,10 @@ class SearchSpace(BaseModel, TimestampMixin):
         Text, nullable=True, default=""
     )  # User's custom instructions
     zenkb_collection_ids = Column(
-        JSONB, nullable=True, default=None
+        json_type(none_as_null=True), nullable=True, default=None
     )  # None=inherit global, []=disabled, [uuid,...]=bound collections
 
-    user_id = Column(
-        UUID(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE"), nullable=False
-    )
+    user_id = Column(GUID(), ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     user = relationship("User", back_populates="search_spaces")
 
     documents = relationship(
@@ -440,7 +453,7 @@ class SearchSpaceRole(BaseModel, TimestampMixin):
     name = Column(String(100), nullable=False, index=True)
     description = Column(String(500), nullable=True)
     # List of Permission enum values (e.g., ["documents:read", "chats:create"])
-    permissions = Column(ARRAY(String), nullable=False, default=[])
+    permissions = Column(string_array_type(), nullable=False, default=list)
     # Whether this role is assigned to new members by default when they join via invite
     is_default = Column(Boolean, nullable=False, default=False)
     # System roles (Owner, Admin, Editor, Viewer) cannot be deleted
@@ -474,9 +487,7 @@ class SearchSpaceMembership(BaseModel, TimestampMixin):
         ),
     )
 
-    user_id = Column(
-        UUID(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE"), nullable=False
-    )
+    user_id = Column(GUID(), ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     search_space_id = Column(
         Integer, ForeignKey("searchspaces.id", ondelete="CASCADE"), nullable=False
     )
@@ -489,7 +500,7 @@ class SearchSpaceMembership(BaseModel, TimestampMixin):
     is_owner = Column(Boolean, nullable=False, default=False)
     # Timestamp when the user joined (via invite or as creator)
     joined_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=lambda: datetime.now(UTC),
     )
@@ -530,13 +541,13 @@ class SearchSpaceInvite(BaseModel, TimestampMixin):
     )
     # User who created this invite
     created_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
 
     # Expiration timestamp (null means never expires)
-    expires_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    expires_at = Column(UTCDateTime(), nullable=True)
     # Maximum number of times this invite can be used (null means unlimited)
     max_uses = Column(Integer, nullable=True)
     # Number of times this invite has been used
@@ -656,9 +667,9 @@ class ReaderItem(BaseModel, TimestampMixin):
     parse_error = Column(Text, nullable=True)
     total_chapters = Column(Integer, nullable=False, default=0)
     total_blocks = Column(Integer, nullable=False, default=0)
-    item_metadata = Column(JSONB, nullable=True)
+    item_metadata = Column(json_type(), nullable=True)
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -688,7 +699,7 @@ class ReaderChapter(BaseModel, TimestampMixin):
     order_index = Column(Integer, nullable=False, default=0)
     level = Column(Integer, nullable=False, default=1)
     title = Column(String(500), nullable=False)
-    locator = Column(JSONB, nullable=True)
+    locator = Column(json_type(), nullable=True)
     block_count = Column(Integer, nullable=False, default=0)
     char_count = Column(Integer, nullable=False, default=0)
 
@@ -716,7 +727,7 @@ class ReaderBlock(BaseModel, TimestampMixin):
     block_type = Column(String(32), nullable=False, default="paragraph")
     source_text = Column(Text, nullable=False)
     content_hash = Column(String(64), nullable=False, index=True)
-    locator = Column(JSONB, nullable=True)
+    locator = Column(json_type(), nullable=True)
     translatable = Column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
@@ -763,7 +774,7 @@ class BlockTranslation(BaseModel, TimestampMixin):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -780,7 +791,7 @@ class ReadingProgress(BaseModel, TimestampMixin):
     )
 
     user_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="CASCADE"),
         nullable=False,
     )
@@ -793,9 +804,9 @@ class ReadingProgress(BaseModel, TimestampMixin):
     last_chapter_id = Column(Integer, nullable=True)
     last_block_id = Column(Integer, nullable=True)
     progress_percent = Column(Float, nullable=False, default=0.0)
-    bookmarks = Column(JSONB, nullable=False, default=list)
-    view_prefs = Column(JSONB, nullable=False, default=dict)
-    last_read_at = Column(TIMESTAMP(timezone=True), nullable=False, default=_utcnow)
+    bookmarks = Column(json_type(), nullable=False, default=list)
+    view_prefs = Column(json_type(), nullable=False, default=dict)
+    last_read_at = Column(UTCDateTime(), nullable=False, default=_utcnow)
 
 
 class ReaderGlossaryTerm(BaseModel, TimestampMixin):
@@ -860,12 +871,12 @@ class TranslationJob(BaseModel, TimestampMixin):
     celery_task_id = Column(String(255), nullable=True)
     error_message = Column(Text, nullable=True)
     created_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -893,7 +904,7 @@ class Book(BaseModel, TimestampMixin):
         index=True,
     )
     created_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
@@ -915,22 +926,22 @@ class Book(BaseModel, TimestampMixin):
         Integer, nullable=False, default=50000, server_default="50000"
     )
     style_guide = Column(
-        JSONB,
+        json_type(),
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )
     source_scope = Column(
-        JSONB,
+        json_type(),
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )
     cover_config = Column(
-        JSONB,
+        json_type(),
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )
     linked_reader_item_id = Column(
         Integer,
@@ -940,7 +951,7 @@ class Book(BaseModel, TimestampMixin):
     total_chapters = Column(Integer, nullable=False, default=0, server_default="0")
     total_word_count = Column(Integer, nullable=False, default=0, server_default="0")
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -977,10 +988,10 @@ class BookChapter(BaseModel, TimestampMixin):
     status = Column(String(32), nullable=False, default="idea", server_default="idea")
     outline_brief = Column(Text, nullable=True)
     beat_sheet = Column(
-        JSONB,
+        json_type(),
         nullable=False,
         default=list,
-        server_default=text("'[]'::jsonb"),
+        server_default=text("'[]'"),
     )
     content_md = Column(Text, nullable=False, default="", server_default="")
     summary = Column(Text, nullable=True)
@@ -988,17 +999,17 @@ class BookChapter(BaseModel, TimestampMixin):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     citations_json = Column(
-        JSONB,
+        json_type(),
         nullable=False,
         default=dict,
-        server_default=text("'{}'::jsonb"),
+        server_default=text("'{}'"),
     )
     word_count = Column(Integer, nullable=False, default=0, server_default="0")
     target_word_count = Column(Integer, nullable=True)
     content_hash = Column(String(64), nullable=False, default="", server_default="")
     version = Column(Integer, nullable=False, default=1, server_default="1")
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -1032,7 +1043,7 @@ class BookChapterSnapshot(BaseModel, TimestampMixin):
     content_md = Column(Text, nullable=False, default="", server_default="")
     word_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
@@ -1055,24 +1066,24 @@ class BookEntity(BaseModel, TimestampMixin):
     entity_type = Column(String(32), nullable=False)
     name = Column(String(300), nullable=False)
     aliases = Column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
     )
     summary = Column(Text, nullable=False, default="", server_default="")
     attributes = Column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        json_type(), nullable=False, default=dict, server_default=text("'{}'")
     )
     chapter_ids = Column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
     )
     is_always_inject = Column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
     source_refs = Column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
     )
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -1101,7 +1112,7 @@ class BookChapterSource(BaseModel, TimestampMixin):
     citation_key = Column(String(64), nullable=True)
     title = Column(String(500), nullable=False)
     excerpt = Column(Text, nullable=False, default="", server_default="")
-    locator = Column(JSONB, nullable=True)
+    locator = Column(json_type(), nullable=True)
     usage_role = Column(
         String(32), nullable=False, default="evidence", server_default="evidence"
     )
@@ -1139,22 +1150,22 @@ class BookJob(BaseModel, TimestampMixin):
         index=True,
     )
     params = Column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        json_type(), nullable=False, default=dict, server_default=text("'{}'")
     )
     progress_current = Column(Integer, nullable=False, default=0, server_default="0")
     progress_total = Column(Integer, nullable=False, default=0, server_default="0")
     progress_message = Column(String(500), nullable=True)
-    result_payload = Column(JSONB, nullable=True)
+    result_payload = Column(json_type(), nullable=True)
     artifact_path = Column(String(500), nullable=True)
     celery_task_id = Column(String(255), nullable=True)
     error_message = Column(Text, nullable=True)
     created_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
     updated_at = Column(
-        TIMESTAMP(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=_utcnow,
         onupdate=_utcnow,
@@ -1183,7 +1194,7 @@ class BookProposal(BaseModel, TimestampMixin):
     title = Column(String(300), nullable=False)
     rationale = Column(Text, nullable=False, default="", server_default="")
     payload = Column(
-        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+        json_type(), nullable=False, default=dict, server_default=text("'{}'")
     )
     status = Column(
         String(32), nullable=False, default="pending", server_default="pending"
@@ -1194,11 +1205,11 @@ class BookProposal(BaseModel, TimestampMixin):
         nullable=True,
     )
     reviewed_by_id = Column(
-        UUID(as_uuid=True),
+        GUID(),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
-    reviewed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    reviewed_at = Column(UTCDateTime(), nullable=True)
 
 
 class BookConsistencyReport(BaseModel, TimestampMixin):
@@ -1216,11 +1227,11 @@ class BookConsistencyReport(BaseModel, TimestampMixin):
         String(32), nullable=False, default="chapter", server_default="chapter"
     )
     target_chapter_ids = Column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
     )
     summary = Column(Text, nullable=False, default="", server_default="")
     issues = Column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
     )
     error_count = Column(Integer, nullable=False, default=0, server_default="0")
     warning_count = Column(Integer, nullable=False, default=0, server_default="0")

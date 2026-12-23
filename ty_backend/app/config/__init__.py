@@ -222,6 +222,15 @@ class Config:
         return self.APP_PROFILE == "local"
 
     @property
+    def embedding_dimension(self) -> int:
+        """向量维度：优先使用显式配置，Server 缺省时才求值模型。"""
+        if self.OPENAI_EMBEDDING_DIMENSION:
+            return int(self.OPENAI_EMBEDDING_DIMENSION)
+        if self.is_local:
+            return 0
+        return int(getattr(self.embedding_model_instance, "dimension", 0) or 0)
+
+    @property
     def embedding_model_instance(self):
         """首次访问时才构造嵌入模型。"""
         if self._embedding_model_instance is _UNSET:
