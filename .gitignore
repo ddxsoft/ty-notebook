@@ -1,7 +1,7 @@
 # Local SDD scratch: task briefs, per-task reports, review snapshots
 .superpowers/
 
-# ty_web is tracked here via a git subtree merge of its standalone history.
+# The Next.js frontend (ty_web) lives in this repository like any other directory.
 
 # Local temporary PostgreSQL instance used for migration/E2E verification
 .pgtest/
