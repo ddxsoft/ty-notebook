@@ -1,16 +1,22 @@
 # Ty Notebook
 
-Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前封版版本：**v0.3.0**。
+Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前封版版本：**v0.4.0**。
 
-## v0.3.0 变更说明
+## v0.4.0 变更说明
 
-v0.3.0 完成阅读研学闭环与正式封版（M4）：
+v0.4.0 完成书籍写作工作台（M1–M4）与正式封版：
 
-- **精准溯源定位**：新增 `resolve_reader_position`，按 `chunk_id` → 本地 Chunk 文本 → 行号区间 → 页码区间（同页以 `quote` 决胜）→ 章节页码回退 → 全文引文匹配的顺序定位到章节与段落。`CitationDrawer` 新增「在阅读器中打开并定位」，以新标签页保护首页正在进行的 SSE 对话；目标段落在阅读器中自动滚动并暖琥珀高亮。
-- **ZenKB 修订同步与无损继承**：阅读目录对 ZenKB 3.2 文档非阻塞探测新修订（可缓存的过期结果 30s 内不重复请求上游；离线与 Contract 3.1 自动降级）。`POST /api/v1/reader/items/{id}/sync` 在单一事务内重建章节，按 `content_hash` 继承未修改段落的机器译文、人工校对与锁标志，并按 `(chapter_key, content_hash)` 重映射阅读进度与书签；修改段等待重新翻译，失败完整回滚。
-- **右侧三合一 `ReaderCompanionDrawer`**：默认折叠，桌面为 `w-[360px]` 侧栏，`<1280px` 为带遮罩的滑出抽屉。集成 `AI 伴读`（复用 `useTaiyiChat`、伴读线程、引文预览与快捷提示，流式回答中的引用可继续验签）、`阅读笔记`（自动匹配/新建「阅读笔记 · 书名」，一键摘录双语引用块并立即落盘，与首页 `NotesPanel` 互通）、`术语与任务`（本书专属/空间全局术语管理，活跃与最近预翻译任务进度及取消）。
-- **全模式段落工具条**：`BilingualBlockRow` 在原文、双语、公式与代码块中均可使用「问 AI / 摘录到笔记 / 复制」；仅双语已译态展示「重译（标准/学术/直译）」与「校对编辑」。
-- **验收与收口**：新增定位、修订同步、前端伴读与 v0.3.0 端到端集成测试；前后端版本升至 `0.3.0`，M4 不新增数据库迁移。
+- **创作基座（M1）**：书架、书籍元数据、多级大纲（卷/章/节/附录）、Markdown 正文、版本冲突检测与自动/手动快照，`books.artifact_path` 等字段由迁移 `e0f1a2b3c4d5` 一次建好。
+- **真相库与文风（M2）**：双模实体库（非虚构 5 类 / 小说 5 类）、本书覆盖空间的两级术语表、文风指南、划词 Inline Diff 与 AI 伴写抽屉。
+- **素材、提案与一致性（M3）**：阅读器/ZenKB/本地资料跨模块入素材箱，HITL 待审提案审批，规则 + LLM 一致性体检，Celery 后台任务与阶段进度。
+- **出版编译（M4）**：新增 `CompiledBook` 预编译流水线（占位符保护的中英排版、章节编号、状态过滤、双源引用去重与 BibTeX），以及 Markdown/Quarto ZIP、EPUB3、离线 KaTeX 印刷级 PDF、可选 DOCX 四种导出器。PDF 由 Celery 异步渲染，Playwright 路由层拒绝一切 `http(s)` 外链，断网也能排版公式；下载接口先鉴权再 `resolve_safe_export_path` 校验，杜绝目录穿越与跨书/跨空间访问。
+- **阅读器一键回灌（M4）**：`POST /books/{id}/publish-to-reader` 将 `CompiledBook` 映射为 `ParsedBook`，首次创建 `ReaderItem(source_type="book_draft")`，后续复用 v0.3.0 `sync_reader_item_revision()`，按段落 `content_hash` 无损继承双语译文、人工校对与阅读进度。
+- **前端三合一右栏**：`AI 伴写` | `审校与提案` | `版本与导出` 三个 Tab；导出抽屉支持多格式勾选、纸张尺寸/引用样式/导出前快照等高级选项、近期产物进度与 Bearer 鉴权 Blob 下载，以及阅读器回灌预览与 `/reader/[id]` 直达。
+- **验收与收口**：前后端版本升至 `0.4.0`；M4 零新增数据库迁移，回滚无需降级数据库。
+
+### v0.3.0 历史归档（简要）
+
+v0.3.0 完成阅读研学闭环：`resolve_reader_position` 精准溯源定位、ZenKB 3.2 修订同步与译文/进度无损继承、右侧三合一 `ReaderCompanionDrawer`（AI 伴读 / 阅读笔记 / 术语与任务）以及全模式段落工具条；前后端版本 `0.3.0`，零新增迁移。
 
 ### v0.2.0 历史归档（简要）
 
@@ -54,6 +60,22 @@ DEEPL_API_URL=https://api-free.deepl.com/v2/translate
 ```
 
 翻译时公式、行内公式、代码与链接目标由占位符保护；术语表在后续翻译与单段重译中自动注入，本书专属术语覆盖空间全局术语；人工校对段落以 `is_user_edited` 锁定。
+
+### 书籍写作与导出（v0.4.0）
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `WRITING_ENABLED` | `TRUE` | `/api/v1/books/*` 总开关；设为 `FALSE` 后全部写作接口返回 `503`，仅 `/api/v1/books/status` 仍返回 `200` 且 `enabled=false`，历史书稿零丢失。 |
+| `WRITING_AI_ENABLED` | `TRUE` | AI 伴写、划词改写、起草/一致性/真相库后台任务开关；设为 `FALSE` 后这些动作返回 `503`，手工写作、快照、素材、真相库 CRUD、提案审批与导出仍可用。 |
+| `WRITING_EXPORT_ENABLED` | `TRUE` | 导出任务与下载开关；设为 `FALSE` 后 `export_book` 任务与下载接口返回 `503`，写作、AI 与「发布到阅读器」不受影响。 |
+| `LLM_WRITING_MODEL` | 空 | 写作专用模型名；留空时回退 `LLM_MODEL`。 |
+| `WRITING_BASE_URL` / `WRITING_API_KEY` | 空 | 写作专用 endpoint / 密钥；留空时回退 `LLM_BASE_URL` / `LLM_API_KEY`。 |
+| `WRITING_TEMPERATURE` | `0.4` | 写作采样温度。 |
+| `WRITING_EXPORT_DIR` | `ty_backend/books_exports` | 导出产物根目录，产物按 `{space_id}/{book_id}/` 隔离存放。 |
+| `WRITING_MAX_SNAPSHOTS_PER_CHAPTER` | `50` | 每章自动/手动快照保留上限（10..500）。 |
+| `WRITING_KATEX_CSS_PATH` | 空 | 可选：自定义本地 KaTeX CSS 路径；留空时自动探测 `ty_web/node_modules/katex/dist/katex.min.css`，缺失则以清晰数学排版降级渲染。 |
+
+导出产物由 Celery worker 生成：Markdown/Quarto ZIP 含 `_quarto.yml`、`references.bib`、分章 `.md` 与 `bible/` 真相库备份；EPUB3 内嵌暖纸本 CSS 与多级目录；PDF 强制离线渲染并拒绝任意外链（防 SSRF）；`python-docx` 未安装时 `docx` 自动从可用格式中移除并给出清晰降级提示。
 
 ### ZenKB 与 DeepAgent
 
@@ -105,14 +127,14 @@ ZenKB 不可用或契约不兼容时客户端会降级；可设置 `ZENKB_ENABLE
 
 ### 数据库迁移
 
-上线 v0.3.0 前先在后端目录执行：
+上线 v0.4.0 前先在后端目录执行：
 
 ```powershell
 cd ty_backend
 uv run alembic upgrade head
 ```
 
-阅读域 7 张表及翻译/术语/任务表由迁移 `c8d9e0f1a2b3`（`add_reader_and_translation_tables`，接在 `b7c8d9e0f1a2` 之后）创建。M4 的定位引擎、修订同步与伴读抽屉**零新增迁移**，回滚无需降级数据库，历史数据不会因关闭开关而被删除。
+阅读域 7 张表及翻译/术语/任务表由迁移 `c8d9e0f1a2b3`（`add_reader_and_translation_tables`，接在 `b7c8d9e0f1a2` 之后）创建；写作域 `books`、`book_chapters`、`book_jobs`、`book_entities`、`book_chapter_sources` 等表由迁移 `e0f1a2b3c4d5`（`add_book_writing_tables`，当前 head）创建。v0.4.0 M4 的导出与阅读器回灌**零新增迁移**，`books.linked_reader_item_id` 与 `book_jobs.artifact_path` 已在该迁移中就绪；回滚无需降级数据库，历史数据不会因关闭开关而被删除。
 
 ### 分阶段灰度（每次修改 `.env` 后重启后端）
 
@@ -136,6 +158,15 @@ uv run alembic upgrade head
 - **一级回滚（退回纯阅读器）**：设置 `TRANSLATION_ENABLED=FALSE` 并重启。`/translate-stream`、`/translate-jobs` 等翻译动作返回 `503`，阅读器书库、目录、正文与阅读笔记仍可用；已保存的译文、人工校对、术语与任务记录保留，待重新开启后继续使用。
 - **二级回滚（退回 v0.2.0 工作台）**：设置 `READER_ENABLED=FALSE` 并重启。全部 `/api/v1/reader/*`（包括翻译子路由）返回 `503`；`/api/v1/zenkb/status` 与对话内置 ZenKB 能力仍正常，历史阅读数据完整保留。若需同时停用 ZenKB，再设置 `ZENKB_ENABLED=FALSE`。
 - **完整一键回滚**：将开关恢复为基线值并重启即可平滑降级，无需回滚数据库迁移，无需删除任何阅读、翻译或术语数据。
+
+### v0.4.0 书籍写作三级灰度 / 一键回滚
+
+每次修改 `.env` 后重启后端（Celery worker 需同时重启以加载新开关）：
+
+1. **第一级（导出）**：设置 `WRITING_EXPORT_ENABLED=FALSE`。`export_book` 任务与下载返回 `503`，书架、写作、AI 伴写、快照与「发布到阅读器」保持可用。
+2. **第二级（AI）**：再设置 `WRITING_AI_ENABLED=FALSE`。AI 起草、划词、一致性/真相库后台任务返回 `503`；手工写作、快照、素材箱、真相库 CRUD、提案审批与导出（若开启）保持 `200`。
+3. **第三级（写作台）**：再设置 `WRITING_ENABLED=FALSE`。全部 `/api/v1/books/*` 返回 `503`，仅 `/api/v1/books/status` 返回 `200` 且 `enabled=false`；首页问答、ZenKB 与阅读器全流程零影响。
+4. **一键回滚**：将 `WRITING_ENABLED`、`WRITING_AI_ENABLED`、`WRITING_EXPORT_ENABLED` 恢复为 `TRUE` 并重启即可，无需回滚迁移或清理导出目录；`READER_ENABLED=FALSE` 时「发布到阅读器」返回 `503`，其余写作能力不受影响。
 
 ## 本地启动
 
@@ -178,12 +209,20 @@ uv run ruff format --check app tests
 前端（`ty_web` 目录）：
 
 ```powershell
+npm run test
 npx tsc --noEmit
 npm run lint
 npm run build
 ```
 
-v0.3.0 重点验收入口：
+v0.4.0 重点验收入口：
+
+- 后端预编译与导出单测：`tests/unit/test_writing_exporter_preprocess.py`、`tests/unit/test_writing_exporters_md_epub.py`、`tests/unit/test_writing_exporters_pdf_docx.py`。
+- 后端导出与阅读器回灌集成：`tests/integration/test_writing_export_and_reader_publish.py`（开关分离、异步导出、鉴权下载、跨空间 RBAC、发布/重发布译文继承）。
+- 后端 v0.4.0 全链路：`tests/integration/test_writing_v040_e2e.py`（M1–M4 全闭环 + 三级开关降级矩阵）。
+- 前端导出抽屉：`tests/books-export-and-publish.test.tsx`（多格式编译、鉴权 Blob 下载、docx 降级、阅读器回灌、导出开关降级）。
+
+v0.3.0 验收入口（历史）：
 
 - 后端定位与同步单测：`tests/unit/test_reader_locator.py`、`tests/unit/test_reader_sync.py`。
 - 后端端到端集成：`tests/integration/test_reader_v030_e2e.py`（定位 + 翻译 + 术语 + 人工校对 + 修订同步、本地 Chunk 与进度、两级开关降级、跨空间 RBAC/集合隔离）。
