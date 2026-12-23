@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -216,8 +217,9 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 
 
 def _strip_value(value: str) -> str:
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-        return value[1:-1]
+    quoted = re.fullmatch(r"""(["'])(.*?)\1(?:[ \t]+#.*)?""", value)
+    if quoted:
+        return quoted.group(2)
     for marker in (" #", "\t#"):
         index = value.find(marker)
         if index != -1:

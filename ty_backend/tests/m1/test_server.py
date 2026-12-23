@@ -136,9 +136,14 @@ def test_empty_database_upgrades_along_original_chain() -> None:
 
 def test_legacy_chain_with_data_survives_upgrade() -> None:
     assert PG_ORM_URL
-    legacy = _sample(PG_ORM_URL, "alembic", HEAD)
-    assert legacy["revision"] == HEAD
+    legacy = _sample(PG_ORM_URL, "alembic", "d9e0f1a2b3c4")
+    assert legacy["revision"] == "d9e0f1a2b3c4"
     seeded = _sample(PG_ORM_URL, "seed_legacy")
+    before = _sample(PG_ORM_URL, "inspect")
+    for action in ("init", "upgrade"):
+        conflict = _migrate(PG_ORM_URL, action, dimension="1024", auth="GOOGLE")
+        assert conflict.returncode != 0 and "维度" in conflict.stderr
+        assert _sample(PG_ORM_URL, "inspect") == before
 
     refused = _migrate(PG_ORM_URL, "upgrade", "--backup-dir", "unsupported")
     assert refused.returncode != 0 and "--backup-dir" in refused.stderr
@@ -146,6 +151,10 @@ def test_legacy_chain_with_data_survives_upgrade() -> None:
     assert upgrade.returncode == 0, upgrade.stderr[-2500:]
 
     state = _sample(PG_ORM_URL, "inspect")
+    assert before["version"] == "d9e0f1a2b3c4"
+    assert state["version"] == HEAD
+    assert before["records"]["user"][0]["id"] == seeded["user_id"]
+    assert before["records"] == state["records"]
     assert state["counts"]["documents"] == 1, seeded
     assert state["counts"]["chunks"] == 1
     assert state["counts"]["searchspaces"] == 1
@@ -198,7 +207,37 @@ def test_google_init_creates_oauth_table() -> None:
 )
 def test_missing_extension_requires_admin() -> None:
     assert PG_URL
-    result = _migrate(PG_URL, "check")
-    assert result.returncode != 0
-    assert "vector" in result.stderr
-    assert "管理员" in result.stderr
+    for action in ("check", "init", "upgrade"):
+        result = _migrate(PG_URL, action)
+        assert result.returncode != 0
+        assert "vector" in result.stderr
+        assert "管理员" in result.stderr
+
+
+def test_reject_existing_structure_drift():
+    import psycopg
+
+    assert PG_URL
+    verify_target(PG_URL, os.environ)
+    assert _migrate(PG_URL, "init", auth="GOOGLE").returncode == 0
+    dsn = PG_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+    with psycopg.connect(dsn) as conn:
+        conn.execute("DROP INDEX document_vector_index")
+        conn.execute("CREATE INDEX document_vector_index ON documents (id)")
+    for action in ("check", "upgrade"):
+        result = _migrate(PG_URL, action, auth="GOOGLE")
+        assert result.returncode != 0 and "document_vector_index" in result.stderr
+    with psycopg.connect(dsn) as conn:
+        conn.execute("DROP INDEX document_vector_index")
+        conn.execute(
+            "CREATE INDEX document_vector_index ON documents USING hnsw (embedding public.vector_cosine_ops)"
+        )
+        conn.execute(
+            "ALTER TABLE oauth_account DROP CONSTRAINT oauth_account_user_id_fkey"
+        )
+        conn.execute(
+            'ALTER TABLE oauth_account ADD FOREIGN KEY (user_id) REFERENCES "user"(id)'
+        )
+    for action in ("check", "init"):
+        result = _migrate(PG_URL, action, auth="GOOGLE")
+        assert result.returncode != 0 and "CASCADE" in result.stderr

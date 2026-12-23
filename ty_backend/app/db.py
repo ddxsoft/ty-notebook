@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from enum import Enum
 
 from fastapi import Depends
-from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
+from fastapi_users_db_sqlalchemy import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -36,7 +36,7 @@ from app.infrastructure.database.types import (
 )
 
 if config.AUTH_TYPE == "GOOGLE":
-    from fastapi_users.db import SQLAlchemyBaseOAuthAccountTableUUID
+    from fastapi_users_db_sqlalchemy import SQLAlchemyBaseOAuthAccountTableUUID
 
 DATABASE_URL = config.DATABASE_URL
 _settings = bootstrap()

@@ -376,3 +376,13 @@ def test_settings_module_does_not_import_app_config(
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload == {"app_config_loaded": False, "profile": "local"}
+
+
+def test_quoted_value_with_trailing_comment(root):
+    path = _write_env(
+        root / ".env", {"APP_PROFILE": '"local" # mode', "LABEL": "'a # b' # label"}
+    )
+    assert settings_module.read_env_file(path) == {
+        "APP_PROFILE": "local",
+        "LABEL": "a # b",
+    }

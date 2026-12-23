@@ -35,12 +35,23 @@ WHERE c.relnamespace = current_schema()::regnamespace
 """
 )
 
-REQUIRED_INDEXES = (
-    "document_vector_index",
-    "chucks_vector_index",
-    "document_search_index",
-    "chucks_search_index",
-)
+REQUIRED_INDEXES = {
+    "document_vector_index": ("documents", "hnsw", "vector_cosine_ops", "embedding"),
+    "chucks_vector_index": ("chunks", "hnsw", "vector_cosine_ops", "embedding"),
+    "document_search_index": (
+        "documents",
+        "gin",
+        "tsvector_ops",
+        "to_tsvector('english'::regconfig, content)",
+    ),
+    "chucks_search_index": (
+        "chunks",
+        "gin",
+        "tsvector_ops",
+        "to_tsvector('english'::regconfig, content)",
+    ),
+}
+
 
 ADMIN_HINT = (
     "缺少 vector 扩展：请管理员在目标库执行 CREATE EXTENSION vector，"
@@ -52,61 +63,79 @@ class ServerDatabaseError(RuntimeError):
     """Server 数据库状态不允许继续启动或迁移。"""
 
 
+async def _preflight(connection: AsyncConnection, *, empty: bool = False) -> None:
+    extension = (
+        await connection.execute(
+            text("SELECT extversion FROM pg_extension WHERE extname='vector'")
+        )
+    ).first()
+    if extension is None:
+        raise ServerDatabaseError(ADMIN_HINT)
+
+    if empty:
+        # The frozen initial PostgreSQL revision creates both columns at 768.
+        if _expected_dimension() != 768:
+            raise ServerDatabaseError("空库迁移基线为 768 维，与配置维度冲突")
+        return
+    rows = (await connection.execute(PG_DIMENSION_SQL)).all()
+    if len(rows) != 2:
+        raise ServerDatabaseError(
+            "documents/chunks 缺少 embedding 列：禁止启动，请先迁移"
+        )
+    expected = _expected_dimension()
+    for relname, formatted in rows:
+        match = re.search(r"vector\((\d+)\)", str(formatted))
+        if match is None:
+            raise ServerDatabaseError(
+                f"{relname}.embedding 不是 vector 类型：{formatted}"
+            )
+        actual = int(match.group(1))
+        if actual != expected:
+            raise ServerDatabaseError(
+                f"{relname}.embedding 维度 {actual} 与配置 {expected} 冲突："
+                "禁止写入；本版不改维、不删向量"
+            )
+
+
 async def check_server(settings: DatabaseSettings) -> None:
     """只读检查扩展、向量维度与索引；不补建任何结构。"""
     engine = make_engine(settings, pooled=False)
     try:
         async with engine.connect() as connection:
-            extension = (
-                await connection.execute(
-                    text("SELECT extversion FROM pg_extension WHERE extname='vector'")
-                )
-            ).first()
-            if extension is None:
-                raise ServerDatabaseError(ADMIN_HINT)
-
+            await _preflight(connection)
             from alembic.script import ScriptDirectory
+
             head = ScriptDirectory(str(BACKEND_ROOT / "alembic")).get_current_head()
             if not head or await _revision(connection) != head:
                 raise ServerDatabaseError("PG 版本不匹配，请先执行显式迁移")
-            rows = (await connection.execute(PG_DIMENSION_SQL)).all()
-            if len(rows) != 2:
-                raise ServerDatabaseError(
-                    "documents/chunks 缺少 embedding 列：禁止启动，请先迁移"
-                )
-            expected = _expected_dimension()
-            for relname, formatted in rows:
-                match = re.search(r"vector\((\d+)\)", str(formatted))
-                if match is None:
-                    raise ServerDatabaseError(
-                        f"{relname}.embedding 不是 vector 类型：{formatted}"
-                    )
-                actual = int(match.group(1))
-                if actual != expected:
-                    raise ServerDatabaseError(
-                        f"{relname}.embedding 维度 {actual} 与配置 {expected} 冲突："
-                        "禁止写入；本版不改维、不删向量"
-                    )
-
-            index_names = {
-                row[0]
-                for row in (
-                    await connection.execute(
-                        text(
-                            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
-                        )
-                    )
-                ).all()
-            }
-            missing = [name for name in REQUIRED_INDEXES if name not in index_names]
-            if missing:
-                raise ServerDatabaseError(
-                    f"缺少向量/全文索引 {missing}：请执行 init 创建（check 不补建）"
-                )
-
+            await _check_indexes(connection, allow_missing=False)
             await _check_auth_structure(connection)
     finally:
         await engine.dispose()
+
+
+async def _check_indexes(connection: AsyncConnection, *, allow_missing: bool) -> None:
+    rows = await connection.execute(
+        text("""
+        SELECT idx.relname, tbl.relname, am.amname, op.opcname,
+               pg_get_indexdef(idx.oid, 1, false),
+               i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indnatts = 1
+        FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_class tbl ON tbl.oid = i.indrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        JOIN pg_opclass op ON op.oid = i.indclass[0]
+        WHERE idx.relnamespace = current_schema()::regnamespace
+    """)
+    )
+    actual = {name: tuple(values) for name, *values in rows}
+    for name, expected in REQUIRED_INDEXES.items():
+        if name not in actual:
+            if allow_missing:
+                continue
+            raise ServerDatabaseError(f"缺少索引 {name}，请执行 init 创建")
+        if actual[name] != (*expected, True):
+            raise ServerDatabaseError(f"索引 {name} 定义不匹配或无效，拒绝自动替换")
 
 
 async def upgrade_server(
@@ -124,16 +153,24 @@ async def upgrade_server(
                     inspect(sync_connection).get_table_names()
                 )
             )
+            if version is None and tables:
+                raise ServerDatabaseError("非空未版本化 PG 库：禁止直接 stamp")
+            if backup_dir is not None:
+                raise ServerDatabaseError(
+                    "--backup-dir 仅用于 SQLite，PG 请使用外部备份"
+                )
+            await _preflight(connection, empty=not tables)
+            if version is not None:
+                from alembic.script import ScriptDirectory
+
+                history = ScriptDirectory(str(BACKEND_ROOT / "alembic"))
+                if version not in {rev.revision for rev in history.walk_revisions()}:
+                    raise ServerDatabaseError("未知 PG 版本，拒绝迁移")
+            await _check_indexes(connection, allow_missing=True)
+            if "oauth_account" in tables:
+                await _check_auth_structure(connection)
     finally:
         await engine.dispose()
-
-    if version is None and tables:
-        raise ServerDatabaseError(
-            "非空未版本化 PG 库：禁止直接 stamp；请先比较完整结构并显式确认迁移路径"
-        )
-
-    if backup_dir is not None:
-        raise ServerDatabaseError("--backup-dir 仅用于 SQLite，PG 升级前请使用外部备份并验证恢复")
 
     await asyncio.to_thread(_run_alembic_upgrade, settings)
 
@@ -175,22 +212,30 @@ async def _ensure_oauth_structure(engine: AsyncEngine) -> None:
         await connection.run_sync(
             lambda sync_connection: db.OAuthAccount.__table__.create(sync_connection)
         )
-    await _verify_oauth_foreign_key(engine)
+        await _verify_oauth_foreign_key(connection)
 
 
-async def _verify_oauth_foreign_key(engine: AsyncEngine) -> None:
-    async with engine.connect() as connection:
-        row = (
-            await connection.execute(
-                text(
-                    "SELECT 1 FROM pg_constraint c "
-                    "JOIN pg_class t ON t.oid = c.conrelid "
-                    "WHERE t.relname = 'oauth_account' AND c.contype = 'f' LIMIT 1"
-                )
-            )
-        ).first()
+async def _verify_oauth_foreign_key(connection: AsyncConnection) -> None:
+    row = (
+        await connection.execute(
+            text("""
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_class src ON src.oid = c.conrelid
+        JOIN pg_class dst ON dst.oid = c.confrelid
+        JOIN pg_attribute a ON a.attrelid = src.oid AND a.attname = 'user_id'
+        JOIN pg_attribute b ON b.attrelid = dst.oid AND b.attname = 'id'
+        WHERE src.relnamespace = current_schema()::regnamespace
+          AND dst.relnamespace = src.relnamespace
+          AND src.relname = 'oauth_account' AND dst.relname = 'user'
+          AND c.contype = 'f' AND c.convalidated AND c.confdeltype = 'c'
+          AND c.conkey = ARRAY[a.attnum] AND c.confkey = ARRAY[b.attnum]
+    """)
+        )
+    ).first()
     if row is None:
-        raise ServerDatabaseError("oauth_account 缺少指向 user.id 的外键")
+        raise ServerDatabaseError(
+            "oauth_account.user_id 缺少指向 user.id 的 ON DELETE CASCADE 外键"
+        )
 
 
 async def _check_auth_structure(connection: AsyncConnection) -> None:
@@ -206,6 +251,8 @@ async def _check_auth_structure(connection: AsyncConnection) -> None:
         raise ServerDatabaseError(
             "Google 认证缺少 oauth_account 表：请显式 init 创建后重试"
         )
+    if google:
+        await _verify_oauth_foreign_key(connection)
     if not google and "oauth_account" in tables:
         raise ServerDatabaseError(
             "非 Google 认证却存在 oauth_account 表：认证分支不一致"
@@ -231,7 +278,7 @@ async def _revision(connection: AsyncConnection) -> str | None:
         return None
     row = (
         await connection.execute(text("SELECT version_num FROM alembic_version"))
-    ).first()
+    ).one_or_none()
     return str(row[0]) if row else None
 
 
@@ -241,5 +288,5 @@ def _run_alembic_upgrade(settings: DatabaseSettings) -> None:
 
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-    config.set_main_option("sqlalchemy.url", settings.url.replace("%","%%"))
+    config.set_main_option("sqlalchemy.url", settings.url.replace("%", "%%"))
     command.upgrade(config, "head")

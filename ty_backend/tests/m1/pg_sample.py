@@ -2,7 +2,7 @@
 
 - ``alembic``：把库迁移到指定历史 revision（使用真实历史脚本）。
 - ``seed_legacy``：用原始 SQL 写入旧样本，不复用新 ORM。
-- ``create_all``：生成 v0.4.0 风格的未版本化库（近似样本，见验证记录）。
+- ``create_all``：生成 v0.4.0 风格的未版本化库（冻结于 3c752f0）。
 - ``inspect``：读取版本、表、向量维度、索引与业务行数。
 """
 
@@ -39,16 +39,10 @@ def _alembic(url: str, revision: str) -> dict:
 
 
 def _create_all(url: str) -> dict:
-    from sqlalchemy import create_engine
-
-    import app.db as db
-
-    engine = create_engine(url.replace("+asyncpg", "+psycopg"))
-    try:
-        db.Base.metadata.create_all(engine)
-    finally:
-        engine.dispose()
-    return {"tables": len(db.Base.metadata.tables)}
+    schema = Path(__file__).with_name("v040_schema.sql").read_text(encoding="utf-8")
+    with _connect(url) as connection:
+        connection.execute(schema)
+    return _inspect(url)
 
 
 def _seed_legacy(url: str) -> dict:
@@ -110,6 +104,7 @@ def _inspect(url: str) -> dict:
             "ORDER BY indexname"
         )
         indexes = [row[0] for row in cursor.fetchall()]
+        records = {}
         counts = {}
         for table in (
             "user",
@@ -121,12 +116,16 @@ def _inspect(url: str) -> dict:
             if table in tables:
                 cursor.execute(f'SELECT count(*) FROM "{table}"')
                 counts[table] = cursor.fetchone()[0]
+                if table != "oauth_account":
+                    cursor.execute(f'SELECT to_jsonb(t) FROM "{table}" t ORDER BY id')
+                    records[table] = [row[0] for row in cursor.fetchall()]
     return {
         "tables": tables,
         "version": version,
         "dimensions": dimensions,
         "indexes": indexes,
         "counts": counts,
+        "records": records,
     }
 
 

@@ -321,3 +321,76 @@ def test_check_rejects_missing_expression_index(sandbox, tmp_path):
     with closing(sqlite3.connect(tmp_path / "data" / "ty-notebook.db")) as db:
         db.execute("DROP INDEX uq_reader_glossary_term")
     assert _migrate(sandbox, tmp_path, "check").returncode != 0
+
+
+def test_google_transition_at_head_requires_backup(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    assert _migrate(sandbox, tmp_path, "upgrade", auth="GOOGLE").returncode != 0
+    backup = tmp_path / "before-google"
+    result = _migrate(
+        sandbox, tmp_path, "upgrade", "--backup-dir", str(backup), auth="GOOGLE"
+    )
+    assert result.returncode == 0, result.stderr
+    assert _migrate(sandbox, tmp_path, "check", auth="GOOGLE").returncode == 0
+    with closing(sqlite3.connect(backup / "ty-notebook.db")) as old:
+        assert not old.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='oauth_account'"
+        ).fetchone()
+    reverse = _migrate(
+        sandbox, tmp_path, "upgrade", "--backup-dir", str(tmp_path / "reverse")
+    )
+    assert reverse.returncode != 0
+    assert _migrate(sandbox, tmp_path, "check", auth="GOOGLE").returncode == 0
+
+
+def test_concurrent_maintenance_refused_before_init(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with closing(sqlite3.connect(data / "ty-notebook.checkpoints.db.lock")) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        result = _migrate(sandbox, tmp_path, "init")
+        assert result.returncode != 0 and "维护" in result.stderr
+        assert not (data / "ty-notebook.db").exists()
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+
+
+def test_upgrade_checks_live_checkpoint_foreign_keys(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    with closing(
+        sqlite3.connect(tmp_path / "data" / "ty-notebook.checkpoints.db")
+    ) as db:
+        db.executescript("""
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id INTEGER REFERENCES parent(id));
+            INSERT INTO child VALUES (42);
+        """)
+    result = _migrate(sandbox, tmp_path, "upgrade")
+    assert result.returncode != 0 and "外键" in result.stderr
+
+
+def test_google_table_loss_is_not_a_branch_switch(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    assert _migrate(sandbox, tmp_path, "init", auth="GOOGLE").returncode == 0
+    with closing(sqlite3.connect(tmp_path / "data" / "ty-notebook.db")) as db:
+        db.execute("DROP TABLE oauth_account")
+    result = _migrate(
+        sandbox,
+        tmp_path,
+        "upgrade",
+        "--backup-dir",
+        str(tmp_path / "backup"),
+        auth="GOOGLE",
+    )
+    assert result.returncode != 0 and "oauth_account" in result.stderr
+    assert not (tmp_path / "backup").exists()

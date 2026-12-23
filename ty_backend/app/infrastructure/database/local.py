@@ -13,6 +13,7 @@ import asyncio
 import logging
 import sqlite3
 import uuid
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -99,7 +100,30 @@ def _bootstrap_local() -> DatabaseSettings:
     return bootstrap(required="local")
 
 
+@contextmanager
+def _maintenance_lock(settings: DatabaseSettings):
+    # Both maintenance commands use the same OS-backed SQLite lock. Closing
+    # the handle (including process exit) releases it without unlink races.
+    database, checkpoint = _paths(_as_local(settings))
+    _ensure_writable(database)
+    with closing(sqlite3.connect(f"{checkpoint}.lock", timeout=0)) as lock:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise LocalDatabaseError(
+                "无法获取维护锁，请确认其他初始化或升级进程已退出"
+            ) from exc
+        yield
+
+
 async def init_local(
+    settings: DatabaseSettings, *, rebuild: bool = False
+) -> dict[str, Any]:
+    with _maintenance_lock(settings):
+        return await _init_locked(settings, rebuild=rebuild)
+
+
+async def _init_locked(
     settings: DatabaseSettings,
     *,
     rebuild: bool = False,
@@ -121,8 +145,6 @@ async def init_local(
     if db_exists:
         await _verify_existing(settings)
         return _summary(settings, db_path, checkpoint_path, created=False)
-
-    _ensure_writable(db_path)
 
     await asyncio.to_thread(_upgrade_database, settings)
     engine = make_engine(settings)
@@ -147,6 +169,30 @@ async def upgrade_local(
     backup_dir: Path | None = None,
 ) -> dict[str, Any]:
     """显式升级已知旧版本；先备份两个文件再迁移。"""
+    with _maintenance_lock(settings):
+        result = await _upgrade_locked(settings, backup_dir=backup_dir)
+        await asyncio.to_thread(_verify_live_pair, settings)
+        return result
+
+
+def _verify_live_pair(settings: DatabaseSettings) -> None:
+    for path in _paths(settings):
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        ) as connection:
+            _verify_integrity(connection, path.name)
+
+
+def _verify_integrity(connection: sqlite3.Connection, name: str) -> None:
+    if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise LocalDatabaseError(f"{name} 完整性校验失败")
+    if connection.execute("PRAGMA foreign_key_check").fetchone():
+        raise LocalDatabaseError(f"{name} 外键校验失败")
+
+
+async def _upgrade_locked(
+    settings: DatabaseSettings, *, backup_dir: Path | None
+) -> dict[str, Any]:
     settings = _as_local(settings)
     db_path, checkpoint_path = _paths(settings)
     if not db_path.is_file() or not checkpoint_path.is_file():
@@ -162,7 +208,30 @@ async def upgrade_local(
     target = head_revision()
     if _read_checkpoint_binding(checkpoint_path) != instance_id:
         raise LocalDatabaseError("业务库与检查点文件的实例 ID 不一致，禁止升级")
-    if current == target:
+    from app.config import config
+
+    google = config.AUTH_TYPE == "GOOGLE"
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        has_oauth = bool(
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_account'"
+            ).fetchone()
+        )
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(local_instance)")}
+        if "auth_branch" in columns:
+            branch = conn.execute("SELECT auth_branch FROM local_instance").fetchone()[
+                0
+            ]
+            if branch != ("GOOGLE" if has_oauth else "LOCAL"):
+                raise LocalDatabaseError(
+                    "实例认证记录与 oauth_account 结构不一致，请恢复配套备份"
+                )
+    if has_oauth and not google:
+        raise LocalDatabaseError(
+            "不支持移除 Google 认证，请恢复 GOOGLE 配置或恢复切换前的备份"
+        )
+    enable_google = current == target and google and not has_oauth
+    if current == target and not enable_google:
         await check_local(settings)
         return {**_summary(settings, db_path, checkpoint_path, created=False)}
 
@@ -176,12 +245,15 @@ async def upgrade_local(
         raise LocalDatabaseError("升级前必须提供 --backup-dir 以保存两个数据库的备份")
     await asyncio.to_thread(_backup_pair, db_path, checkpoint_path, backup_dir)
 
-    await asyncio.to_thread(_upgrade_database, settings)
+    if not enable_google:
+        await asyncio.to_thread(_upgrade_database, settings)
 
     engine = make_engine(settings)
     try:
         await enable_wal(engine)
-        await _write_business_binding(engine, settings, instance_id)
+        await _write_business_binding(
+            engine, settings, instance_id, enable_google=enable_google
+        )
     finally:
         await engine.dispose()
     # The checkpoint binding is immutable. Never recreate it during an upgrade.
@@ -293,7 +365,7 @@ def _remove_pair(db_path: Path, checkpoint_path: Path) -> None:
 
 def _backup_pair(database: Path, checkpoint: Path, backup_dir: Path) -> None:
     """Block writers on both files while SQLite snapshots committed pages including WAL."""
-    from contextlib import ExitStack, closing
+    from contextlib import ExitStack
 
     backup_dir.mkdir(parents=True, exist_ok=True)
     if any(backup_dir.iterdir()):
@@ -312,11 +384,7 @@ def _backup_pair(database: Path, checkpoint: Path, backup_dir: Path) -> None:
                 closing(sqlite3.connect(target)) as dst,
             ):
                 src.backup(dst)
-                if (
-                    dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
-                    or dst.execute("PRAGMA foreign_key_check").fetchone()
-                ):
-                    raise LocalDatabaseError("备份完整性校验失败")
+                _verify_integrity(dst, target.name)
 
 
 def _summary(
@@ -372,10 +440,25 @@ async def _write_business_binding(
     engine: AsyncEngine,
     settings: DatabaseSettings,
     instance_id: str,
+    *,
+    enable_google: bool = False,
 ) -> None:
     db_path, checkpoint_path = _paths(settings)
+    from app.config import config
+
     async with engine.begin() as connection:
+        await connection.exec_driver_sql("BEGIN IMMEDIATE")
+        if enable_google:
+            from app.db import OAuthAccount
+
+            await connection.run_sync(OAuthAccount.__table__.create)
         await connection.execute(text(INSTANCE_DDL))
+        columns = await connection.exec_driver_sql("PRAGMA table_info(local_instance)")
+        if "auth_branch" not in {row[1] for row in columns}:
+            await connection.exec_driver_sql(
+                "ALTER TABLE local_instance ADD COLUMN auth_branch TEXT"
+            )
+        branch = "GOOGLE" if config.AUTH_TYPE == "GOOGLE" else "LOCAL"
         existing = (
             await connection.execute(
                 text(f"SELECT instance_id FROM {INSTANCE_TABLE} LIMIT 1")
@@ -384,13 +467,17 @@ async def _write_business_binding(
         if existing is not None:
             if str(existing[0]) != instance_id:
                 raise LocalDatabaseError("业务库实例 ID 与本次初始化不一致")
-            return
-        await _insert_instance(
-            connection,
-            instance_id=instance_id,
-            profile=settings.profile,
-            business_file=db_path.name,
-            checkpoint_file=checkpoint_path.name,
+        else:
+            await _insert_instance(
+                connection,
+                instance_id=instance_id,
+                profile=settings.profile,
+                business_file=db_path.name,
+                checkpoint_file=checkpoint_path.name,
+            )
+        await connection.execute(
+            text("UPDATE local_instance SET auth_branch=:branch WHERE instance_id=:id"),
+            {"branch": branch, "id": instance_id},
         )
 
 
@@ -513,6 +600,14 @@ async def _schema_differences(engine: AsyncEngine) -> list[str]:
             differences.extend(_compare_table(inspector, expected[name], name))
 
         differences.extend(_compare_auth(inspector, actual_tables))
+        if "auth_branch" in {
+            col["name"] for col in inspector.get_columns(INSTANCE_TABLE)
+        }:
+            branch = sync_connection.exec_driver_sql(
+                "SELECT auth_branch FROM local_instance"
+            ).scalar_one()
+            if branch != ("GOOGLE" if "oauth_account" in actual_tables else "LOCAL"):
+                differences.append("实例认证记录与 oauth_account 结构不一致")
         return differences
 
     async with engine.connect() as connection:
