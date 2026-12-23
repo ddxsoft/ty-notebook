@@ -1247,8 +1247,9 @@ engine = make_engine(_settings)
 async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def setup_indexes():
-    async with engine.begin() as conn:
+async def setup_indexes(target_engine=None):
+    """创建 PG 专属向量/全文索引；显式传入引擎时不使用模块级引擎。"""
+    async with (target_engine or engine).begin() as conn:
         # Create indexes
         # Document Summary Indexes
         await conn.execute(

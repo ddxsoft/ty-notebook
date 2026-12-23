@@ -70,12 +70,24 @@ def _dispatch(settings, args) -> None:
             print(f"local database error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
     else:
-        # Server 迁移仍走原 Alembic 历史链，由 T7 接入检查与升级守卫。
-        print(
-            "server database error: Server 迁移尚未接入统一入口（T7）",
-            file=sys.stderr,
+        from app.infrastructure.database.postgres import (
+            ServerDatabaseError,
+            check_server,
+            upgrade_server,
         )
-        raise SystemExit(2)
+
+        try:
+            if args.action == "check":
+                asyncio.run(check_server(settings))
+                result = {"status": "ok"}
+            else:
+                # 原 Alembic 命令只允许 Server；init 与 upgrade 共用同一条历史链。
+                result = asyncio.run(
+                    upgrade_server(settings, backup_dir=args.backup_dir)
+                )
+        except ServerDatabaseError as exc:
+            print(f"server database error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
     print(f"{settings.profile} {args.action} ok: {result}")
 
