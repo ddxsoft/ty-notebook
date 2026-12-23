@@ -11,6 +11,7 @@ from .reader_routes import router as reader_router
 from .search_spaces_routes import router as search_spaces_router
 from .translation_routes import router as translation_router
 from .writing_ai_routes import router as writing_ai_router
+from .writing_jobs_routes import router as writing_jobs_router
 from .writing_routes import router as writing_router
 from .zenkb_routes import router as zenkb_router
 
@@ -30,6 +31,7 @@ router.include_router(
     translation_router
 )  # Reader translation SSE, proofreading, glossary
 router.include_router(writing_router)  # Book writing studio (v0.4.0 M1)
+router.include_router(writing_jobs_router)  # Writing jobs + reports (v0.4.0 M3)
 router.include_router(
     writing_ai_router
 )  # Book writing AI: inline edit + outline (v0.4.0 M2)

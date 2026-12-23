@@ -25,6 +25,7 @@ celery_app = Celery(
         "app.tasks.celery_tasks.document_reindex_tasks",
         "app.tasks.celery_tasks.reader_tasks",
         "app.tasks.celery_tasks.translation_tasks",
+        "app.tasks.celery_tasks.writing_tasks",
     ],
 )
 

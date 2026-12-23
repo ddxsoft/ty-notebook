@@ -25,6 +25,7 @@ from app.db import (
     BookProposal,
 )
 from app.services.writing.ai_json import extract_json_payload
+from app.services.writing.callbacks import maybe_await
 from app.services.writing.entity_service import list_merged_glossary
 from app.services.writing.llm_factory import get_writing_llm
 
@@ -367,18 +368,18 @@ async def run_consistency_check(
     )
 
     if progress_callback:
-        progress_callback(1, 3, "运行规则一致性检查")
+        await maybe_await(progress_callback(1, 3, "运行规则一致性检查"))
     rule_issues = run_rule_consistency_checks(
         book, chapters, merged_glossary, entities, sources
     )
 
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         return None
 
     semantic_issues: list[dict[str, Any]] = []
     if chapters:
         if progress_callback:
-            progress_callback(2, 3, "运行 LLM 语义复核")
+            await maybe_await(progress_callback(2, 3, "运行 LLM 语义复核"))
         model = await get_writing_llm(temperature=0.1)
         if model is not None:
             prompt = _build_prompt(book, chapters, entities)
@@ -389,7 +390,7 @@ async def run_consistency_check(
             except Exception:
                 semantic_issues = []
 
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         return None
 
     issues = _dedupe_issues([*rule_issues, *semantic_issues])
@@ -441,7 +442,7 @@ async def run_consistency_check(
             )
 
     if progress_callback:
-        progress_callback(3, 3, "写入一致性报告")
+        await maybe_await(progress_callback(3, 3, "写入一致性报告"))
     await session.commit()
     return report
 

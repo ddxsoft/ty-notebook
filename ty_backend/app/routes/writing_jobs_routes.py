@@ -1,0 +1,311 @@
+"""M3 REST surface for background book jobs and consistency reports."""
+
+from __future__ import annotations
+
+from contextlib import suppress
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.config import config
+from app.db import (
+    Book,
+    BookChapter,
+    BookConsistencyReport,
+    BookJob,
+    Permission,
+    User,
+    get_async_session,
+)
+from app.schemas.writing import (
+    BookJobCreate,
+    BookJobRead,
+    ConsistencyIssueUpdate,
+    ConsistencyReportRead,
+)
+from app.tasks.celery_tasks.writing_tasks import run_book_job_task
+from app.users import current_active_user
+from app.utils.rbac import check_permission
+
+_READ_MESSAGE = "You don't have permission to read this book"
+_UPDATE_MESSAGE = "You don't have permission to edit this book"
+
+JOB_TYPES = frozenset(
+    {"draft_chapter", "consistency_check", "bible_sync", "export_book"}
+)
+JOB_STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
+TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+CHAPTER_REQUIRED_TYPES = frozenset({"draft_chapter"})
+
+
+async def _require_writing_enabled() -> None:
+    if not config.WRITING_ENABLED:
+        raise HTTPException(status_code=503, detail="Book writing is disabled")
+
+
+async def _require_writing_ai_enabled() -> None:
+    if not config.WRITING_AI_ENABLED:
+        raise HTTPException(status_code=503, detail="Book writing AI is disabled")
+
+
+router = APIRouter(prefix="/books", tags=["book-jobs"])
+writing_jobs_router = router
+
+
+async def _load_book(session: AsyncSession, book_id: int) -> Book:
+    result = await session.execute(select(Book).where(Book.id == book_id))
+    book = result.scalar_one_or_none()
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return book
+
+
+async def _load_book_with_permission(
+    session: AsyncSession,
+    user: User,
+    book_id: int,
+    permission: Permission,
+    message: str,
+) -> Book:
+    book = await _load_book(session, book_id)
+    await check_permission(
+        session,
+        user,
+        book.search_space_id,
+        permission.value,
+        message,
+    )
+    return book
+
+
+async def _load_chapter(
+    session: AsyncSession, book: Book, chapter_id: int
+) -> BookChapter:
+    chapter = await session.get(BookChapter, int(chapter_id))
+    if chapter is None or int(chapter.book_id) != int(book.id):
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    return chapter
+
+
+async def _load_job(session: AsyncSession, book: Book, job_id: int) -> BookJob:
+    result = await session.execute(
+        select(BookJob).where(
+            BookJob.id == job_id,
+            BookJob.book_id == book.id,
+        )
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+async def _load_report(
+    session: AsyncSession, book: Book, report_id: int
+) -> BookConsistencyReport:
+    result = await session.execute(
+        select(BookConsistencyReport).where(
+            BookConsistencyReport.id == report_id,
+            BookConsistencyReport.book_id == book.id,
+        )
+    )
+    report = result.scalar_one_or_none()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return report
+
+
+@router.post(
+    "/{book_id}/jobs",
+    response_model=BookJobRead,
+    status_code=201,
+    dependencies=[
+        Depends(_require_writing_enabled),
+        Depends(_require_writing_ai_enabled),
+    ],
+)
+async def create_book_job(
+    book_id: int,
+    payload: BookJobCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    job_type = payload.job_type
+    if job_type not in JOB_TYPES:
+        raise HTTPException(status_code=400, detail="Unknown job type")
+
+    chapter_id = payload.chapter_id
+    if job_type in CHAPTER_REQUIRED_TYPES and chapter_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{job_type} requires chapter_id",
+        )
+    if chapter_id is not None:
+        await _load_chapter(session, book, chapter_id)
+
+    job = BookJob(
+        search_space_id=book.search_space_id,
+        book_id=book.id,
+        chapter_id=chapter_id,
+        job_type=job_type,
+        status="queued",
+        params=dict(payload.params or {}),
+        progress_current=0,
+        progress_total=0,
+        progress_message="等待后台执行",
+        created_by_id=user.id,
+    )
+    session.add(job)
+    await session.flush()
+
+    try:
+        async_result = run_book_job_task.delay(job.id)
+    except Exception as exc:
+        job.status = "failed"
+        job.error_message = f"Failed to enqueue job: {exc}"[:4000]
+        await session.commit()
+        raise HTTPException(status_code=503, detail="后台任务队列不可用") from exc
+
+    task_id = getattr(async_result, "id", None)
+    if task_id:
+        job.celery_task_id = str(task_id)
+    await session.commit()
+    return BookJobRead.model_validate(job)
+
+
+@router.get(
+    "/{book_id}/jobs",
+    response_model=list[BookJobRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_book_jobs(
+    book_id: int,
+    status: str | None = Query(default=None),
+    job_type: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    filters = [BookJob.book_id == book.id]
+    if status is not None:
+        if status not in JOB_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown job status")
+        filters.append(BookJob.status == status)
+    if job_type is not None:
+        if job_type not in JOB_TYPES:
+            raise HTTPException(status_code=400, detail="Unknown job type")
+        filters.append(BookJob.job_type == job_type)
+
+    result = await session.execute(
+        select(BookJob)
+        .where(*filters)
+        .order_by(BookJob.created_at.desc(), BookJob.id.desc())
+        .limit(limit)
+    )
+    return [BookJobRead.model_validate(job) for job in result.scalars().all()]
+
+
+@router.post(
+    "/{book_id}/jobs/{job_id}/cancel",
+    response_model=BookJobRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def cancel_book_job(
+    book_id: int,
+    job_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    job = await _load_job(session, book, job_id)
+    if job.status in TERMINAL_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job is already {job.status}",
+        )
+    job.status = "cancelled"
+    job.progress_message = "已取消"
+    await session.commit()
+
+    if job.celery_task_id:
+        with suppress(Exception):
+            # The worker may already be gone; the DB status is authoritative.
+            run_book_job_task.AsyncResult(job.celery_task_id).revoke(terminate=True)
+    return BookJobRead.model_validate(job)
+
+
+@router.get(
+    "/{book_id}/consistency-reports",
+    response_model=list[ConsistencyReportRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_consistency_reports(
+    book_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    result = await session.execute(
+        select(BookConsistencyReport)
+        .where(BookConsistencyReport.book_id == book.id)
+        .order_by(
+            BookConsistencyReport.created_at.desc(),
+            BookConsistencyReport.id.desc(),
+        )
+        .limit(limit)
+    )
+    return [
+        ConsistencyReportRead.model_validate(report)
+        for report in result.scalars().all()
+    ]
+
+
+@router.patch(
+    "/{book_id}/consistency-reports/{report_id}/issues/{issue_id}",
+    response_model=ConsistencyReportRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def update_consistency_issue(
+    book_id: int,
+    report_id: int,
+    issue_id: str,
+    payload: ConsistencyIssueUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    report = await _load_report(session, book, report_id)
+    issues = list(report.issues or [])
+    found = False
+    updated_issues = []
+    for issue in issues:
+        if isinstance(issue, dict) and str(issue.get("id")) == str(issue_id):
+            changed = dict(issue)
+            changed["resolved"] = bool(payload.resolved)
+            updated_issues.append(changed)
+            found = True
+        else:
+            updated_issues.append(issue)
+    if not found:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    # JSONB needs an explicit new list/flag to be marked dirty and written back.
+    report.issues = updated_issues
+    flag_modified(report, "issues")
+    await session.commit()
+    return ConsistencyReportRead.model_validate(report)

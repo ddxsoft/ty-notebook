@@ -262,7 +262,7 @@ def make_chapter(chapter_id: int = 1, **overrides) -> SimpleNamespace:
                 "done": False,
             }
         ],
-        "content_md": "开篇正文。总而言之，这是一段测试正文[citation:zk-1]。",  # noqa: RUF001
+        "content_md": "开篇正文。总而言之，这是一段测试正文[citation:zk-1]。",
         "summary": "旧摘要",
         "summary_is_manual": False,
         "citations_json": {"zk-1": {"source": "zenkb", "chunk_id": "c1"}},
@@ -373,6 +373,51 @@ def make_job(job_id: int | None = None, **overrides):
     if job_id is not None:
         values["id"] = job_id
     return BookJob(**values)
+
+
+def make_report(report_id: int | None = None, **overrides):
+    from app.db import BookConsistencyReport
+
+    values = {
+        "book_id": 1,
+        "scope": "chapter",
+        "target_chapter_ids": [1],
+        "summary": "共发现 2 处问题。",
+        "issues": [
+            {
+                "id": "issue-1",
+                "severity": "error",
+                "category": "citation",
+                "chapter_id": 1,
+                "chapter_title": "第 1 章",
+                "excerpt": "[citation:999]",
+                "conflict_with": "999",
+                "description": "悬空引用",
+                "suggested_fix": "补充来源",
+                "resolved": False,
+            },
+            {
+                "id": "issue-2",
+                "severity": "warning",
+                "category": "forbidden_phrase",
+                "chapter_id": 1,
+                "chapter_title": "第 1 章",
+                "excerpt": "总而言之",
+                "conflict_with": "总而言之",
+                "description": "禁用词",
+                "suggested_fix": "改写",
+                "resolved": False,
+            },
+        ],
+        "error_count": 1,
+        "warning_count": 1,
+        "job_id": None,
+        "created_at": utcnow(),
+    }
+    values.update(overrides)
+    if report_id is not None:
+        values["id"] = report_id
+    return BookConsistencyReport(**values)
 
 
 async def seed_book_bundle(maker, *, two_chapters: bool = True) -> None:

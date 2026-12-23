@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookEntity, BookProposal
 from app.services.writing.ai_json import extract_json_payload
+from app.services.writing.callbacks import maybe_await
 from app.services.writing.entity_service import ALL_ENTITY_TYPES
 from app.services.writing.llm_factory import get_writing_llm
 
@@ -147,11 +148,11 @@ async def run_bible_sync(
     if not chapters:
         return []
     entities = await _load_entities(session, int(book.id))
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         return []
 
     if progress_callback:
-        progress_callback(1, 3, "读取章节与现有真相库")
+        await maybe_await(progress_callback(1, 3, "读取章节与现有真相库"))
     model = await get_writing_llm(temperature=0.2)
     if model is None:
         return []
@@ -159,11 +160,11 @@ async def run_bible_sync(
     payload = extract_json_payload(_message_text(response))
     if not isinstance(payload, dict):
         payload = {}
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         return []
 
     if progress_callback:
-        progress_callback(2, 3, "去重并生成提案")
+        await maybe_await(progress_callback(2, 3, "去重并生成提案"))
 
     index = _entity_index(entities)
     created: list[BookProposal] = []
@@ -281,11 +282,11 @@ async def run_bible_sync(
             session.add(summary_proposal)
             created.append(summary_proposal)
 
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         await session.rollback()
         return []
     if progress_callback:
-        progress_callback(3, 3, "写入提案队列")
+        await maybe_await(progress_callback(3, 3, "写入提案队列"))
     await session.commit()
     return created
 

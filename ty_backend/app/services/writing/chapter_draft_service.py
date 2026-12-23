@@ -14,6 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookProposal
+from app.services.writing.callbacks import maybe_await
 from app.services.writing.context_assembler import assemble_book_context
 from app.services.writing.llm_factory import get_writing_llm
 
@@ -105,7 +106,7 @@ async def run_chapter_draft(
     if not beats:
         return None
 
-    if is_cancelled and is_cancelled():
+    if is_cancelled and await maybe_await(is_cancelled()):
         raise ChapterDraftCancelledError()
 
     model = await get_writing_llm(temperature=0.35)
@@ -147,8 +148,10 @@ async def run_chapter_draft(
         sections.append(section)
         tail = "\n\n".join(sections)[-TAIL_CHARS:]
         if progress_callback:
-            progress_callback(index, total, f"已完成节拍：{heading or index}")
-        if is_cancelled and is_cancelled():
+            await maybe_await(
+                progress_callback(index, total, f"已完成节拍：{heading or index}")
+            )
+        if is_cancelled and await maybe_await(is_cancelled()):
             raise ChapterDraftCancelledError()
 
     draft = "\n\n".join(sections).strip()

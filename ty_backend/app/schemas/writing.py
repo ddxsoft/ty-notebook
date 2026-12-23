@@ -417,3 +417,66 @@ class ProposalApplyResponse(BaseModel):
 
 class ProposalRejectRequest(BaseModel):
     reason: str | None = None
+
+
+BookJobType = Literal["draft_chapter", "consistency_check", "bible_sync", "export_book"]
+BookJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+
+
+class BookJobCreate(BaseModel):
+    job_type: BookJobType
+    chapter_id: int | None = Field(default=None, ge=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class BookJobRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    search_space_id: int
+    book_id: int
+    chapter_id: int | None = None
+    job_type: str
+    status: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    progress_current: int = 0
+    progress_total: int = 0
+    progress_message: str | None = None
+    result_payload: dict[str, Any] | None = None
+    artifact_path: str | None = None
+    celery_task_id: str | None = None
+    error_message: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ConsistencyIssueRead(BaseModel):
+    id: str
+    severity: str = "warning"
+    category: str = "semantic"
+    chapter_id: int | None = None
+    chapter_title: str | None = None
+    excerpt: str = ""
+    conflict_with: str = ""
+    description: str = ""
+    suggested_fix: str = ""
+    resolved: bool = False
+
+
+class ConsistencyReportRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    scope: str
+    target_chapter_ids: list[int] = Field(default_factory=list)
+    summary: str = ""
+    issues: list[ConsistencyIssueRead] = Field(default_factory=list)
+    error_count: int = 0
+    warning_count: int = 0
+    job_id: int | None = None
+    created_at: datetime | None = None
+
+
+class ConsistencyIssueUpdate(BaseModel):
+    resolved: bool
