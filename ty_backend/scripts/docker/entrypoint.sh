@@ -11,6 +11,10 @@ cleanup() {
 
 trap cleanup SIGTERM SIGINT
 
+# 迁移只由本脚本串行执行一次：失败立即退出，绝不拉起任何进程。
+echo "Initializing or verifying database..."
+python -m app.infrastructure.database.migrate init
+
 echo "Starting FastAPI Backend..."
 python main.py &
 backend_pid=$!

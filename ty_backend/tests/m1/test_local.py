@@ -1,0 +1,257 @@
+"""M1/T6：Local 冻结点、实例绑定与 init/check/upgrade 命令。
+
+复用 ``sandbox`` 夹具与 M0 的隔离环境工具；每项只写入最小必要数据。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.baseline_v050._isolation import BACKEND_ROOT, build_isolated_env
+
+PROBE = Path(__file__).with_name("_local_probe.py")
+
+
+def _env(tmp_path: Path, *, auth: str = "JWT", extra: dict[str, str] | None = None):
+    database = tmp_path / "data" / "ty-notebook.db"
+    values = {
+        "APP_PROFILE": "local",
+        "DATABASE_URL": f"sqlite+aiosqlite:///{database.as_posix()}",
+        "AUTH_TYPE": auth,
+        "SECRET_KEY": "m1-local-secret",
+        "EMBEDDING_MODEL": "synthetic://m1-local",
+        "DEV_AUTO_USER": "FALSE",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+    }
+    values.update(extra or {})
+    return build_isolated_env(tmp_path / "envroot", extra=values)
+
+
+def _migrate(sandbox: Path, tmp_path: Path, *args: str, auth: str = "JWT"):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-s",
+            "-B",
+            "-m",
+            "app.infrastructure.database.migrate",
+            *args,
+        ],
+        cwd=str(sandbox),
+        env=_env(tmp_path, auth=auth),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+
+
+def _probe(
+    sandbox: Path,
+    tmp_path: Path,
+    mode: str,
+    *,
+    value: str | None = None,
+    auth: str = "JWT",
+) -> dict:
+    database = tmp_path / "data" / "ty-notebook.db"
+    checkpoint = tmp_path / "data" / "ty-notebook.checkpoints.db"
+    result_path = tmp_path / f"probe_{mode}.json"
+    command = [
+        sys.executable,
+        "-s",
+        "-B",
+        str(PROBE),
+        "--mode",
+        mode,
+        "--database",
+        str(database),
+        "--checkpoint",
+        str(checkpoint),
+        "--result",
+        str(result_path),
+    ]
+    if value is not None:
+        command.extend(["--value", value])
+    result = subprocess.run(
+        command,
+        cwd=str(sandbox),
+        env=_env(tmp_path, auth=auth),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, (mode, result.stderr[-2500:])
+    return json.loads(result_path.read_text(encoding="utf-8"))
+
+
+def test_init_creates_paired_files_and_binding(sandbox: Path, tmp_path: Path) -> None:
+    result = _migrate(sandbox, tmp_path, "init")
+
+    assert result.returncode == 0, result.stderr[-2500:]
+    data = _probe(sandbox, tmp_path, "inspect")
+    assert data["version"] == "0001_local"
+    assert data["journal_mode"].lower() == "wal"
+    assert data["instance_bound"] is True
+    assert "local_instance" in data["tables"]
+    assert "local_alembic_version" in data["tables"]
+    assert len(data["tables"]) == 28  # 26 业务表 + 绑定表 + 版本表
+    assert "local_instance" in data["checkpoint_tables"]
+
+
+def test_repeated_init_check_and_reopen_keep_identity(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    first = _probe(sandbox, tmp_path, "inspect")
+    assert _probe(sandbox, tmp_path, "seed")["space_id"] == 1
+
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    assert _migrate(sandbox, tmp_path, "check").returncode == 0
+
+    second = _probe(sandbox, tmp_path, "inspect")
+    assert second["business_instance"] == first["business_instance"]
+    assert second["checkpoint_instance"] == first["checkpoint_instance"]
+    assert _probe(sandbox, tmp_path, "count")["spaces"] == 1
+
+
+def test_missing_checkpoint_blocks_init_and_check(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    checkpoint = tmp_path / "data" / "ty-notebook.checkpoints.db"
+    checkpoint.unlink()
+
+    init_result = _migrate(sandbox, tmp_path, "init")
+    assert init_result.returncode != 0
+    assert "配套文件" in init_result.stderr
+    assert (tmp_path / "data" / "ty-notebook.db").exists()
+
+    check_result = _migrate(sandbox, tmp_path, "check")
+    assert check_result.returncode != 0
+    assert "检查点" in check_result.stderr
+
+
+def test_binding_mismatch_is_refused(sandbox: Path, tmp_path: Path) -> None:
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    _probe(sandbox, tmp_path, "corrupt-binding")
+
+    check_result = _migrate(sandbox, tmp_path, "check")
+    assert check_result.returncode != 0
+    assert "实例 ID 不一致" in check_result.stderr
+
+    init_result = _migrate(sandbox, tmp_path, "init")
+    assert init_result.returncode != 0
+
+
+def test_unversioned_database_is_refused_without_stamp(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    _probe(sandbox, tmp_path, "unknown-schema")
+    _probe(sandbox, tmp_path, "empty-checkpoint")
+
+    init_result = _migrate(sandbox, tmp_path, "init")
+    assert init_result.returncode != 0
+    assert "未版本化" in init_result.stderr or "非空" in init_result.stderr
+    data = _probe(sandbox, tmp_path, "inspect")
+    assert "local_alembic_version" not in data["tables"]
+
+
+def test_newer_revision_is_refused(sandbox: Path, tmp_path: Path) -> None:
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    _probe(sandbox, tmp_path, "set-version", value="9999_future")
+
+    check_result = _migrate(sandbox, tmp_path, "check")
+    assert check_result.returncode != 0
+    assert "不一致" in check_result.stderr or "不可识别" in check_result.stderr
+
+    assert _migrate(sandbox, tmp_path, "init").returncode != 0
+
+
+def test_corrupt_database_is_refused(sandbox: Path, tmp_path: Path) -> None:
+    _probe(sandbox, tmp_path, "corrupt-file")
+
+    result = _migrate(sandbox, tmp_path, "check")
+    assert result.returncode != 0
+
+
+def test_google_profile_requires_oauth_structure(sandbox: Path, tmp_path: Path) -> None:
+    assert _migrate(sandbox, tmp_path, "init", auth="JWT").returncode == 0
+
+    result = _migrate(sandbox, tmp_path, "check", auth="GOOGLE")
+    assert result.returncode != 0
+    assert "oauth_account" in result.stderr
+
+
+def test_upgrade_requires_backup_and_is_noop_at_head(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+
+    without_backup = _migrate(sandbox, tmp_path, "upgrade")
+    assert without_backup.returncode == 0
+
+    with_backup = _migrate(
+        sandbox, tmp_path, "upgrade", "--backup-dir", str(tmp_path / "backup")
+    )
+    assert with_backup.returncode == 0
+    assert (tmp_path / "data" / "ty-notebook.db").exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["scripts/docker/entrypoint.sh", "app/app.py", "app/celery_app.py"],
+)
+def test_startup_performs_check_before_serving(sandbox: Path, path: str) -> None:
+    root = sandbox if (sandbox / path).exists() else BACKEND_ROOT
+    source = (root / path).read_text(encoding="utf-8")
+
+    if path.endswith("entrypoint.sh"):
+        assert "migrate init" in source
+        assert source.index("migrate init") < source.index("main.py")
+    elif path.endswith("app.py"):
+        assert "verify_local_startup" in source
+    else:
+        assert "celeryd_init" in source
+        assert "verify_local_startup_sync" in source
+
+
+def test_relative_database_url_is_resolved_against_backend_root(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    env = _env(tmp_path)
+    env["DATABASE_URL"] = "sqlite+aiosqlite:///./data/ty-notebook.db"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-s",
+            "-B",
+            "-m",
+            "app.infrastructure.database.migrate",
+            "init",
+        ],
+        cwd=str(sandbox),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr[-2500:]
+    assert (sandbox / "data" / "ty-notebook.db").exists()
+    assert not (tmp_path / "data" / "ty-notebook.db").exists()

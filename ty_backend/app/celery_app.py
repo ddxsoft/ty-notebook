@@ -4,8 +4,9 @@ import os
 import sys
 
 from celery import Celery
+from celery.signals import celeryd_init
 
-from app.bootstrap import bootstrap
+from app.bootstrap import bootstrap, current_settings
 
 # 引导必须先于任何应用模块导入：解析数据库目标并补齐选定环境文件的值。
 bootstrap()
@@ -65,3 +66,14 @@ if sys.platform.startswith("win"):
 celery_app.conf.update(celery_config)
 
 celery_app.conf.beat_schedule = {}
+
+
+@celeryd_init.connect
+def _verify_local_database(**_kwargs) -> None:
+    """Worker/Beat 消费或调度之前只做版本与绑定检查。"""
+    settings = current_settings() or bootstrap()
+    if not settings.is_local:
+        return
+    from app.infrastructure.database.local import verify_local_startup_sync
+
+    verify_local_startup_sync(settings)
