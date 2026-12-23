@@ -1,4 +1,3 @@
-# ruff: noqa: RUF001
 """End-to-end v0.3.0 reading loop: locate, translate, proofread, sync and degrade."""
 
 from __future__ import annotations
