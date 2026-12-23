@@ -25,6 +25,8 @@ from app.schemas.writing import (
     BookEntityUpdate,
     BookListResponse,
     BookRead,
+    BookSourceCreate,
+    BookSourceRead,
     BookTemplateRead,
     BookUpdate,
     ChapterCreate,
@@ -60,6 +62,13 @@ from app.services.writing.snapshot_service import (
     build_line_diff,
     create_chapter_snapshot,
     restore_chapter_from_snapshot,
+)
+from app.services.writing.source_service import (
+    SourceNotFoundError,
+    SourceValidationError,
+    create_source,
+    delete_source,
+    list_sources,
 )
 from app.services.writing.templates import get_book_template, list_book_templates
 from app.users import current_active_user
@@ -776,3 +785,80 @@ async def get_book_glossary(
         book_id=book.id,
     )
     return [MergedGlossaryTermRead.model_validate(item) for item in items]
+
+
+@router.get(
+    "/{book_id}/sources",
+    response_model=list[BookSourceRead],
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_book_sources(
+    book_id: int,
+    chapter_id: int | None = Query(default=None, ge=1),
+    include_book_wide: bool = Query(default=True),
+    usage_role: str | None = Query(default=None),
+    query: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    try:
+        sources = await list_sources(
+            session,
+            book.id,
+            chapter_id=chapter_id,
+            include_book_wide=include_book_wide,
+            usage_role=usage_role,
+            query=query,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return [BookSourceRead.model_validate(source) for source in sources]
+
+
+@router.post(
+    "/{book_id}/sources",
+    response_model=BookSourceRead,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_book_source(
+    book_id: int,
+    payload: BookSourceCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        source = await create_source(
+            session,
+            book.id,
+            payload.model_dump(),
+        )
+    except SourceValidationError as exc:
+        raise _validation_error(exc) from exc
+    return BookSourceRead.model_validate(source)
+
+
+@router.delete(
+    "/{book_id}/sources/{source_id}",
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def delete_book_source(
+    book_id: int,
+    source_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        await delete_source(session, book.id, source_id)
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"message": "Source deleted", "source_id": source_id}

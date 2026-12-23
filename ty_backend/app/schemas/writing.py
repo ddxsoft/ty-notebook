@@ -29,6 +29,14 @@ EntityType = Literal[
     "faction",
     "timeline",
 ]
+SourceType = Literal[
+    "local_document",
+    "local_note",
+    "zenkb_chunk",
+    "reader_block",
+    "manual_snippet",
+]
+SourceUsageRole = Literal["evidence", "quote", "background", "counterpoint"]
 
 
 class StyleGuideUpdate(BaseModel):
@@ -330,3 +338,34 @@ class SnapshotDiffResponse(BaseModel):
 class SnapshotRestoreResponse(BaseModel):
     snapshot_id: int
     chapter: ChapterRead
+
+
+class BookSourceCreate(BaseModel):
+    """One reader/note/ZenKB excerpt bound to a chapter or the whole book."""
+
+    chapter_id: int | None = Field(default=None, ge=1)
+    source_type: SourceType
+    source_ref_id: str | None = Field(default=None, max_length=255)
+    citation_key: str | None = Field(default=None, max_length=64)
+    title: str = Field(min_length=1, max_length=500)
+    excerpt: str = ""
+    locator: dict[str, Any] | None = None
+    usage_role: SourceUsageRole = "evidence"
+    author_note: str | None = None
+
+
+class BookSourceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    chapter_id: int | None = None
+    source_type: str
+    source_ref_id: str | None = None
+    citation_key: str | None = None
+    title: str
+    excerpt: str = ""
+    locator: dict[str, Any] | None = None
+    usage_role: str
+    author_note: str | None = None
+    created_at: datetime | None = None
