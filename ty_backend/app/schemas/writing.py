@@ -37,6 +37,14 @@ SourceType = Literal[
     "manual_snippet",
 ]
 SourceUsageRole = Literal["evidence", "quote", "background", "counterpoint"]
+ProposalStatus = Literal["pending", "approved", "rejected"]
+ProposalType = Literal[
+    "entity_create",
+    "entity_update",
+    "summary_update",
+    "chapter_patch",
+    "outline_update",
+]
 
 
 class StyleGuideUpdate(BaseModel):
@@ -369,3 +377,43 @@ class BookSourceRead(BaseModel):
     usage_role: str
     author_note: str | None = None
     created_at: datetime | None = None
+
+
+class ProposalRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    book_id: int
+    chapter_id: int | None = None
+    proposal_type: str
+    target_id: int | None = None
+    title: str
+    rationale: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    status: str
+    source_job_id: int | None = None
+    reviewed_by_id: UUID | None = None
+    reviewed_at: datetime | None = None
+    created_at: datetime | None = None
+
+
+class ProposalListResponse(BaseModel):
+    items: list[ProposalRead]
+    pending_count: int = 0
+
+
+class ProposalApplyRequest(BaseModel):
+    payload_override: dict[str, Any] | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+    summary_is_manual: bool | None = None
+
+
+class ProposalApplyResponse(BaseModel):
+    proposal: ProposalRead
+    chapter: ChapterRead | None = None
+    entity: BookEntityRead | None = None
+    created_chapter_ids: list[int] = Field(default_factory=list)
+
+
+class ProposalRejectRequest(BaseModel):
+    reason: str | None = None

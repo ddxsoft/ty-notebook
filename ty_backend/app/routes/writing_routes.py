@@ -35,6 +35,11 @@ from app.schemas.writing import (
     ChapterReorderRequest,
     ChapterUpdate,
     MergedGlossaryTermRead,
+    ProposalApplyRequest,
+    ProposalApplyResponse,
+    ProposalListResponse,
+    ProposalRead,
+    ProposalRejectRequest,
     SnapshotCreate,
     SnapshotDiffResponse,
     SnapshotRead,
@@ -57,6 +62,14 @@ from app.services.writing.entity_service import (
     list_entities,
     list_merged_glossary,
     update_entity,
+)
+from app.services.writing.proposal_service import (
+    ProposalConflictError,
+    ProposalNotFoundError,
+    ProposalStateError,
+    apply_proposal,
+    list_proposals,
+    reject_proposal,
 )
 from app.services.writing.snapshot_service import (
     build_line_diff,
@@ -862,3 +875,110 @@ async def delete_book_source(
     except SourceNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"message": "Source deleted", "source_id": source_id}
+
+
+@router.get(
+    "/{book_id}/proposals",
+    response_model=ProposalListResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def list_book_proposals(
+    book_id: int,
+    status: str | None = Query(default=None),
+    chapter_id: int | None = Query(default=None, ge=1),
+    proposal_type: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    try:
+        items, pending_count = await list_proposals(
+            session,
+            book.id,
+            status=status,
+            chapter_id=chapter_id,
+            proposal_type=proposal_type,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return ProposalListResponse(
+        items=[ProposalRead.model_validate(item) for item in items],
+        pending_count=pending_count,
+    )
+
+
+@router.post(
+    "/{book_id}/proposals/{proposal_id}/apply",
+    response_model=ProposalApplyResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def apply_book_proposal(
+    book_id: int,
+    proposal_id: int,
+    payload: ProposalApplyRequest | None = None,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    request = payload or ProposalApplyRequest()
+    try:
+        result = await apply_proposal(
+            session,
+            book,
+            proposal_id,
+            user_id=user.id,
+            payload_override=request.payload_override,
+            expected_version=request.expected_version,
+            summary_is_manual=request.summary_is_manual,
+        )
+    except ProposalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ProposalStateError, ProposalConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ProposalApplyResponse(
+        proposal=ProposalRead.model_validate(result["proposal"]),
+        chapter=(
+            ChapterRead.model_validate(result["chapter"])
+            if result.get("chapter") is not None
+            else None
+        ),
+        entity=(
+            BookEntityRead.model_validate(result["entity"])
+            if result.get("entity") is not None
+            else None
+        ),
+        created_chapter_ids=result.get("created_chapter_ids", []),
+    )
+
+
+@router.post(
+    "/{book_id}/proposals/{proposal_id}/reject",
+    response_model=ProposalRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def reject_book_proposal(
+    book_id: int,
+    proposal_id: int,
+    payload: ProposalRejectRequest | None = None,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        proposal = await reject_proposal(
+            session,
+            book,
+            proposal_id,
+            user_id=user.id,
+        )
+    except ProposalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProposalStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ProposalRead.model_validate(proposal)
