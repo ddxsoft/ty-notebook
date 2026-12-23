@@ -65,7 +65,7 @@ def alembic_config(settings: DatabaseSettings):
 
     config = Config()
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic_sqlite"))
-    config.set_main_option("sqlalchemy.url", settings.url)
+    config.set_main_option("sqlalchemy.url", settings.url.replace("%", "%%"))
     return config
 
 
@@ -160,7 +160,10 @@ async def upgrade_local(
         await engine.dispose()
 
     target = head_revision()
+    if _read_checkpoint_binding(checkpoint_path) != instance_id:
+        raise LocalDatabaseError("业务库与检查点文件的实例 ID 不一致，禁止升级")
     if current == target:
+        await check_local(settings)
         return {**_summary(settings, db_path, checkpoint_path, created=False)}
 
     known = known_revisions()
@@ -171,9 +174,7 @@ async def upgrade_local(
 
     if backup_dir is None:
         raise LocalDatabaseError("升级前必须提供 --backup-dir 以保存两个数据库的备份")
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    _backup(db_path, backup_dir)
-    _backup(checkpoint_path, backup_dir)
+    await asyncio.to_thread(_backup_pair, db_path, checkpoint_path, backup_dir)
 
     await asyncio.to_thread(_upgrade_database, settings)
 
@@ -183,7 +184,7 @@ async def upgrade_local(
         await _write_business_binding(engine, settings, instance_id)
     finally:
         await engine.dispose()
-    _write_checkpoint_binding(checkpoint_path, settings, instance_id)
+    # The checkpoint binding is immutable. Never recreate it during an upgrade.
     await check_local(settings)
     return {
         **_summary(settings, db_path, checkpoint_path, created=False),
@@ -277,8 +278,11 @@ def _ensure_writable(db_path: Path) -> None:
 
 def _upgrade_database(settings: DatabaseSettings) -> None:
     from alembic import command
+    from app.config import config
 
-    command.upgrade(alembic_config(settings), "head")
+    cfg = alembic_config(settings)
+    cfg.attributes["google"] = config.AUTH_TYPE == "GOOGLE"
+    command.upgrade(cfg, "head")
 
 
 def _remove_pair(db_path: Path, checkpoint_path: Path) -> None:
@@ -287,15 +291,32 @@ def _remove_pair(db_path: Path, checkpoint_path: Path) -> None:
             Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
-def _backup(source: Path, backup_dir: Path) -> None:
-    import shutil
+def _backup_pair(database: Path, checkpoint: Path, backup_dir: Path) -> None:
+    """Block writers on both files while SQLite snapshots committed pages including WAL."""
+    from contextlib import ExitStack, closing
 
-    destination = backup_dir / source.name
-    shutil.copy2(source, destination)
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{source}{suffix}")
-        if sidecar.exists():
-            shutil.copy2(sidecar, backup_dir / sidecar.name)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    if any(backup_dir.iterdir()):
+        raise LocalDatabaseError("备份目录必须为空")
+    with ExitStack() as stack:
+        for path in (database, checkpoint):
+            lock = stack.enter_context(
+                closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True))
+            )
+            lock.execute("BEGIN IMMEDIATE")
+        for path in (database, checkpoint):
+            target = backup_dir / path.name
+            target.touch(exist_ok=False)
+            with (
+                closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as src,
+                closing(sqlite3.connect(target)) as dst,
+            ):
+                src.backup(dst)
+                if (
+                    dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                    or dst.execute("PRAGMA foreign_key_check").fetchone()
+                ):
+                    raise LocalDatabaseError("备份完整性校验失败")
 
 
 def _summary(
@@ -400,7 +421,7 @@ async def _insert_instance(
 
 
 def _read_checkpoint_binding(checkpoint_path: Path) -> str | None:
-    connection = sqlite3.connect(checkpoint_path)
+    connection = sqlite3.connect(checkpoint_path.as_uri() + "?mode=ro", uri=True)
     try:
         row = connection.execute(
             f"SELECT instance_id FROM {INSTANCE_TABLE} LIMIT 1"
@@ -421,7 +442,7 @@ def _write_checkpoint_binding(
     connection = sqlite3.connect(checkpoint_path)
     try:
         connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute(INSTANCE_DDL.replace("IF NOT EXISTS ", ""))
+        connection.execute(INSTANCE_DDL)
         row = connection.execute(
             f"SELECT instance_id FROM {INSTANCE_TABLE} LIMIT 1"
         ).fetchone()
@@ -499,9 +520,10 @@ async def _schema_differences(engine: AsyncEngine) -> list[str]:
 
 
 def _compare_table(inspector, table, name: str) -> list[str]:
-    import app.config as app_config
+    from sqlalchemy.schema import CreateIndex
 
-    config = app_config.config
+    dialect = inspector.bind.dialect
+    compiler = dialect.ddl_compiler(dialect, None)
     differences: list[str] = []
     expected_columns = {column.name: column for column in table.columns}
     actual_columns = {column["name"]: column for column in inspector.get_columns(name)}
@@ -519,27 +541,31 @@ def _compare_table(inspector, table, name: str) -> list[str]:
         if bool(expected.primary_key) != bool(actual.get("primary_key", False)):
             differences.append(f"{name}.{column}: 主键标记不一致")
 
+        if expected.type.compile(dialect=dialect) != actual["type"].compile(
+            dialect=dialect
+        ):
+            differences.append(f"{name}.{column}: 类型不一致")
+        if compiler.get_column_default_string(expected) != actual["default"]:
+            differences.append(f"{name}.{column}: 数据库默认值不一致")
+
     expected_fks = {
         (
-            tuple(sorted(fk.parent.name for fk in constraint.elements)),
-            tuple(
-                sorted(
-                    element.target_fullname.split(".")[0]
-                    for element in constraint.elements
-                )
-            ),
+            tuple(e.parent.name for e in fk.elements),
+            tuple(e.target_fullname for e in fk.elements),
+            (fk.ondelete or "").upper(),
         )
-        for constraint in table.foreign_key_constraints
+        for fk in table.foreign_key_constraints
     }
     actual_fks = {
         (
-            tuple(sorted(fk.get("constrained_columns") or [])),
-            tuple(sorted([fk.get("referred_table") or ""])),
+            tuple(fk["constrained_columns"]),
+            tuple(f"{fk['referred_table']}.{c}" for c in fk["referred_columns"]),
+            (fk["options"].get("ondelete") or "").upper(),
         )
         for fk in inspector.get_foreign_keys(name)
     }
     if expected_fks != actual_fks:
-        differences.append(f"{name}: 外键不一致")
+        differences.append(f"{name}: 外键不一致 {expected_fks} {actual_fks}")
 
     expected_uniques = {
         tuple(sorted(constraint.columns.keys()))
@@ -553,39 +579,21 @@ def _compare_table(inspector, table, name: str) -> list[str]:
     if expected_uniques != actual_uniques:
         differences.append(f"{name}: 唯一键不一致")
 
-    expected_indexes = _reflectable_index_names(table)
-    declared_indexes = {index.name for index in table.indexes if index.name}
-    actual_indexes = {
-        index["name"] for index in inspector.get_indexes(name) if index.get("name")
+    # sqlite_master retains expression indexes that Inspector cannot reflect.
+    expected_indexes = {
+        idx.name: str(CreateIndex(idx).compile(dialect=dialect))
+        for idx in table.indexes
     }
-    if expected_indexes - actual_indexes:
-        differences.append(
-            f"{name}: 缺索引 {sorted(expected_indexes - actual_indexes)}"
-        )
-    # 表达式索引（如 ``updated_at DESC``）能建库但无法反射，只有完全不在
-    # 模型声明中的索引才算多余。
-    unexpected_indexes = actual_indexes - declared_indexes
-    if config.AUTH_TYPE != "GOOGLE" and unexpected_indexes:
-        differences.append(f"{name}: 多余索引 {sorted(unexpected_indexes)}")
+    actual_indexes = dict(
+        inspector.bind.exec_driver_sql(
+            "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+            (name,),
+        ).all()
+    )
+    for key in sorted(expected_indexes.keys() | actual_indexes.keys()):
+        if expected_indexes.get(key) != actual_indexes.get(key):
+            differences.append(f"{name}.{key}: 索引不一致")
     return differences
-
-
-def _reflectable_index_names(table) -> set[str]:
-    """只返回 SQLite inspector 能反射的普通列索引。
-
-    表达式索引（例如 ``lower(source_term)``）在 SQLite 里没有可反射的结构，
-    由迁移冻结并比对 DDL 文本，而不是走 inspector。
-    """
-    from sqlalchemy import Column
-
-    names: set[str] = set()
-    for index in table.indexes:
-        if not index.name:
-            continue
-        if any(not isinstance(expression, Column) for expression in index.expressions):
-            continue
-        names.add(index.name)
-    return names
 
 
 def _compare_auth(inspector, actual_tables: set[str]) -> list[str]:

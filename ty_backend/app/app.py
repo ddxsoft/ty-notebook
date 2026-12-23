@@ -16,15 +16,14 @@ from app.agents.new_chat.memory_store import (
 )
 from app.bootstrap import bootstrap, current_settings
 from app.config import config
-from app.db import User, create_db_and_tables, get_async_session
+from app.db import User, get_async_session
 from app.routes import router as crud_router
 from app.schemas import UserCreate, UserRead, UserUpdate
 from app.services.zenkb_client import close_zenkb_client, init_zenkb_client
 from app.users import SECRET, auth_backend, current_active_user, fastapi_users
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def verify_database_startup():
     settings = current_settings() or bootstrap()
     if settings.is_local:
         # Local 只校验版本与绑定；建库与升级由 migrate init/upgrade 负责。
@@ -32,8 +31,14 @@ async def lifespan(app: FastAPI):
 
         await verify_local_startup(settings)
     else:
-        # Not needed if you setup a migration system like Alembic
-        await create_db_and_tables()
+        from app.infrastructure.database.postgres import check_server
+
+        await check_server(settings)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await verify_database_startup()
     # Setup LangGraph checkpointer tables for conversation persistence
     await setup_checkpointer_tables()
     # Setup optional long-term memory tables when the feature is enabled

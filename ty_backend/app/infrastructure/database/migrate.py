@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--backup-dir",
         type=Path,
         default=None,
-        help="upgrade 前保存备份的目录",
+        help="仅 SQLite，停写后使用空的备份目录；PG 请先自行完成外部备份",
     )
     return parser
 

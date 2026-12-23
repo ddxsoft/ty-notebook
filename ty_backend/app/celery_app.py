@@ -4,7 +4,7 @@ import os
 import sys
 
 from celery import Celery
-from celery.signals import celeryd_init
+from celery.signals import beat_init, celeryd_init
 
 from app.bootstrap import bootstrap, current_settings
 
@@ -68,12 +68,19 @@ celery_app.conf.update(celery_config)
 celery_app.conf.beat_schedule = {}
 
 
+@beat_init.connect
 @celeryd_init.connect
-def _verify_local_database(**_kwargs) -> None:
-    """Worker/Beat 消费或调度之前只做版本与绑定检查。"""
-    settings = current_settings() or bootstrap()
-    if not settings.is_local:
-        return
-    from app.infrastructure.database.local import verify_local_startup_sync
-
-    verify_local_startup_sync(settings)
+def _verify_database(**_kwargs) -> None:
+    """Signal.send catches Exception, so a rejected startup must exit explicitly."""
+    import asyncio
+    try:
+        settings = current_settings() or bootstrap()
+        if settings.is_local:
+            from app.infrastructure.database.local import verify_local_startup_sync
+            verify_local_startup_sync(settings)
+        else:
+            from app.infrastructure.database.postgres import check_server
+            asyncio.run(check_server(settings))
+    except Exception as exc:
+        print(f"Database preflight failed ({type(exc).__name__}); run migrate check", file=sys.stderr)
+        raise SystemExit(2) from exc

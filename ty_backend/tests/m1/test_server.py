@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.baseline_v050._isolation import BACKEND_ROOT, build_isolated_env
+from tests.m1.pg_guard import markers, verify_target
 
 SAMPLE = Path(__file__).with_name("pg_sample.py")
 HEAD = "e0f1a2b3c4d5"
@@ -32,9 +33,15 @@ pytestmark = pytest.mark.skipif(
 
 
 def _env(url: str, *, auth: str = "JWT", dimension: str = "768") -> dict[str, str]:
+    verify_target(url, os.environ)
+    root = Path(tempfile.mkdtemp(prefix="m1-server-env-"))
+    marker = root / "empty.env"
+    marker.touch()
     return build_isolated_env(
-        Path(tempfile.mkdtemp(prefix="m1-server-env-")),
+        root,
         extra={
+            "TY_ENV_FILE": str(marker),
+            **markers(),
             "APP_PROFILE": "server",
             "DATABASE_URL": url,
             "AUTH_TYPE": auth,
@@ -80,8 +87,6 @@ def _sample(url: str, mode: str, revision: str = "head") -> dict:
             str(SAMPLE),
             "--mode",
             mode,
-            "--url",
-            url,
             "--revision",
             revision,
             "--result",
@@ -93,6 +98,16 @@ def _sample(url: str, mode: str, revision: str = "head") -> dict:
     payload = json.loads(result_path.read_text(encoding="utf-8"))
     shutil.rmtree(result_path.parent, ignore_errors=True)
     return payload
+
+
+def test_wrong_password_is_refused():
+    import psycopg
+    from sqlalchemy.engine import make_url
+
+    verify_target(PG_URL, os.environ)
+    wrong = make_url(PG_URL).set(drivername="postgresql", password="incorrect")
+    with pytest.raises(psycopg.OperationalError, match="password|认证|密码"):
+        psycopg.connect(wrong.render_as_string(hide_password=False))
 
 
 def test_empty_database_upgrades_along_original_chain() -> None:
@@ -125,9 +140,9 @@ def test_legacy_chain_with_data_survives_upgrade() -> None:
     assert legacy["revision"] == HEAD
     seeded = _sample(PG_ORM_URL, "seed_legacy")
 
-    upgrade = _migrate(
-        PG_ORM_URL, "upgrade", "--backup-dir", str(BACKEND_ROOT / ".tmp-m1-backup")
-    )
+    refused = _migrate(PG_ORM_URL, "upgrade", "--backup-dir", "unsupported")
+    assert refused.returncode != 0 and "--backup-dir" in refused.stderr
+    upgrade = _migrate(PG_ORM_URL, "upgrade")
     assert upgrade.returncode == 0, upgrade.stderr[-2500:]
 
     state = _sample(PG_ORM_URL, "inspect")

@@ -38,6 +38,8 @@ def bootstrap(
 
     if _settings is None:
         root_path = Path(root) if root is not None else BACKEND_ROOT
+        if env_file is None and "TY_ENV_FILE" in os.environ:
+            env_file = Path(os.environ["TY_ENV_FILE"])
         file_path = Path(env_file) if env_file is not None else root_path / _env_name()
         if not file_path.is_absolute():
             file_path = root_path / file_path

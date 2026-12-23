@@ -21,7 +21,7 @@ from app.bootstrap import bootstrap
 
 config = context.config
 settings = bootstrap(required="local")
-config.set_main_option("sqlalchemy.url", settings.url)
+config.set_main_option("sqlalchemy.url", settings.url.replace("%","%%"))
 
 target_metadata = None
 VERSION_TABLE = "local_alembic_version"

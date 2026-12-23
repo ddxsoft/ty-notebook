@@ -65,6 +65,10 @@ async def check_server(settings: DatabaseSettings) -> None:
             if extension is None:
                 raise ServerDatabaseError(ADMIN_HINT)
 
+            from alembic.script import ScriptDirectory
+            head = ScriptDirectory(str(BACKEND_ROOT / "alembic")).get_current_head()
+            if not head or await _revision(connection) != head:
+                raise ServerDatabaseError("PG 版本不匹配，请先执行显式迁移")
             rows = (await connection.execute(PG_DIMENSION_SQL)).all()
             if len(rows) != 2:
                 raise ServerDatabaseError(
@@ -129,7 +133,7 @@ async def upgrade_server(
         )
 
     if backup_dir is not None:
-        backup_dir.mkdir(parents=True, exist_ok=True)
+        raise ServerDatabaseError("--backup-dir 仅用于 SQLite，PG 升级前请使用外部备份并验证恢复")
 
     await asyncio.to_thread(_run_alembic_upgrade, settings)
 
@@ -237,5 +241,5 @@ def _run_alembic_upgrade(settings: DatabaseSettings) -> None:
 
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-    config.set_main_option("sqlalchemy.url", settings.url)
+    config.set_main_option("sqlalchemy.url", settings.url.replace("%","%%"))
     command.upgrade(config, "head")

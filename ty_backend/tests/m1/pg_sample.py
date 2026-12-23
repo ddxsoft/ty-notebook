@@ -33,7 +33,7 @@ def _alembic(url: str, revision: str) -> dict:
 
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-    config.set_main_option("sqlalchemy.url", url)
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(config, revision)
     return {"revision": revision}
 
@@ -87,40 +87,40 @@ def _seed_legacy(url: str) -> dict:
 
 def _inspect(url: str) -> dict:
     with _connect(url) as connection, connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() "
-                "ORDER BY tablename"
-            )
-            tables = [row[0] for row in cursor.fetchall()]
-            version = None
-            if "alembic_version" in tables:
-                cursor.execute("SELECT version_num FROM alembic_version")
-                row = cursor.fetchone()
-                version = row[0] if row else None
-            cursor.execute(
-                "SELECT c.relname, format_type(a.atttypid, a.atttypmod) "
-                "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
-                "WHERE c.relnamespace = current_schema()::regnamespace "
-                "AND c.relname IN ('documents','chunks') AND a.attname='embedding' "
-                "AND NOT a.attisdropped ORDER BY c.relname"
-            )
-            dimensions = [list(row) for row in cursor.fetchall()]
-            cursor.execute(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
-                "ORDER BY indexname"
-            )
-            indexes = [row[0] for row in cursor.fetchall()]
-            counts = {}
-            for table in (
-                "user",
-                "searchspaces",
-                "documents",
-                "chunks",
-                "oauth_account",
-            ):
-                if table in tables:
-                    cursor.execute(f'SELECT count(*) FROM "{table}"')
-                    counts[table] = cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema() "
+            "ORDER BY tablename"
+        )
+        tables = [row[0] for row in cursor.fetchall()]
+        version = None
+        if "alembic_version" in tables:
+            cursor.execute("SELECT version_num FROM alembic_version")
+            row = cursor.fetchone()
+            version = row[0] if row else None
+        cursor.execute(
+            "SELECT c.relname, format_type(a.atttypid, a.atttypmod) "
+            "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+            "WHERE c.relnamespace = current_schema()::regnamespace "
+            "AND c.relname IN ('documents','chunks') AND a.attname='embedding' "
+            "AND NOT a.attisdropped ORDER BY c.relname"
+        )
+        dimensions = [list(row) for row in cursor.fetchall()]
+        cursor.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
+            "ORDER BY indexname"
+        )
+        indexes = [row[0] for row in cursor.fetchall()]
+        counts = {}
+        for table in (
+            "user",
+            "searchspaces",
+            "documents",
+            "chunks",
+            "oauth_account",
+        ):
+            if table in tables:
+                cursor.execute(f'SELECT count(*) FROM "{table}"')
+                counts[table] = cursor.fetchone()[0]
     return {
         "tables": tables,
         "version": version,
@@ -130,38 +130,31 @@ def _inspect(url: str) -> dict:
     }
 
 
-def _drop_oauth(url: str) -> dict:
-    with _connect(url) as connection, connection.cursor() as cursor:
-        cursor.execute("DROP TABLE IF EXISTS oauth_account CASCADE")
-        connection.commit()
-    return {"dropped": "oauth_account"}
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--mode",
-        choices=["alembic", "create_all", "seed_legacy", "inspect", "drop_oauth"],
+        choices=["alembic", "create_all", "seed_legacy", "inspect"],
         required=True,
     )
-    parser.add_argument("--url", required=True)
     parser.add_argument("--revision", default="head")
     parser.add_argument("--result", required=True)
     opts = parser.parse_args()
 
     os.environ.setdefault("APP_PROFILE", "server")
-    os.environ.setdefault("DATABASE_URL", opts.url)
+    from tests.m1.pg_guard import verify_target
+
+    url = os.environ["DATABASE_URL"]
+    verify_target(url, os.environ)
 
     if opts.mode == "alembic":
-        payload = _alembic(opts.url, opts.revision)
+        payload = _alembic(url, opts.revision)
     elif opts.mode == "create_all":
-        payload = _create_all(opts.url)
+        payload = _create_all(url)
     elif opts.mode == "seed_legacy":
-        payload = _seed_legacy(opts.url)
-    elif opts.mode == "drop_oauth":
-        payload = _drop_oauth(opts.url)
+        payload = _seed_legacy(url)
     else:
-        payload = _inspect(opts.url)
+        payload = _inspect(url)
 
     Path(opts.result).write_text(
         json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8"

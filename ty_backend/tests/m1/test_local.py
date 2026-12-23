@@ -101,7 +101,7 @@ def test_init_creates_paired_files_and_binding(sandbox: Path, tmp_path: Path) ->
 
     assert result.returncode == 0, result.stderr[-2500:]
     data = _probe(sandbox, tmp_path, "inspect")
-    assert data["version"] == "0001_local"
+    assert data["version"] == "0002_oauth"
     assert data["journal_mode"].lower() == "wal"
     assert data["instance_bound"] is True
     assert "local_instance" in data["tables"]
@@ -147,6 +147,7 @@ def test_binding_mismatch_is_refused(sandbox: Path, tmp_path: Path) -> None:
     assert _migrate(sandbox, tmp_path, "init").returncode == 0
     _probe(sandbox, tmp_path, "corrupt-binding")
 
+    assert _migrate(sandbox, tmp_path, "upgrade").returncode != 0
     check_result = _migrate(sandbox, tmp_path, "check")
     assert check_result.returncode != 0
     assert "实例 ID 不一致" in check_result.stderr
@@ -255,3 +256,68 @@ def test_relative_database_url_is_resolved_against_backend_root(
     assert result.returncode == 0, result.stderr[-2500:]
     assert (sandbox / "data" / "ty-notebook.db").exists()
     assert not (tmp_path / "data" / "ty-notebook.db").exists()
+
+
+@pytest.mark.parametrize("signal", ["celeryd_init", "beat_init"])
+def test_celery_refuses_missing_database(sandbox, tmp_path, signal):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            f"import app.celery_app; from celery.signals import {signal}; {signal}.send(sender='test')",
+        ],
+        env=_env(tmp_path),
+        cwd=sandbox,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    assert not (tmp_path / "data" / "ty-notebook.db").exists()
+
+
+def test_upgrade_from_frozen_baseline(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    revision = sandbox / "alembic_sqlite" / "versions" / "0002_oauth.py"
+    saved = revision.rename(tmp_path / "0002_oauth.py")
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    saved.rename(revision)
+    db = tmp_path / "data" / "ty-notebook.db"
+    checkpoint = db.with_name("ty-notebook.checkpoints.db")
+    with closing(sqlite3.connect(checkpoint)) as conn:
+        conn.execute("CREATE TABLE sentinel(id INTEGER)")
+        conn.execute("INSERT INTO sentinel VALUES (42)")
+        conn.commit()
+    assert _migrate(sandbox, tmp_path, "upgrade").returncode != 0
+    backup = tmp_path / "backup"
+    result = _migrate(
+        sandbox, tmp_path, "upgrade", "--backup-dir", str(backup), auth="GOOGLE"
+    )
+    assert result.returncode == 0, result.stderr
+    assert _migrate(sandbox, tmp_path, "check", auth="GOOGLE").returncode == 0
+    for file in (db, checkpoint):
+        with (
+            closing(sqlite3.connect(backup / file.name)) as saved_db,
+            closing(sqlite3.connect(file)) as live,
+        ):
+            assert saved_db.execute("pragma integrity_check").fetchone() == ("ok",)
+            q = "select instance_id from local_instance"
+            assert saved_db.execute(q).fetchone() == live.execute(q).fetchone()
+            if file == db:
+                assert saved_db.execute(
+                    "select version_num from local_alembic_version"
+                ).fetchone() == ("0001_local",)
+            else:
+                assert live.execute("select id from sentinel").fetchone() == (42,)
+
+
+def test_check_rejects_missing_expression_index(sandbox, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    with closing(sqlite3.connect(tmp_path / "data" / "ty-notebook.db")) as db:
+        db.execute("DROP INDEX uq_reader_glossary_term")
+    assert _migrate(sandbox, tmp_path, "check").returncode != 0

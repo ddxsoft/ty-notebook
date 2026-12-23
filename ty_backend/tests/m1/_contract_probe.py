@@ -465,7 +465,81 @@ async def case_google(session) -> dict:
     }
 
 
+async def case_translation(session):
+    from sqlalchemy import delete, func, select
+    from sqlalchemy.exc import IntegrityError
+
+    import app.db as db
+
+    user = await _new_user(session, "translation")
+    space = await _new_space(session, user, "translation")
+    item = db.ReaderItem(
+        search_space_id=space.id,
+        source_type="upload",
+        source_id=uuid.uuid4().hex,
+        title="Test",
+        format="md",
+    )
+    session.add(item)
+    await session.flush()
+    chapter = db.ReaderChapter(
+        reader_item_id=item.id, chapter_key="one", title="Chapter"
+    )
+    session.add(chapter)
+    await session.flush()
+    ids = {"chapter_id": chapter.id, "reader_item_id": item.id}
+    block = db.ReaderBlock(**ids, source_text="text", content_hash="a" * 64)
+    job = db.TranslationJob(
+        **ids, search_space_id=space.id, created_by_id=user.id, target_lang="zh"
+    )
+    session.add_all([block, job])
+    await session.flush()
+    values = {
+        **ids,
+        "block_id": block.id,
+        "content_hash": block.content_hash,
+        "target_lang": "zh",
+        "translated_text": "译文",
+        "provider": "fake",
+        "model_name": "fake",
+    }
+    session.add(db.BlockTranslation(**values))
+    await session.commit()
+    job_id = job.id
+    duplicate = False
+    try:
+        async with session.begin_nested():
+            session.add(db.BlockTranslation(**values))
+            await session.flush()
+    except IntegrityError:
+        duplicate = True
+    session.expunge_all()
+    translations = select(db.BlockTranslation).where(
+        db.BlockTranslation.block_id == block.id
+    )
+    loaded = (await session.scalars(translations)).one()
+    await session.execute(
+        delete(db.ReaderChapter).where(db.ReaderChapter.id == chapter.id)
+    )
+    await session.commit()
+    remaining = await session.scalar(
+        select(func.count()).select_from(translations.subquery())
+    )
+    detached = (await session.get(db.TranslationJob, job_id)).chapter_id is None
+    await session.execute(delete(db.ReaderItem).where(db.ReaderItem.id == item.id))
+    await session.commit()
+    session.expunge_all()
+    return {
+        "text": loaded.translated_text,
+        "duplicate": duplicate,
+        "remaining": remaining,
+        "chapter_detached": detached,
+        "job_removed": await session.get(db.TranslationJob, job_id) is None,
+    }
+
+
 CASES = {
+    "translation": case_translation,
     "rbac": case_rbac,
     "json": case_json,
     "documents": case_documents,
@@ -475,6 +549,12 @@ CASES = {
 
 
 async def _run(case: str) -> dict:
+    import os
+
+    if os.environ.get("APP_PROFILE") == "server":
+        from tests.m1.pg_guard import verify_target
+
+        verify_target(os.environ["DATABASE_URL"], os.environ)
     engine, maker = _session_maker()
     try:
         async with maker() as session:

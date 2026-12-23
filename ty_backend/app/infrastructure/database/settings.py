@@ -155,7 +155,7 @@ def resolve_profile(
             raise DatabaseSettingsError("DATABASE_URL: 缺少数据库名")
         database_path = None
         checkpoint_path = None
-        url = str(parsed.set(query={}))
+        url = parsed.render_as_string(hide_password=False)
         target_id = _server_target_id(parsed, database)
 
     origin = _combine_origins(profile_origin, url_origin)

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.baseline_v050._isolation import BACKEND_ROOT, build_isolated_env
+from tests.m1.pg_guard import markers, verify_target
 
 PROFILE = (os.environ.get("M1_TEST_PROFILE") or "local").strip().lower()
 SERVER_URL = os.environ.get("V050_TEST_PG_URL")
@@ -40,8 +41,9 @@ def _env() -> dict[str, str]:
         }
     else:
         if not SERVER_URL:
-            pytest.skip("server profile 需要 V050_TEST_PG_URL")
+            pytest.fail("server profile 需要 V050_TEST_PG_URL")
         values = {
+            **markers(),
             "APP_PROFILE": "server",
             "DATABASE_URL": SERVER_URL,
             "AUTH_TYPE": "JWT",
@@ -52,12 +54,16 @@ def _env() -> dict[str, str]:
     values.update(
         {"DEV_AUTO_USER": "FALSE", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     )
-    return build_isolated_env(
-        Path(tempfile.mkdtemp(prefix="m1-contract-env-")), extra=values
-    )
+    root = Path(tempfile.mkdtemp(prefix="m1-contract-env-"))
+    marker = root / "empty.env"
+    marker.touch()
+    values["TY_ENV_FILE"] = str(marker)
+    return build_isolated_env(root, extra=values)
 
 
 def _migrate(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    if env["APP_PROFILE"] == "server":
+        verify_target(env["DATABASE_URL"], env)
     return subprocess.run(
         [
             sys.executable,
@@ -120,7 +126,7 @@ def _case(env: dict[str, str], case: str) -> dict:
     return payload
 
 
-@pytest.mark.parametrize("case", ["rbac", "json", "documents", "books"])
+@pytest.mark.parametrize("case", ["rbac", "json", "documents", "books", "translation"])
 def test_shared_contracts(case: str, migrated_env: dict[str, str]) -> None:
     data = _case(migrated_env, case)
     profile = migrated_env["APP_PROFILE"]
@@ -159,6 +165,14 @@ def test_shared_contracts(case: str, migrated_env: dict[str, str]) -> None:
             "UniqueViolation",
             "inserted",
         }
+    elif case == "translation":
+        assert data == {
+            "text": "译文",
+            "duplicate": True,
+            "remaining": 0,
+            "chapter_detached": True,
+            "job_removed": True,
+        }
     elif case == "books":
         assert data["chapter_order"] == ["c1", "c2"]
         assert data["duplicate_chapter"] in {"IntegrityError", "UniqueViolation"}
@@ -171,48 +185,17 @@ def test_shared_contracts(case: str, migrated_env: dict[str, str]) -> None:
         assert data["utc_stored"] is True
 
 
-def test_google_oauth_roundtrip(migrated_env: dict[str, str]) -> None:
-    env = dict(migrated_env)
+def test_google_oauth_roundtrip() -> None:
+    env = _env()
     env["AUTH_TYPE"] = "GOOGLE"
-    google_init = _migrate("init", env=env)
-    if PROFILE == "local":
-        # Local 基线不含 OAuth 分支表，这是 M1 记录的已知边界。
-        assert "oauth_account" in google_init.stderr or google_init.returncode != 0
-        return
-
-    assert google_init.returncode == 0, google_init.stderr[-2500:]
-    try:
-        data = _case(env, "google")
-        # ORM 目前把 user_id 置空而列是 NOT NULL（既有行为，记录为已知问题）；
-        # 数据库层 ON DELETE CASCADE 能正确清理 OAuth 行。
-        assert data["orm_delete"] in {None, "IntegrityError"}
-        assert data["oauth_after_db_delete"] == 0
-        assert data["account_email"].startswith("m1-google-")
-    finally:
-        # 清理 Google 分支，避免污染同一实例上的 JWT 断言。
-        cleanup = subprocess.run(
-            [
-                sys.executable,
-                "-s",
-                "-B",
-                str(Path(__file__).with_name("pg_sample.py")),
-                "--mode",
-                "drop_oauth",
-                "--url",
-                migrated_env["DATABASE_URL"],
-                "--result",
-                str(Path(tempfile.mkdtemp(prefix="m1-drop-")) / "drop.json"),
-            ],
-            cwd=str(BACKEND_ROOT),
-            env=migrated_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-            check=False,
-        )
-        assert cleanup.returncode == 0, cleanup.stderr[-2000:]
+    if PROFILE == "server":
+        env["DATABASE_URL"] = os.environ["V050_TEST_PG_ORM_URL"]
+    result = _migrate("init", env=env)
+    assert result.returncode == 0, result.stderr[-2500:]
+    data = _case(env, "google")
+    assert data["orm_delete"] is None
+    assert data["oauth_after_db_delete"] == 0
+    assert data["account_email"].startswith("m1-google-")
 
 
 def test_migration_state_matches_profile(migrated_env: dict[str, str]) -> None:

@@ -28,7 +28,7 @@ if settings.is_local:
     )
 
 # 连接串只能来自唯一解析器；alembic.ini 不得保留可用的默认连接。
-config.set_main_option("sqlalchemy.url", settings.url)
+config.set_main_option("sqlalchemy.url", settings.url.replace("%","%%"))
 
 # Import your models base（放在引导之后，避免导入期初始化模型）
 from app.db import Base  # noqa: E402

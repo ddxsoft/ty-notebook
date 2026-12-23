@@ -575,7 +575,7 @@ if config.AUTH_TYPE == "GOOGLE":
 
     class User(SQLAlchemyBaseUserTableUUID, Base):
         oauth_accounts: Mapped[list[OAuthAccount]] = relationship(
-            "OAuthAccount", lazy="joined"
+            "OAuthAccount", lazy="joined", cascade="all, delete-orphan", passive_deletes=True
         )
         search_spaces = relationship("SearchSpace", back_populates="user")
 
@@ -596,7 +596,7 @@ if config.AUTH_TYPE == "GOOGLE":
             Integer,
             nullable=False,
             default=config.PAGES_LIMIT,
-            server_default=str(config.PAGES_LIMIT),
+            server_default="500" if _settings.is_local else str(config.PAGES_LIMIT),
         )
         pages_used = Column(Integer, nullable=False, default=0, server_default="0")
 
@@ -622,7 +622,7 @@ else:
             Integer,
             nullable=False,
             default=config.PAGES_LIMIT,
-            server_default=str(config.PAGES_LIMIT),
+            server_default="500" if _settings.is_local else str(config.PAGES_LIMIT),
         )
         pages_used = Column(Integer, nullable=False, default=0, server_default="0")
 
