@@ -27,6 +27,7 @@ from app.agents.new_chat.middleware import (
     ZenKBResilienceMiddleware,
 )
 from app.agents.new_chat.subagents import (
+    WRITING_SUBAGENT_NAMES,
     ZENKB_RESEARCHER_NAME,
     SubagentToolProgressMiddleware,
     build_taiyi_subagents,
@@ -100,12 +101,18 @@ def create_taiyi_deep_agent(
             research_llm=research_llm,
             enabled=subagent_enabled,
         )
-    # Delegation stays useful as long as at least one subagent is not ZenKB-backed,
-    # so the dynamic prompt middleware must not hide "task" for those runs.
+    # The continuity reviewer is a writing-only capability: it must not keep
+    # "task" alive on home chat when ZenKB is unavailable. Only genuinely
+    # general-purpose non-ZenKB subagents widen the home-chat tool surface.
+    subagent_names = [
+        str(spec.get("name")) for spec in resolved_subagents if isinstance(spec, dict)
+    ]
     has_non_zenkb_subagents = any(
-        str(spec.get("name")) != ZENKB_RESEARCHER_NAME
-        for spec in resolved_subagents
-        if isinstance(spec, dict)
+        name != ZENKB_RESEARCHER_NAME and name not in WRITING_SUBAGENT_NAMES
+        for name in subagent_names
+    )
+    has_writing_subagents = any(
+        name in WRITING_SUBAGENT_NAMES for name in subagent_names
     )
     if not any(
         isinstance(m, TaiyiDynamicPromptMiddleware) for m in resolved_middleware
@@ -114,6 +121,7 @@ def create_taiyi_deep_agent(
             TaiyiDynamicPromptMiddleware(
                 include_memory_prompt=include_memory_prompt,
                 has_non_zenkb_subagents=has_non_zenkb_subagents,
+                has_writing_subagents=has_writing_subagents,
             )
         )
     for required_middleware in (

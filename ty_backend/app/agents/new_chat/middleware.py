@@ -23,6 +23,9 @@ from app.services.zenkb_client import ZenKBError
 
 logger = logging.getLogger(__name__)
 
+BOOK_CONTINUITY_REVIEWER_NAME = "book_continuity_reviewer"
+WRITING_SUBAGENT_NAMES = frozenset({BOOK_CONTINUITY_REVIEWER_NAME})
+
 LONG_TERM_MEMORY_PROMPT_ADDENDUM = """
 <long_term_memory>
 Long-term memory is enabled at /memories/ for the current search space and user.
@@ -90,10 +93,12 @@ class TaiyiDynamicPromptMiddleware(AgentMiddleware):
         *,
         include_memory_prompt: bool | None = None,
         has_non_zenkb_subagents: bool = False,
+        has_writing_subagents: bool = False,
     ) -> None:
         super().__init__()
         self._include_memory_prompt = include_memory_prompt
         self._has_non_zenkb_subagents = has_non_zenkb_subagents
+        self._has_writing_subagents = has_writing_subagents
 
     def _apply(self, request: ModelRequest) -> ModelRequest:
         runtime = getattr(request, "runtime", None)
@@ -108,10 +113,15 @@ class TaiyiDynamicPromptMiddleware(AgentMiddleware):
         if not ctx.zenkb_enabled_for_space:
             # ZenKB-backed tools are unusable for this space.
             hidden_tool_names.update(ZENKB_TOOL_NAMES)
-            # Hide delegation only when no subagent can do useful work: a
-            # non-ZenKB subagent (for example a future continuity reviewer) must
-            # stay reachable even though ZenKB is unavailable.
-            if not self._has_non_zenkb_subagents:
+            # The writing subagent is only reachable from a book-bound writing
+            # run. Home chat must keep the v0.2.0 surface even though the
+            # continuity reviewer is registered globally.
+            writing_delegation = (
+                self._has_writing_subagents
+                and ctx.writing_mode
+                and ctx.book_id is not None
+            )
+            if not self._has_non_zenkb_subagents and not writing_delegation:
                 hidden_tool_names.add("task")
         else:
             addenda.append(build_zenkb_prompt_addendum(ctx.zenkb_collection_catalog))

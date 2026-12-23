@@ -21,6 +21,12 @@ from app.agents.new_chat.progress_events import (
     emit_custom_event,
     get_active_stream_writer,
 )
+from app.agents.new_chat.tools.writing import (
+    create_get_book_overview_tool,
+    create_list_chapter_sources_tool,
+    create_read_book_chapter_tool,
+    create_search_book_entities_tool,
+)
 from app.agents.new_chat.tools.zenkb import (
     create_expand_zenkb_chunk_tool,
     create_read_zenkb_document_tool,
@@ -43,6 +49,34 @@ historical version. Use only evidence returned by the ZenKB tools. Return a conc
 structured brief with no greeting or filler, and preserve exact short handles such as
 [citation:zk-1]. Never invent handles or collection IDs. If evidence is unavailable,
 say so plainly and suggest what remains uncertain.
+""".strip()
+
+BOOK_CONTINUITY_REVIEWER_NAME = "book_continuity_reviewer"
+WRITING_SUBAGENT_NAMES = frozenset({BOOK_CONTINUITY_REVIEWER_NAME})
+BOOK_CONTINUITY_REVIEWER_DESCRIPTION = (
+    "Read-only continuity editor for one book in the Taiyi writing studio. "
+    "Delegate cross-chapter consistency questions: timeline conflicts, "
+    "character/terminology drift, dangling citations and argument gaps. It only "
+    "reads the bound book and ZenKB evidence, then returns a prioritized issue "
+    "brief; it never edits the manuscript."
+)
+BOOK_CONTINUITY_REVIEWER_SYSTEM_PROMPT = """
+You are book_continuity_reviewer, a read-only continuity editor for Taiyi.
+You are bound to exactly one book. Never ask for a book id, never reach another
+book or search space, and never attempt to rewrite, overwrite or save anything.
+
+Review the assigned chapters for cross-chapter consistency:
+- timeline and factual contradictions;
+- terminology drift against the truth library and merged glossary;
+- character/world-rule inconsistencies;
+- dangling or unverifiable [citation:...] handles;
+- argument gaps and unsupported claims.
+
+Use only the book tools and verified ZenKB evidence. For every issue return:
+severity (error/warning/info), category, chapter identifier, an exact short
+excerpt copied from the manuscript, what it conflicts with, a concise
+description, and a concrete suggested fix. If you find nothing, say so plainly.
+Never invent citations or excerpts.
 """.strip()
 
 
@@ -286,6 +320,36 @@ def build_zenkb_researcher_subagent(*, model: BaseChatModel) -> CompiledSubAgent
     }
 
 
+def build_book_continuity_reviewer_subagent(
+    *, model: BaseChatModel
+) -> CompiledSubAgent:
+    """Compile the isolated, strictly read-only continuity reviewer subagent."""
+    compiled = create_agent(
+        model=model,
+        tools=[
+            create_get_book_overview_tool(),
+            create_read_book_chapter_tool(),
+            create_search_book_entities_tool(),
+            create_list_chapter_sources_tool(),
+            create_search_zenkb_tool(),
+            create_expand_zenkb_chunk_tool(),
+            create_read_zenkb_document_tool(),
+        ],
+        system_prompt=BOOK_CONTINUITY_REVIEWER_SYSTEM_PROMPT,
+        middleware=[
+            TaiyiDynamicPromptMiddleware(include_memory_prompt=False),
+            ZenKBResilienceMiddleware(),
+            SubagentProgressMiddleware(BOOK_CONTINUITY_REVIEWER_NAME),
+        ],
+        context_schema=TaiyiContext,
+    )
+    return {
+        "name": BOOK_CONTINUITY_REVIEWER_NAME,
+        "description": BOOK_CONTINUITY_REVIEWER_DESCRIPTION,
+        "runnable": compiled,
+    }
+
+
 def build_taiyi_subagents(
     *,
     main_llm: BaseChatModel,
@@ -297,4 +361,5 @@ def build_taiyi_subagents(
         return []
     return [
         build_zenkb_researcher_subagent(model=research_llm or main_llm),
+        build_book_continuity_reviewer_subagent(model=research_llm or main_llm),
     ]

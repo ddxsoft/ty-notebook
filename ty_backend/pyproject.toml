@@ -116,6 +116,9 @@ ignore = [
     "RUF012", # Mutable class attributes should be annotated with `typing.ClassVar`
 ]
 
+# Chinese prose intentionally uses fullwidth punctuation in prompts/labels.
+allowed-confusables = ["，", "：", "（", "）", "；"]
+
 extend-select = ["I"]
 
 # Allow fix for all enabled rules (when `--fix`) is provided.
