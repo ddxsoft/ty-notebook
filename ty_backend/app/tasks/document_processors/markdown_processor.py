@@ -29,6 +29,8 @@ async def add_received_markdown_file_document(
     file_in_markdown: str,
     search_space_id: int,
     user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
 ) -> Document | None:
     """
     Process and store a markdown file document.
@@ -46,7 +48,12 @@ async def add_received_markdown_file_document(
     from app.config import config
 
     if config.is_local:
-        from app.services.local_document_write import persist_local_import
+        from app.services.local_document_write import (
+            persist_local_import,
+            revalidate_local_import,
+        )
+
+        await revalidate_local_import(session, user_id, search_space_id, instance_id)
 
         return await persist_local_import(
             session,
@@ -58,6 +65,7 @@ async def add_received_markdown_file_document(
             unique_identifier_hash=generate_unique_identifier_hash(
                 DocumentType.FILE, file_name, search_space_id
             ),
+            expected_generation=expected_generation,
         )
 
     task_logger = TaskLoggingService(session, search_space_id)

@@ -37,6 +37,8 @@ async def add_received_file_document_using_unstructured(
     unstructured_processed_elements: list[LangChainDocument],
     search_space_id: int,
     user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
 ) -> Document | None:
     """
     Process and store a file document using Unstructured service.
@@ -57,7 +59,14 @@ async def add_received_file_document_using_unstructured(
         )
 
         if app_config.is_local:
-            from app.services.local_document_write import persist_local_import
+            from app.services.local_document_write import (
+                persist_local_import,
+                revalidate_local_import,
+            )
+
+            await revalidate_local_import(
+                session, user_id, search_space_id, instance_id
+            )
 
             return await persist_local_import(
                 session,
@@ -72,6 +81,7 @@ async def add_received_file_document_using_unstructured(
                 unique_identifier_hash=generate_unique_identifier_hash(
                     DocumentType.FILE, file_name, search_space_id
                 ),
+                expected_generation=expected_generation,
             )
 
         # Generate unique identifier hash for this file
@@ -185,6 +195,8 @@ async def add_received_file_document_using_llamacloud(
     llamacloud_markdown_document: str,
     search_space_id: int,
     user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
 ) -> Document | None:
     """
     Process and store document content parsed by LlamaCloud.
@@ -204,7 +216,14 @@ async def add_received_file_document_using_llamacloud(
         file_in_markdown = llamacloud_markdown_document
 
         if app_config.is_local:
-            from app.services.local_document_write import persist_local_import
+            from app.services.local_document_write import (
+                persist_local_import,
+                revalidate_local_import,
+            )
+
+            await revalidate_local_import(
+                session, user_id, search_space_id, instance_id
+            )
 
             return await persist_local_import(
                 session,
@@ -219,6 +238,7 @@ async def add_received_file_document_using_llamacloud(
                 unique_identifier_hash=generate_unique_identifier_hash(
                     DocumentType.FILE, file_name, search_space_id
                 ),
+                expected_generation=expected_generation,
             )
 
         # Generate unique identifier hash for this file
@@ -334,6 +354,8 @@ async def add_received_file_document_using_docling(
     docling_markdown_document: str,
     search_space_id: int,
     user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
 ) -> Document | None:
     """
     Process and store document content parsed by Docling.
@@ -352,7 +374,14 @@ async def add_received_file_document_using_docling(
         file_in_markdown = docling_markdown_document
 
         if app_config.is_local:
-            from app.services.local_document_write import persist_local_import
+            from app.services.local_document_write import (
+                persist_local_import,
+                revalidate_local_import,
+            )
+
+            await revalidate_local_import(
+                session, user_id, search_space_id, instance_id
+            )
 
             return await persist_local_import(
                 session,
@@ -367,6 +396,7 @@ async def add_received_file_document_using_docling(
                 unique_identifier_hash=generate_unique_identifier_hash(
                     DocumentType.FILE, file_name, search_space_id
                 ),
+                expected_generation=expected_generation,
             )
 
         # Generate unique identifier hash for this file
@@ -508,6 +538,8 @@ async def process_file_in_background(
     session: AsyncSession,
     task_logger: TaskLoggingService,
     log_entry: Log,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
 ):
     try:
         # Check if the file is a markdown or text file
@@ -526,7 +558,8 @@ async def process_file_in_background(
             import os
 
             try:
-                os.unlink(file_path)
+                if not app_config.is_local:
+                    os.unlink(file_path)
             except Exception as e:
                 print("Error deleting temp file", e)
                 pass
@@ -542,7 +575,13 @@ async def process_file_in_background(
 
             # Process markdown directly through specialized function
             result = await add_received_markdown_file_document(
-                session, filename, markdown_content, search_space_id, user_id
+                session,
+                filename,
+                markdown_content,
+                search_space_id,
+                user_id,
+                expected_generation=expected_generation,
+                instance_id=instance_id,
             )
 
             if result:
@@ -629,14 +668,21 @@ async def process_file_in_background(
 
             # Clean up the temp file
             try:
-                os.unlink(file_path)
+                if not app_config.is_local:
+                    os.unlink(file_path)
             except Exception as e:
                 print("Error deleting temp file", e)
                 pass
 
             # Process transcription as markdown document
             result = await add_received_markdown_file_document(
-                session, filename, transcribed_text, search_space_id, user_id
+                session,
+                filename,
+                transcribed_text,
+                search_space_id,
+                user_id,
+                expected_generation=expected_generation,
+                instance_id=instance_id,
             )
 
             if result:
@@ -713,7 +759,8 @@ async def process_file_in_background(
                 import os
 
                 with contextlib.suppress(Exception):
-                    os.unlink(file_path)
+                    if not app_config.is_local:
+                        os.unlink(file_path)
 
                 raise HTTPException(
                     status_code=403,
@@ -774,14 +821,21 @@ async def process_file_in_background(
                 import os
 
                 try:
-                    os.unlink(file_path)
+                    if not app_config.is_local:
+                        os.unlink(file_path)
                 except Exception as e:
                     print("Error deleting temp file", e)
                     pass
 
                 # Pass the documents to the existing background task
                 result = await add_received_file_document_using_unstructured(
-                    session, filename, docs, search_space_id, user_id
+                    session,
+                    filename,
+                    docs,
+                    search_space_id,
+                    user_id,
+                    expected_generation=expected_generation,
+                    instance_id=instance_id,
                 )
 
                 if result:
@@ -843,7 +897,8 @@ async def process_file_in_background(
                 import os
 
                 try:
-                    os.unlink(file_path)
+                    if not app_config.is_local:
+                        os.unlink(file_path)
                 except Exception as e:
                     print("Error deleting temp file", e)
                     pass
@@ -912,6 +967,8 @@ async def process_file_in_background(
                         llamacloud_markdown_document=markdown_content,
                         search_space_id=search_space_id,
                         user_id=user_id,
+                        expected_generation=expected_generation,
+                        instance_id=instance_id,
                     )
 
                     # Track if this document was successfully created
@@ -1002,7 +1059,8 @@ async def process_file_in_background(
                 import os
 
                 try:
-                    os.unlink(file_path)
+                    if not app_config.is_local:
+                        os.unlink(file_path)
                 except Exception as e:
                     print("Error deleting temp file", e)
                     pass
@@ -1043,6 +1101,8 @@ async def process_file_in_background(
                     docling_markdown_document=result["content"],
                     search_space_id=search_space_id,
                     user_id=user_id,
+                    expected_generation=expected_generation,
+                    instance_id=instance_id,
                 )
 
                 if doc_result:

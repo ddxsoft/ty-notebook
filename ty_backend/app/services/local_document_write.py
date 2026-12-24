@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, null, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Chunk, Document, DocumentType
+
+
+class StaleLocalImportError(RuntimeError):
+    """A queued Local write no longer matches its captured source generation."""
 
 
 def mark_local_content(document: Document, source: str) -> None:
@@ -60,6 +66,84 @@ async def current_generation(session: AsyncSession, document_id: int) -> str | N
     )
 
 
+async def current_instance_id(session: AsyncSession) -> str:
+    instance_id = await session.scalar(text("SELECT instance_id FROM local_instance"))
+    if not instance_id:
+        raise RuntimeError("Local instance binding is missing")
+    return str(instance_id)
+
+
+async def validate_local_import_actor(
+    session: AsyncSession, user_id: str, search_space_id: int, permission: str
+) -> None:
+    """Revalidate trusted identity, space ownership and permission before parsing."""
+    from app.db import SearchSpace, User
+    from app.utils.rbac import check_permission
+
+    try:
+        user = await session.get(User, UUID(str(user_id)))
+    except (ValueError, TypeError) as exc:
+        raise PermissionError("invalid local import actor") from exc
+    if user is None or not user.is_active:
+        raise PermissionError("inactive local import actor")
+    if await session.get(SearchSpace, search_space_id) is None:
+        raise PermissionError("unknown local import search space")
+    await check_permission(
+        session, user, search_space_id, permission, "local import is not authorized"
+    )
+
+
+async def revalidate_local_import(
+    session: AsyncSession,
+    user_id: str,
+    search_space_id: int,
+    instance_id: str | None,
+) -> None:
+    """Recheck instance, actor and ownership immediately before parsed data lands."""
+    if instance_id is None:
+        return
+    if await current_instance_id(session) != instance_id:
+        raise RuntimeError("Local import instance changed while parsing")
+    await validate_local_import_actor(
+        session, user_id, search_space_id, "documents:create"
+    )
+
+
+async def finish_local_import_job(
+    session: AsyncSession, request_id: str, instance_id: str
+) -> bool:
+    """Remove compensation state and staged bytes only after successful commit."""
+    from app.bootstrap import bootstrap, current_settings
+
+    stored = await session.scalar(
+        text(
+            "SELECT staged_path FROM local_import_jobs "
+            "WHERE request_id=:request AND instance_id=:instance"
+        ),
+        {"request": request_id, "instance": instance_id},
+    )
+    if stored is None:
+        return False
+    await session.execute(
+        text(
+            "DELETE FROM local_import_jobs "
+            "WHERE request_id=:request AND instance_id=:instance"
+        ),
+        {"request": request_id, "instance": instance_id},
+    )
+    await session.commit()
+    settings = current_settings() or bootstrap()
+    if settings.database_path is not None:
+        root = (settings.database_path.parent / "imports").resolve()
+        candidate = Path(stored)
+        if not candidate.is_absolute():
+            candidate = settings.database_path.parent / candidate
+        candidate = candidate.resolve()
+        if candidate.is_relative_to(root):
+            candidate.unlink(missing_ok=True)
+    return True
+
+
 async def apply_if_current(
     session: AsyncSession,
     document_id: int,
@@ -85,7 +169,7 @@ async def apply_if_current(
             content=body[:512],
             updated_at=datetime.now(UTC),
             content_needs_reindexing=False,
-            blocknote_document=None,
+            blocknote_document=null(),
             embedding=None,
         )
         .execution_options(synchronize_session="fetch")
@@ -128,11 +212,17 @@ async def persist_local_import(
         )
     )
     if existing is not None:
+        current = await current_generation(session, existing.id)
+        if expected_generation is not None and current != expected_generation:
+            raise StaleLocalImportError(
+                f"document {existing.id} changed before import completed"
+            )
         if existing.content_hash == content_hash:
+            if existing.content_needs_reindexing:
+                existing.content_needs_reindexing = False
+                await session.commit()
             return existing
-        generation = expected_generation or await current_generation(
-            session, existing.id
-        )
+        generation = expected_generation or current
         if not generation or not await apply_if_current(
             session, existing.id, search_space_id, generation, body
         ):
@@ -149,7 +239,7 @@ async def persist_local_import(
         embedding=None,
         content_hash=content_hash,
         unique_identifier_hash=unique_identifier_hash,
-        blocknote_document=None,
+        blocknote_document=null(),
         content_needs_reindexing=False,
     )
     session.add(document)

@@ -21,7 +21,13 @@ logger = logging.getLogger(__name__)
 
 
 @celery_app.task(name="reindex_document", bind=True)
-def reindex_document_task(self, document_id: int, user_id: str):
+def reindex_document_task(
+    self,
+    document_id: int,
+    user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
+):
     """
     Celery task to reindex a document after editing.
 
@@ -35,13 +41,27 @@ def reindex_document_task(self, document_id: int, user_id: str):
     asyncio.set_event_loop(loop)
 
     try:
-        loop.run_until_complete(_reindex_document(document_id, user_id))
+        loop.run_until_complete(
+            _reindex_document(
+                document_id,
+                user_id,
+                expected_generation=expected_generation,
+                instance_id=instance_id,
+            )
+        )
     finally:
         loop.close()
 
 
-async def _reindex_document(document_id: int, user_id: str):
+async def _reindex_document(
+    document_id: int,
+    user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
+):
     """Async function to reindex a document."""
+    from app.config import config
+
     async with task_session() as session:
         # First, get the document to get search_space_id for logging
         result = await session.execute(
@@ -54,6 +74,24 @@ async def _reindex_document(document_id: int, user_id: str):
         if not document:
             logger.error(f"Document {document_id} not found")
             return
+
+        if config.is_local:
+            from app.services.local_document_write import (
+                current_generation,
+                current_instance_id,
+            )
+
+            if not expected_generation or not instance_id:
+                logger.warning("Rejected versionless legacy reindex message")
+                return False
+            if (
+                await current_instance_id(session) != instance_id
+                or await current_generation(session, document_id) != expected_generation
+            ):
+                logger.warning("Rejected stale reindex message for %s", document_id)
+                return False
+            # Local saves already persisted chunks and the projection atomically.
+            return True
 
         # Initialize task logger
         task_logger = TaskLoggingService(session, document.search_space_id)

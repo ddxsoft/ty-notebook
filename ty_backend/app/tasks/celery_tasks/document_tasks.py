@@ -11,7 +11,14 @@ logger = logging.getLogger(__name__)
 
 @celery_app.task(name="process_file_upload", bind=True)
 def process_file_upload_task(
-    self, file_path: str, filename: str, search_space_id: int, user_id: str
+    self,
+    file_path: str,
+    filename: str,
+    search_space_id: int,
+    user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
+    request_id: str | None = None,
 ):
     """
     Celery task to process uploaded file.
@@ -29,19 +36,85 @@ def process_file_upload_task(
 
     try:
         loop.run_until_complete(
-            _process_file_upload(file_path, filename, search_space_id, user_id)
+            _process_file_upload(
+                file_path,
+                filename,
+                search_space_id,
+                user_id,
+                expected_generation=expected_generation,
+                instance_id=instance_id,
+                request_id=request_id,
+            )
         )
     finally:
         loop.close()
 
 
 async def _process_file_upload(
-    file_path: str, filename: str, search_space_id: int, user_id: str
+    file_path: str,
+    filename: str,
+    search_space_id: int,
+    user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
+    request_id: str | None = None,
 ):
     """Process file upload with new session."""
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    from app.config import config
     from app.tasks.document_processors.file_processors import process_file_in_background
 
     async with task_session() as session:
+        if config.is_local:
+            from app.bootstrap import bootstrap, current_settings
+            from app.db import Permission
+            from app.services.local_document_write import (
+                current_instance_id,
+                finish_local_import_job,
+                validate_local_import_actor,
+            )
+
+            if not instance_id or not request_id:
+                raise RuntimeError(
+                    "Local import message is missing its instance or request id"
+                )
+            if await current_instance_id(session) != instance_id:
+                raise RuntimeError("Local import message belongs to another instance")
+            await validate_local_import_actor(
+                session, user_id, search_space_id, Permission.DOCUMENTS_CREATE.value
+            )
+            job = (
+                (
+                    await session.execute(
+                        text(
+                            "SELECT search_space_id, user_id, staged_path, "
+                            "expected_generation, status FROM local_import_jobs "
+                            "WHERE request_id=:request AND instance_id=:instance"
+                        ),
+                        {"request": request_id, "instance": instance_id},
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if job is None or job["status"] not in ("pending", "dispatched"):
+                raise RuntimeError("Local import compensation record is unavailable")
+            if (
+                int(job["search_space_id"]) != search_space_id
+                or str(job["user_id"]) != str(user_id)
+                or job["expected_generation"] != expected_generation
+            ):
+                raise RuntimeError("Local import job ownership or version changed")
+            settings = current_settings() or bootstrap()
+            if settings.database_path is None:
+                raise RuntimeError("Local import target is missing")
+            staged = (settings.database_path.parent / job["staged_path"]).resolve()
+            if Path(file_path).resolve() != staged:
+                raise RuntimeError("Local import path does not match its staged record")
+
         task_logger = TaskLoggingService(session, search_space_id)
 
         log_entry = await task_logger.log_task_start(
@@ -65,7 +138,11 @@ async def _process_file_upload(
                 session,
                 task_logger,
                 log_entry,
+                expected_generation=expected_generation,
+                instance_id=instance_id,
             )
+            if config.is_local:
+                await finish_local_import_job(session, request_id, instance_id)
         except Exception as e:
             # Import here to avoid circular dependencies
             from fastapi import HTTPException

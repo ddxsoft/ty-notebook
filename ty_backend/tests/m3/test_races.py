@@ -5,7 +5,7 @@ def test_stale_result_cannot_restore_text(probe) -> None:
     probe(
         r"""
 import asyncio
-from sqlalchemy import text
+from sqlalchemy import select, text
 from app import db
 from app.infrastructure.database.local_search import probe_search
 from app.services.local_document_text import projection_text
@@ -87,5 +87,170 @@ async def run():
         assert not await KnowledgeBaseService(session).search_documents("迟到旧任务", space_a)
 
 asyncio.run(run())
+"""
+    )
+
+
+def test_dispatch_failure_and_retry(probe) -> None:
+    probe(
+        r"""
+import asyncio
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from celery.app.task import Task
+from sqlalchemy import select, text
+
+from seed_data import seed
+from app import db
+from app.app import app
+from app.bootstrap import bootstrap
+from app.services.knowledge_base_service import KnowledgeBaseService
+from app.tasks.celery_tasks.blocknote_migration_tasks import _populate_blocknote_for_documents
+from app.tasks.celery_tasks.document_tasks import _process_file_upload
+from app.tasks.celery_tasks.document_reindex_tasks import _reindex_document
+from app.users import get_jwt_strategy
+
+dispatch_calls = []
+fail_names = set()
+
+def scheduler(self, *args, **kwargs):
+    if args[1] in fail_names or "*" in fail_names:
+        raise RuntimeError("synthetic broker outage")
+    dispatch_calls.append((args, kwargs))
+
+Task.delay = scheduler
+
+async def main():
+    settings = bootstrap()
+    async with app.router.lifespan_context(app):
+        identity, _ = await seed()
+        async with db.async_session_maker() as session:
+            owner = await session.get(db.User, identity.user_id)
+            auth = {"Authorization": "Bearer " + await get_jwt_strategy().write_token(owner)}
+        space_id = identity.search_space_id
+        db_path = settings.database_path
+        stage_root = db_path.parent / "imports"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test/api/v1/") as client:
+            original = "古琴谱导入初稿\n\n| A | B |\n|---|---|\n| 表格尾部词 | 乙 |".encode()
+            async def upload(name, content):
+                return await client.post(
+                    "documents/fileupload", headers=auth,
+                    data={"search_space_id": str(space_id)},
+                    files=[("files", (name, content, "text/markdown"))],
+                )
+
+            fail_names.add("*")
+            failed = await upload("离线导入.md", original)
+            assert failed.status_code == 200, failed.text
+            first = failed.json()["files"][0]
+            assert first["status"] == "retry" and first["retry"] is True and first["request_id"]
+            request_id = first["request_id"]
+            async with db.async_session_maker() as session:
+                job = (await session.execute(text("SELECT request_id, staged_path, expected_generation, status FROM local_import_jobs"))).one()
+                assert tuple(job)[0] == request_id and job.status == "pending" and job.expected_generation is None
+                assert (await session.execute(text("SELECT count(*) FROM documents"))).scalar_one() == 0
+            staged = db_path.parent / job.staged_path
+            assert staged.is_file()
+            assert Path(job.staged_path).is_absolute() is False
+
+            fail_names.clear()
+            retried = await upload("离线导入.md", original)
+            second = retried.json()["files"][0]
+            assert retried.status_code == 200 and second["status"] == "accepted", retried.text
+            assert second["request_id"] == request_id and len(dispatch_calls) == 1
+            duplicate = await upload("离线导入.md", original)
+            assert duplicate.json()["files"][0]["status"] == "already_processing"
+            assert len(dispatch_calls) == 1
+            async with db.async_session_maker() as session:
+                assert (await session.execute(text("SELECT count(*) FROM local_import_jobs"))).scalar_one() == 1
+                assert (await session.execute(text("SELECT status FROM local_import_jobs"))).scalar_one() == "dispatched"
+
+            create_args, create_kwargs = dispatch_calls[0]
+            await _process_file_upload(*create_args, **create_kwargs)
+            async with db.async_session_maker() as session:
+                doc = await session.scalar(select(db.Document))
+                doc_id = doc.id
+                generation_one = await session.scalar(text("SELECT generation FROM documents_fts_content_map WHERE document_id=:id"), {"id": doc_id})
+                assert (await session.execute(text("SELECT count(*) FROM local_import_jobs"))).scalar_one() == 0
+                assert doc.title == "离线导入.md"
+                assert "表格尾部词" in doc.content
+                hits = await KnowledgeBaseService(session).search_documents("表格尾部词", space_id)
+                assert [hit["document_id"] for hit in hits] == [doc_id]
+                assert "表格尾部词" in hits[0]["content"]
+            assert not staged.exists(), "staged input must be removed only after successful persistence"
+
+            # Existing document: publish pending flag, fail dispatch, then retry same upload.
+            fail_names.add("*")
+            updated_body = "# 修订标题\n\n古琴谱修订尾段".encode()
+            pending = await upload("离线导入.md", updated_body)
+            pending_item = pending.json()["files"][0]
+            assert pending_item["status"] == "retry" and pending_item["request_id"] != request_id
+            update_request = pending_item["request_id"]
+            async with db.async_session_maker() as session:
+                current = await session.get(db.Document, doc_id)
+                assert current.content_needs_reindexing is True
+                job = (await session.execute(text("SELECT expected_generation, status, staged_path FROM local_import_jobs WHERE request_id=:id"), {"id": update_request})).one()
+                assert job.expected_generation == generation_one and job.status == "pending"
+                hits = await KnowledgeBaseService(session).search_documents("表格尾部词", space_id)
+                assert [hit["document_id"] for hit in hits] == [doc_id]
+            update_staged = db_path.parent / job.staged_path
+            assert update_staged.is_file()
+
+            fail_names.clear()
+            retried_update = await upload("离线导入.md", updated_body)
+            assert retried_update.json()["files"][0]["request_id"] == update_request
+            assert retried_update.json()["files"][0]["status"] == "accepted"
+            assert len(dispatch_calls) == 2
+            update_args, update_kwargs = dispatch_calls[1]
+            await _process_file_upload(*update_args, **update_kwargs)
+            async with db.async_session_maker() as session:
+                current = await session.get(db.Document, doc_id)
+                assert current.content_needs_reindexing is False
+                assert "修订尾段" in current.content
+                generation_two = await session.scalar(text("SELECT generation FROM documents_fts_content_map WHERE document_id=:id"), {"id": doc_id})
+                assert generation_two != generation_one
+                assert [hit["document_id"] for hit in await KnowledgeBaseService(session).search_documents("修订尾段", space_id)] == [doc_id]
+                assert await KnowledgeBaseService(session).search_documents("表格尾部词", space_id) == []
+                assert (await session.execute(text("SELECT count(*) FROM local_import_jobs"))).scalar_one() == 0
+            assert not update_staged.exists()
+
+            # A versionless legacy Local message is rejected without creating a document.
+            try:
+                await _process_file_upload(str(update_staged), "legacy.md", space_id, str(identity.user_id))
+            except RuntimeError as exc:
+                assert "missing" in str(exc).lower()
+            else:
+                raise AssertionError("legacy Local message was accepted")
+
+            # Legacy reindex/BlockNote messages cannot apply without current version.
+            instance_id = create_kwargs["instance_id"]
+            assert await _reindex_document(doc_id, str(identity.user_id)) is False
+            assert await _reindex_document(doc_id, str(identity.user_id), expected_generation="stale", instance_id=instance_id) is False
+            await _populate_blocknote_for_documents([doc_id], expected_generations={doc_id: "stale"})
+            async with db.async_session_maker() as session:
+                assert (await session.get(db.Document, doc_id)).blocknote_document is None
+            await _populate_blocknote_for_documents([doc_id], expected_generations={doc_id: generation_two})
+            async with db.async_session_maker() as session:
+                current = await session.get(db.Document, doc_id)
+                assert current.blocknote_document is not None
+                assert current.document_metadata.get("_local_content_source") == "generated"
+
+            # Batch result is per item: one queued, one retryable, neither aborts the other.
+            fail_names.add("失败项.md")
+            batch = await client.post(
+                "documents/fileupload", headers=auth,
+                data={"search_space_id": str(space_id)},
+                files=[
+                    ("files", ("成功项.md", b"batch success", "text/markdown")),
+                    ("files", ("失败项.md", b"batch retry", "text/markdown")),
+                ],
+            )
+            assert batch.status_code == 200, batch.text
+            statuses = {item["filename"]: item["status"] for item in batch.json()["files"]}
+            assert statuses == {"成功项.md": "accepted", "失败项.md": "retry"}, statuses
+
+asyncio.run(main())
 """
     )

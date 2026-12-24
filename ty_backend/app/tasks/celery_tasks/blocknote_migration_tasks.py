@@ -2,7 +2,7 @@
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.celery_app import celery_app
@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 
 @celery_app.task(name="populate_blocknote_for_documents", bind=True)
 def populate_blocknote_for_documents_task(
-    self, document_ids: list[int] | None = None, batch_size: int = 50
+    self,
+    document_ids: list[int] | None = None,
+    batch_size: int = 50,
+    expected_generations: dict[int, str] | None = None,
 ):
     """
     Celery task to populate blocknote_document for existing documents.
@@ -32,14 +35,18 @@ def populate_blocknote_for_documents_task(
 
     try:
         loop.run_until_complete(
-            _populate_blocknote_for_documents(document_ids, batch_size)
+            _populate_blocknote_for_documents(
+                document_ids, batch_size, expected_generations=expected_generations
+            )
         )
     finally:
         loop.close()
 
 
 async def _populate_blocknote_for_documents(
-    document_ids: list[int] | None = None, batch_size: int = 50
+    document_ids: list[int] | None = None,
+    batch_size: int = 50,
+    expected_generations: dict[int, str] | None = None,
 ):
     """
     Async function to populate blocknote_document for documents.
@@ -49,9 +56,23 @@ async def _populate_blocknote_for_documents(
         batch_size: Number of documents to process per batch
     """
     async with task_session() as session:
+        from app.config import config
+
+        if expected_generations is not None:
+            expected_generations = {
+                int(key): str(value) for key, value in expected_generations.items()
+            }
         try:
             # Build query for documents that need blocknote_document populated
-            query = select(Document).where(Document.blocknote_document.is_(None))
+            if config.is_local:
+                query = select(Document).where(
+                    or_(
+                        Document.blocknote_document.is_(None),
+                        cast(Document.blocknote_document, String) == "null",
+                    )
+                )
+            else:
+                query = select(Document).where(Document.blocknote_document.is_(None))
 
             # If specific document IDs provided, filter by them
             if document_ids:
@@ -83,6 +104,22 @@ async def _populate_blocknote_for_documents(
 
                 for document in batch:
                     try:
+                        if config.is_local:
+                            from app.services.local_document_write import (
+                                current_generation,
+                                mark_local_content,
+                            )
+
+                            current = await current_generation(session, document.id)
+                            if (
+                                expected_generations is None
+                                or expected_generations.get(document.id) != current
+                            ):
+                                logger.warning(
+                                    "Rejected stale BlockNote migration for %s",
+                                    document.id,
+                                )
+                                continue
                         # Use preloaded chunks from selectinload - no need to query again
                         chunks = sorted(document.chunks, key=lambda c: c.id)
 
@@ -119,6 +156,8 @@ async def _populate_blocknote_for_documents(
 
                         # Update document with blocknote_document (other fields already have correct defaults)
                         document.blocknote_document = blocknote_json
+                        if config.is_local:
+                            mark_local_content(document, "generated")
 
                         processed += 1
 
