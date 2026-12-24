@@ -9,6 +9,10 @@ class DocumentHybridSearchRetriever:
         Args:
             db_session: SQLAlchemy AsyncSession from FastAPI dependency injection
         """
+        from app.config import config
+
+        if config.is_local:
+            raise RuntimeError("Local 模式禁止使用 PostgreSQL 文档检索器")
         self.db_session = db_session
 
     async def vector_search(

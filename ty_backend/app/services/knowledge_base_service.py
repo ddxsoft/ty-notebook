@@ -2,13 +2,22 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.retriever.documents_hybrid_search import DocumentHybridSearchRetriever
-
 
 class KnowledgeBaseService:
     def __init__(self, session: AsyncSession):
         self.session = session
-        self.document_retriever = DocumentHybridSearchRetriever(session)
+        from app.config import config
+
+        if config.is_local:
+            from app.retriever.sqlite_documents import SQLiteDocumentRetriever
+
+            self.document_retriever = SQLiteDocumentRetriever(session)
+        else:
+            from app.retriever.documents_hybrid_search import (
+                DocumentHybridSearchRetriever,
+            )
+
+            self.document_retriever = DocumentHybridSearchRetriever(session)
 
     async def search_documents(
         self,
