@@ -17,21 +17,30 @@ def test_receipt_reconciliation_never_downgrades_known_work():
         classify_task_receipt,
     )
 
-    assert classify_task_receipt(
-        "FAILURE",
-        execution_id="exec-1",
-        business_status="completed",
-    ).state == "completed"
-    assert classify_task_receipt(
-        "FAILURE",
-        execution_id="exec-1",
-        business_status="running",
-    ).state == "processing"
-    assert classify_task_receipt(
-        "queued",
-        execution_id="exec-1",
-        age_seconds=3600,
-    ).state == "processing"
+    assert (
+        classify_task_receipt(
+            "FAILURE",
+            execution_id="exec-1",
+            business_status="completed",
+        ).state
+        == "completed"
+    )
+    assert (
+        classify_task_receipt(
+            "FAILURE",
+            execution_id="exec-1",
+            business_status="running",
+        ).state
+        == "processing"
+    )
+    assert (
+        classify_task_receipt(
+            "queued",
+            execution_id="exec-1",
+            age_seconds=3600,
+        ).state
+        == "processing"
+    )
     reconcile = classify_task_receipt(
         "queued",
         execution_id=None,
@@ -39,17 +48,18 @@ def test_receipt_reconciliation_never_downgrades_known_work():
     )
     assert reconcile.state == "pending_reconcile"
     assert reconcile.reconcile_at_seconds == RECONCILE_WINDOW_SECONDS
-    assert classify_task_receipt(
-        "failed", execution_id=None, retryable_error=True
-    ).state == "retryable"
-    assert classify_task_receipt(
-        "failed", execution_id="exec-1"
-    ).state == "failed"
+    assert (
+        classify_task_receipt("failed", execution_id=None, retryable_error=True).state
+        == "retryable"
+    )
+    assert classify_task_receipt("failed", execution_id="exec-1").state == "failed"
     # A broker-side report alone cannot cancel a business row still running.
-    assert classify_task_receipt(
-        "cancelled", execution_id="exec-1", business_status="running"
-    ).state == "processing"
-
+    assert (
+        classify_task_receipt(
+            "cancelled", execution_id="exec-1", business_status="running"
+        ).state
+        == "processing"
+    )
 
 
 def _blocks(text):
@@ -77,14 +87,20 @@ def test_save_and_retry_during_outage(live_stack):
     saved = httpx.post(
         f"{live_stack.api_url}/api/v1/search-spaces/{live_stack.search_space_id}/notes",
         headers=headers,
-        json={"title": "断网后的第二篇", "blocknote_document": _blocks("前台保存不依赖队列")},
+        json={
+            "title": "断网后的第二篇",
+            "blocknote_document": _blocks("前台保存不依赖队列"),
+        },
         timeout=15,
     )
     assert saved.status_code == 200, saved.text
     search = httpx.get(
         f"{live_stack.api_url}/api/v1/documents/search",
         headers=headers,
-        params={"search_space_id": live_stack.search_space_id, "title": "断网后的第二篇"},
+        params={
+            "search_space_id": live_stack.search_space_id,
+            "title": "断网后的第二篇",
+        },
         timeout=15,
     )
     assert search.status_code == 200, search.text
@@ -158,12 +174,8 @@ def test_lost_ack_then_late_worker(live_stack):
         "x-taiyi-namespace-fingerprint": live_stack.namespace["fingerprint"],
     }
     # The old message was already sent but its acknowledgement was lost.
-    live_stack.send_raw(
-        "translate_reader_item_task", task_id=old_id, headers=headers
-    )
-    assert live_stack.result_app().AsyncResult(old_id).get(
-        timeout=20, propagate=False
-    ) is False
+    live_stack.send_raw("translate_reader_item_task", task_id=old_id, headers=headers)
+    assert live_stack.task_result(old_id, timeout=20) is False
     row = live_stack.job_row(job_id)
     assert row["status"] == "queued"
     assert row["completed_blocks"] == 0
@@ -171,9 +183,7 @@ def test_lost_ack_then_late_worker(live_stack):
     assert live_stack.provider_requests == []
 
     # Only the new execution ID from the manual retry may do the paid work.
-    live_stack.send_raw(
-        "translate_reader_item_task", task_id=new_id, headers=headers
-    )
+    live_stack.send_raw("translate_reader_item_task", task_id=new_id, headers=headers)
     finished = live_stack.wait_job(job_id)
     assert finished["celery_task_id"] == new_id
     assert finished["completed_blocks"] == 1

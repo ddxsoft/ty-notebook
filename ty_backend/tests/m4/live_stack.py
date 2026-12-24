@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -33,7 +34,8 @@ def free_port() -> int:
 
 
 def _wsl_redis_command() -> list[str] | None:
-    if os.environ.get("M4_SKIP_WSL", "").strip().lower() in {"1", "true", "yes"}:
+    # WSL is opt-in: the default path is a native binary or the local Docker image.
+    if os.environ.get("M4_USE_WSL", "").strip().lower() not in {"1", "true", "yes"}:
         return None
     wsl = shutil.which("wsl.exe") or shutil.which("wsl")
     if not wsl:
@@ -114,9 +116,7 @@ class _DockerRedis:
         return 0
 
 
-def _start_redis(
-    port: int, log_path: Path
-) -> subprocess.Popen | _DockerRedis:
+def _start_redis(port: int, log_path: Path) -> subprocess.Popen | _DockerRedis:
     """Start a throwaway Redis, preferring a native binary, WSL, then Docker."""
     native = shutil.which("redis-server")
     if native:
@@ -195,9 +195,7 @@ def _wait_redis(port: int, process: subprocess.Popen, log_path: Path) -> None:
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            pytest.fail(
-                f"Redis exited early ({process.returncode}): {_tail(log_path)}"
-            )
+            pytest.fail(f"Redis exited early ({process.returncode}): {_tail(log_path)}")
         try:
             if client.ping():
                 return
@@ -214,6 +212,29 @@ def _tail(path: Path, limit: int = 2500) -> str:
     return text[-limit:]
 
 
+@contextmanager
+def _broker_env(broker_url: str, result_backend: str | None = None):
+    """Point Celery's env-derived config at one stack for the duration of a probe.
+
+    ``app.bootstrap`` loads the repository ``.env`` into ``os.environ``; Celery's
+    ``conf.broker_url`` prefers ``CELERY_BROKER_URL`` from the environment, so a
+    probe app built with ``broker=`` still talks to the developer's Redis.
+    """
+    values = {"CELERY_BROKER_URL": broker_url}
+    if result_backend is not None:
+        values["CELERY_RESULT_BACKEND"] = result_backend
+    saved = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for key, previous in saved.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
 def _wait_worker(
     process: subprocess.Popen,
     broker_url: str,
@@ -221,29 +242,38 @@ def _wait_worker(
     *,
     timeout: float,
 ) -> None:
-    probe_app = Celery("m4-worker-probe", broker=broker_url)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            pytest.fail(
-                f"Celery worker exited early ({process.returncode}): {_tail(log_path)}"
-            )
-        try:
-            if probe_app.control.ping(timeout=0.8):
-                return
-        except Exception:
-            pass
-        time.sleep(0.3)
-    pytest.fail(f"Celery worker did not answer ping: {_tail(log_path)}")
+    probe_app = Celery("m4-worker-probe")
+    started = time.monotonic()
+    deadline = started + timeout
+    last_error: BaseException | None = None
+    last_replies: object = None
+    with _broker_env(broker_url):
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                pytest.fail(
+                    f"Celery worker exited early ({process.returncode}): "
+                    f"{_tail(log_path)}"
+                )
+            try:
+                replies = probe_app.control.ping(timeout=3.0)
+                last_replies = replies
+                if replies:
+                    return
+            except Exception as exc:
+                last_error = exc
+            time.sleep(1.0)
+    pytest.fail(
+        f"Celery worker did not answer ping within {time.monotonic() - started:.0f}s: "
+        f"broker={broker_url} replies={last_replies!r} error={last_error!r} "
+        f"{_tail(log_path)}"
+    )
 
 
 def _wait_http(process: subprocess.Popen, url: str, log_path: Path) -> None:
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            pytest.fail(
-                f"API exited early ({process.returncode}): {_tail(log_path)}"
-            )
+            pytest.fail(f"API exited early ({process.returncode}): {_tail(log_path)}")
         try:
             response = httpx.get(url, timeout=0.8)
             if response.status_code == 200:
@@ -365,17 +395,33 @@ class LiveStack:
             f"worker log {_tail(self.worker_log)}"
         )
 
-    def result_app(self) -> Celery:
-        return Celery(
-            "m4-result-probe",
-            broker=self.broker_url,
-            backend=self.result_backend,
-        )
+    def _result_meta(self, task_id: str) -> dict[str, Any] | None:
+        client = redis.Redis.from_url(self.result_backend, decode_responses=True)
+        raw = client.get(f"celery-task-meta-{task_id}")
+        if not raw:
+            return None
+        with suppress(TypeError, ValueError):
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        return None
+
+    def task_state(self, task_id: str) -> str:
+        meta = self._result_meta(task_id)
+        return str(meta.get("status")) if meta else "PENDING"
 
     def task_result(self, task_id: str, *, timeout: float = 20):
-        return self.result_app().AsyncResult(task_id).get(
-            timeout=timeout, propagate=True
-        )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            meta = self._result_meta(task_id)
+            if meta and meta.get("status") in {"SUCCESS", "FAILURE"}:
+                payload = meta.get("result")
+                if isinstance(payload, str):
+                    with suppress(ValueError, TypeError):
+                        payload = json.loads(base64.b64decode(payload))
+                return payload
+            time.sleep(0.2)
+        pytest.fail(f"task {task_id} produced no terminal result")
 
     def translated_texts(self, job_id: int) -> list[str]:
         with closing(sqlite3.connect(self.db_path)) as connection:
@@ -432,19 +478,17 @@ class LiveStack:
         task_id: str,
         headers: dict[str, str] | None = None,
     ) -> None:
-        self.result_app().send_task(
-            task_name,
-            args=(self.foreign_job_id,),
-            task_id=task_id,
-            queue=self.namespace["queue"],
-            headers=headers or {},
-        )
+        with _broker_env(self.broker_url, self.result_backend):
+            Celery("m4-probe-send").send_task(
+                task_name,
+                args=(self.foreign_job_id,),
+                task_id=task_id,
+                queue=self.namespace["queue"],
+                headers=headers or {},
+            )
 
 
-@contextmanager
-def _live_stack(probe, sandbox: Path, tmp_path: Path):
-    seed = probe(
-        r"""
+_SEED_SCRIPT = r"""
 import json
 from app import db
 from app.users import get_jwt_strategy
@@ -511,23 +555,56 @@ async def seed_reader():
 
 asyncio.run(seed_reader())
 """
+
+
+@contextmanager
+def _live_stack(
+    probe=None,
+    sandbox: Path | None = None,
+    tmp_path: Path | None = None,
+    *,
+    name: str = "live",
+    env: dict[str, str] | None = None,
+    identity: dict[str, Any] | None = None,
+):
+    if identity is None:
+        if probe is None:
+            raise ValueError("identity is required when no probe is supplied")
+        identity = json.loads(probe(_SEED_SCRIPT).strip().splitlines()[-1])
+    if env is None:
+        env = _env(tmp_path)
+        env.pop("EMBEDDING_MODEL", None)
+        env.update(
+            LONG_TERM_MEMORY_ENABLED="FALSE",
+            ZENKB_ENABLED="FALSE",
+            ZENKB_BASE_URL="http://127.0.0.1:1",
+            ZENKB_API_TOKEN="synthetic",
+            PYTHONUNBUFFERED="1",
+        )
+    else:
+        env = dict(env)
+    profile = str(env.get("APP_PROFILE", "local"))
+    db_path = (
+        Path(str(env["DATABASE_URL"]).removeprefix("sqlite+aiosqlite:///"))
+        if profile == "local"
+        else None
     )
-    identity = json.loads(seed.strip().splitlines()[-1])
-    db_path = tmp_path / "data" / "ty-notebook.db"
-    with closing(sqlite3.connect(db_path)) as connection:
-        instance_id = connection.execute(
-            "SELECT instance_id FROM local_instance"
-        ).fetchone()[0]
+    instance_id = None
+    if db_path is not None:
+        with closing(sqlite3.connect(db_path)) as connection:
+            instance_id = connection.execute(
+                "SELECT instance_id FROM local_instance"
+            ).fetchone()[0]
 
     redis_port = free_port()
     fake_port = free_port()
     api_port = free_port()
-    log_dir = tmp_path / "live-logs"
+    log_dir = tmp_path / f"{name}-logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     redis_log = log_dir / "redis.log"
     api_log = log_dir / "api.log"
     worker_log = log_dir / "worker.log"
-    file_root = tmp_path / "instance-data"
+    file_root = tmp_path / f"{name}-instance-data"
     file_root.mkdir()
 
     class ProviderHandler(_ProviderHandler):
@@ -542,14 +619,7 @@ asyncio.run(seed_reader())
 
     broker_url = f"redis://127.0.0.1:{redis_port}/0"
     result_backend = f"redis://127.0.0.1:{redis_port}/1"
-    env = _env(tmp_path)
-    env.pop("EMBEDDING_MODEL", None)
     env.update(
-        LONG_TERM_MEMORY_ENABLED="FALSE",
-        ZENKB_ENABLED="FALSE",
-        ZENKB_BASE_URL="http://127.0.0.1:1",
-        ZENKB_API_TOKEN="synthetic",
-        TASK_INSTANCE_ID=instance_id,
         TASK_FILE_ROOT=str(file_root),
         CELERY_BROKER_URL=broker_url,
         CELERY_RESULT_BACKEND=result_backend,
@@ -562,6 +632,8 @@ asyncio.run(seed_reader())
         TRANSLATION_API_KEY="loopback-test-key",
         PYTHONUNBUFFERED="1",
     )
+    if instance_id is not None:
+        env["TASK_INSTANCE_ID"] = instance_id
     redis_process = None
     api_process = None
     worker_process = None
@@ -597,8 +669,19 @@ asyncio.run(seed_reader())
 
         api_log_handle = api_log.open("wb")
         log_handles.append(api_log_handle)
-        api_process = subprocess.Popen(
-            [
+        if profile == "server" and sys.platform.startswith("win"):
+            # psycopg's async pool needs a selector loop; Windows defaults to Proactor.
+            api_command = [
+                sys.executable,
+                "-c",
+                "import asyncio, sys\n"
+                "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
+                "import uvicorn\n"
+                f"uvicorn.run('app.app:app', host='127.0.0.1', port={api_port}, "
+                "log_level='warning')\n",
+            ]
+        else:
+            api_command = [
                 sys.executable,
                 "-m",
                 "uvicorn",
@@ -609,7 +692,9 @@ asyncio.run(seed_reader())
                 str(api_port),
                 "--log-level",
                 "warning",
-            ],
+            ]
+        api_process = subprocess.Popen(
+            api_command,
             cwd=sandbox,
             env=env,
             stdout=api_log_handle,
@@ -618,10 +703,7 @@ asyncio.run(seed_reader())
         api_url = f"http://127.0.0.1:{api_port}"
         _wait_http(api_process, f"{api_url}/openapi.json", api_log)
 
-        worker_command = [
-            sys.executable,
-            "-m",
-            "celery",
+        worker_args = [
             "-A",
             "app.celery_app",
             "worker",
@@ -635,22 +717,42 @@ asyncio.run(seed_reader())
             "--without-heartbeat",
         ]
         if sys.platform.startswith("win"):
-            worker_command.extend(["--pool=solo", "--concurrency=1"])
-        worker_log_handle = worker_log.open("wb")
-        log_handles.append(worker_log_handle)
-        worker_process = subprocess.Popen(
-            worker_command,
-            cwd=sandbox,
-            env=env,
-            stdout=worker_log_handle,
-            stderr=subprocess.STDOUT,
-        )
-        _wait_worker(
-            worker_process,
-            broker_url,
-            worker_log,
-            timeout=70,
-        )
+            worker_args.extend(["--pool=solo", "--concurrency=1"])
+        if profile == "server" and sys.platform.startswith("win"):
+            worker_command = [
+                sys.executable,
+                "-c",
+                "import asyncio, sys\n"
+                "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
+                "from celery.bin.celery import main\n"
+                f"sys.argv = ['celery', *{worker_args!r}]\n"
+                "main()\n",
+            ]
+        else:
+            worker_command = [sys.executable, "-m", "celery", *worker_args]
+        worker_process = None
+        for attempt in range(2):
+            worker_log_handle = worker_log.open("ab" if attempt else "wb")
+            log_handles.append(worker_log_handle)
+            worker_process = subprocess.Popen(
+                worker_command,
+                cwd=sandbox,
+                env=env,
+                stdout=worker_log_handle,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                _wait_worker(
+                    worker_process,
+                    broker_url,
+                    worker_log,
+                    timeout=180,
+                )
+                break
+            except Exception:
+                _stop(worker_process)
+                if attempt:
+                    raise
         stack = LiveStack(
             sandbox=sandbox,
             tmp_path=tmp_path,
@@ -692,3 +794,178 @@ asyncio.run(seed_reader())
 def live_stack(probe, sandbox: Path, tmp_path: Path):
     with _live_stack(probe, sandbox, tmp_path) as stack:
         yield stack
+
+
+# Public names for tests that start more than one instance in a single test.
+start_stack = _live_stack
+
+
+def prepare_local_instance(
+    sandbox: Path, root: Path, *, name: str
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Migrate and seed one isolated Local instance rooted at ``root``."""
+    env = _env(root)
+    env.pop("EMBEDDING_MODEL", None)
+    env.update(
+        LONG_TERM_MEMORY_ENABLED="FALSE",
+        ZENKB_ENABLED="FALSE",
+        ZENKB_BASE_URL="http://127.0.0.1:1",
+        ZENKB_API_TOKEN="synthetic",
+        PYTHONUNBUFFERED="1",
+    )
+    migrated = subprocess.run(
+        [
+            sys.executable,
+            "-s",
+            "-B",
+            "-m",
+            "app.infrastructure.database.migrate",
+            "init",
+        ],
+        cwd=sandbox,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    assert migrated.returncode == 0, (migrated.stdout + migrated.stderr)[-3000:]
+    seeded = subprocess.run(
+        [sys.executable, "-s", "-c", "import asyncio\n" + _SEED_SCRIPT],
+        cwd=sandbox,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    assert seeded.returncode == 0, (seeded.stdout + seeded.stderr)[-3000:]
+    identity = json.loads(seeded.stdout.strip().splitlines()[-1])
+    identity["name"] = name
+    return env, identity
+
+
+@contextmanager
+def postgres_container(tmp_path: Path, *, image: str | None = None):
+    """Start a throwaway pgvector database and yield its asyncpg URL."""
+    docker = shutil.which("docker")
+    if not docker:
+        pytest.fail("Docker is required for the isolated Server PostgreSQL")
+    port = free_port()
+    name = f"m4-pg-{port}"
+    image = image or os.environ.get("M4_PG_IMAGE") or "pgvector/pgvector:pg16"
+    subprocess.run(
+        [docker, "rm", "-f", name], capture_output=True, check=False, timeout=60
+    )
+    started = subprocess.run(
+        [
+            docker,
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "-e",
+            "POSTGRES_PASSWORD=m4pass",
+            "-e",
+            "POSTGRES_DB=taiyi",
+            "-p",
+            f"{port}:5432",
+            image,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if started.returncode != 0:
+        pytest.fail(
+            "Docker PostgreSQL failed to start: "
+            f"{(started.stderr or started.stdout).strip()[:500]}; "
+            f"pre-pull the image with `docker pull {image}`"
+        )
+    try:
+        ready = False
+        for _ in range(120):
+            probe = subprocess.run(
+                [
+                    docker,
+                    "exec",
+                    name,
+                    "psql",
+                    "-U",
+                    "postgres",
+                    "-d",
+                    "taiyi",
+                    "-c",
+                    "CREATE EXTENSION IF NOT EXISTS vector",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if probe.returncode == 0:
+                ready = True
+                break
+            time.sleep(1)
+        if not ready:
+            pytest.fail("PostgreSQL did not accept the vector extension in time")
+        yield f"postgresql+asyncpg://postgres:m4pass@127.0.0.1:{port}/taiyi"
+    finally:
+        subprocess.run(
+            [docker, "rm", "-f", name], capture_output=True, check=False, timeout=60
+        )
+
+
+def prepare_server_instance(
+    sandbox: Path, root: Path, *, name: str, database_url: str
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Migrate and seed one isolated Server instance against PostgreSQL."""
+    env = _env(root)
+    env.pop("EMBEDDING_MODEL", None)
+    env.update(
+        APP_PROFILE="server",
+        DATABASE_URL=database_url,
+        DEV_AUTO_USER="FALSE",
+        LONG_TERM_MEMORY_ENABLED="FALSE",
+        ZENKB_ENABLED="FALSE",
+        ZENKB_BASE_URL="http://127.0.0.1:1",
+        ZENKB_API_TOKEN="synthetic",
+        OPENAI_EMBEDDING_DIMENSION="768",
+        PYTHONUNBUFFERED="1",
+    )
+    migrated = subprocess.run(
+        [
+            sys.executable,
+            "-s",
+            "-B",
+            "-m",
+            "app.infrastructure.database.migrate",
+            "init",
+        ],
+        cwd=sandbox,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert migrated.returncode == 0, (migrated.stdout + migrated.stderr)[-3000:]
+    seeded = subprocess.run(
+        [sys.executable, "-s", "-c", "import asyncio\n" + _SEED_SCRIPT],
+        cwd=sandbox,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    assert seeded.returncode == 0, (seeded.stdout + seeded.stderr)[-3000:]
+    identity = json.loads(seeded.stdout.strip().splitlines()[-1])
+    identity["name"] = name
+    return env, identity

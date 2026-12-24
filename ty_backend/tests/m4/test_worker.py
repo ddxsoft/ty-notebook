@@ -51,19 +51,20 @@ def test_worker_rejects_foreign_instance_header_without_retry(live_stack):
         },
     )
 
-    result = live_stack.result_app().AsyncResult(task_id)
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         assert live_stack.worker_process.poll() is None, (
             "worker died: " + live_stack.worker_log.read_text(errors="replace")[-2000:]
         )
-        if result.state == "FAILURE":
+        if live_stack.task_state(task_id) == "FAILURE":
             break
         time.sleep(0.25)
     else:
-        raise AssertionError(f"foreign task was not rejected: {result.state}")
+        raise AssertionError(
+            f"foreign task was not rejected: {live_stack.task_state(task_id)}"
+        )
 
-    assert result.state == "FAILURE"
+    assert live_stack.task_state(task_id) == "FAILURE"
     row = live_stack.job_row(job_id)
     assert row["status"] == "queued"
     assert row["completed_blocks"] == 0
