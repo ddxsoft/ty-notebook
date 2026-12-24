@@ -101,12 +101,13 @@ def test_init_creates_paired_files_and_binding(sandbox: Path, tmp_path: Path) ->
 
     assert result.returncode == 0, result.stderr[-2500:]
     data = _probe(sandbox, tmp_path, "inspect")
-    assert data["version"] == "0002_oauth"
+    assert data["version"] == "0003_search"
     assert data["journal_mode"].lower() == "wal"
     assert data["instance_bound"] is True
     assert "local_instance" in data["tables"]
     assert "local_alembic_version" in data["tables"]
-    assert len(data["tables"]) == 28  # 26 业务表 + 绑定表 + 版本表
+    assert "local_import_jobs" in data["tables"]
+    assert len(data["tables"]) == 37  # 26 业务 + 3 管理 + 2 绑定/版本 + 6 FTS5
     assert "local_instance" in data["checkpoint_tables"]
 
 
@@ -280,10 +281,14 @@ def test_upgrade_from_frozen_baseline(sandbox, tmp_path):
     import sqlite3
     from contextlib import closing
 
-    revision = sandbox / "alembic_sqlite" / "versions" / "0002_oauth.py"
-    saved = revision.rename(tmp_path / "0002_oauth.py")
+    revisions = [
+        sandbox / "alembic_sqlite" / "versions" / name
+        for name in ("0002_oauth.py", "0003_search.py")
+    ]
+    saved = [revision.rename(tmp_path / revision.name) for revision in revisions]
     assert _migrate(sandbox, tmp_path, "init").returncode == 0
-    saved.rename(revision)
+    for backup, revision in zip(saved, revisions, strict=True):
+        backup.rename(revision)
     db = tmp_path / "data" / "ty-notebook.db"
     checkpoint = db.with_name("ty-notebook.checkpoints.db")
     with closing(sqlite3.connect(checkpoint)) as conn:

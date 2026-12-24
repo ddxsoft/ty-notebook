@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import inspect, text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, async_sessionmaker
 
 from app.bootstrap import BACKEND_ROOT, current_settings
 from app.infrastructure.database.engine import enable_wal, make_engine
@@ -152,6 +152,7 @@ async def _init_locked(
         await enable_wal(engine)
         instance_id = str(uuid.uuid4())
         await _write_business_binding(engine, settings, instance_id)
+        await _backfill_local_search(engine)
     finally:
         await engine.dispose()
 
@@ -254,6 +255,7 @@ async def _upgrade_locked(
         await _write_business_binding(
             engine, settings, instance_id, enable_google=enable_google
         )
+        await _backfill_local_search(engine)
     finally:
         await engine.dispose()
     # The checkpoint binding is immutable. Never recreate it during an upgrade.
@@ -305,7 +307,9 @@ async def verified_instance_id(settings: DatabaseSettings) -> str:
                 "业务库与检查点文件的实例 ID 不一致：禁止自动配对，请恢复正确文件"
             )
 
-        differences = await _schema_differences(engine)
+        differences = await _schema_differences(
+            engine, include_search_tables=target == "0003_search"
+        )
         if differences:
             preview = "；".join(differences[:10])
             raise LocalDatabaseError(f"结构差异 {len(differences)} 项：{preview}")
@@ -525,6 +529,56 @@ def _read_checkpoint_binding(checkpoint_path: Path) -> str | None:
         connection.close()
 
 
+async def _backfill_local_search(engine: AsyncEngine) -> None:
+    """Populate missing projections after explicit init/upgrade, in small batches."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    import app.db as db
+    from app.infrastructure.database.local_search import sync_projection
+    from app.services.local_document_text import projection_text
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    last_id = 0
+    while True:
+        async with maker() as session:
+            if not await session.scalar(
+                text(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='documents_fts_content_map'"
+                )
+            ):
+                return
+            document_ids = list(
+                (
+                    await session.scalars(
+                        text(
+                            "SELECT d.id FROM documents d LEFT JOIN "
+                            "documents_fts_content_map m ON m.document_id=d.id "
+                            "WHERE m.document_id IS NULL AND d.id > :last "
+                            "ORDER BY d.id LIMIT 100"
+                        ),
+                        {"last": last_id},
+                    )
+                ).all()
+            )
+            if not document_ids:
+                return
+            documents = (
+                await session.scalars(
+                    select(db.Document)
+                    .options(selectinload(db.Document.chunks))
+                    .where(db.Document.id.in_(document_ids))
+                    .order_by(db.Document.id)
+                )
+            ).all()
+            for document in documents:
+                body = await projection_text(document, list(document.chunks))
+                await sync_projection(session, document, body)
+            await session.commit()
+            last_id = document_ids[-1]
+
+
 def _write_checkpoint_binding(
     checkpoint_path: Path,
     settings: DatabaseSettings,
@@ -586,11 +640,16 @@ def _is_internal(table: str) -> bool:
     return table.startswith(_FTS_PREFIXES)
 
 
-async def _schema_differences(engine: AsyncEngine) -> list[str]:
+async def _schema_differences(
+    engine: AsyncEngine, *, include_search_tables: bool = True
+) -> list[str]:
     def collect(sync_connection) -> list[str]:
         import app.db as db
+        from app.infrastructure.database.local_search import LOCAL_SEARCH_TABLES
 
-        expected = db.Base.metadata.tables
+        expected = dict(db.Base.metadata.tables)
+        if include_search_tables:
+            expected.update(LOCAL_SEARCH_TABLES)
         inspector = inspect(sync_connection)
         actual_tables = set(inspector.get_table_names())
         differences: list[str] = []
