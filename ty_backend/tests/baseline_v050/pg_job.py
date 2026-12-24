@@ -19,6 +19,45 @@ from _isolation import BACKEND_ROOT, build_isolated_env
 from pixeltable_pgserver import get_server
 
 
+def _preinitialize_pgdata(pgdata: Path) -> None:
+    """Run the bundled initdb ourselves before handing pgdata to pgserver.
+
+    On Windows CI, pgserver's own initdb run intermittently fails with
+    "could not create directory <pgdata>: File exists" because the library has
+    already materialized the directory. Creating the cluster first makes
+    pgserver take its ``PG_VERSION`` fast path and skip initdb entirely.
+    """
+    from pixeltable_pgserver.postgres_server import (
+        POSTGRES_VERSIONS,
+        TARGET_POSTGRES_VERSION,
+    )
+
+    bin_path = POSTGRES_VERSIONS[TARGET_POSTGRES_VERSION]
+    pgdata.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            str(Path(bin_path) / "initdb"),
+            "--auth=trust",
+            "--auth-local=trust",
+            "--encoding=utf8",
+            "-U",
+            "postgres",
+            "-D",
+            str(pgdata),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"pre-initdb failed ({result.returncode}): "
+            f"{(result.stderr or result.stdout).strip()[-800:]}"
+        )
+
+
 def _psql(
     bin_path: Path,
     *,
@@ -104,6 +143,7 @@ def main() -> int:
     exit_code = 1
     child_env: dict[str, str] | None = None
     try:
+        _preinitialize_pgdata(pgdata)
         server = get_server(pgdata, cleanup_mode="delete")
         info = server.get_postmaster_info()
         port = int(info.port or 0)
@@ -148,8 +188,16 @@ def main() -> int:
 
         # Only the disposable role requires password authentication.
         hba = pgdata / "pg_hba.conf"
-        hba.write_bytes(f"host all {role} 127.0.0.1/32 scram-sha-256\n".encode() + hba.read_bytes())
-        _psql(bin_path=bin_path,port=port,user="postgres",database="postgres",sql=["SELECT pg_reload_conf()"])
+        hba.write_bytes(
+            f"host all {role} 127.0.0.1/32 scram-sha-256\n".encode() + hba.read_bytes()
+        )
+        _psql(
+            bin_path=bin_path,
+            port=port,
+            user="postgres",
+            database="postgres",
+            sql=["SELECT pg_reload_conf()"],
+        )
 
         def url_for(database: str) -> str:
             return f"postgresql+asyncpg://{role}:{password}@127.0.0.1:{port}/{database}"
