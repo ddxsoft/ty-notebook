@@ -11,7 +11,7 @@ from langchain.tools import ToolRuntime, tool
 
 from app.agents.new_chat.context import TaiyiContext
 from app.infrastructure.tasks import namespace as task_namespace
-from app.infrastructure.tasks.dispatcher import get_task_dispatcher
+from app.infrastructure.tasks.dispatcher import DispatchUnconfirmed, get_task_dispatcher
 from app.services import podcast_activity
 
 logger = logging.getLogger(__name__)
@@ -68,9 +68,18 @@ def create_generate_podcast_tool():
                     "message": "A podcast is already being generated. Please wait.",
                 }
 
-            submitted = False
             try:
                 dispatcher = get_task_dispatcher()
+                podcast_activity.record_podcast_task_owner(
+                    instance_id,
+                    task_id,
+                    search_space_id,
+                    payload={
+                        "source_content": source_content,
+                        "podcast_title": podcast_title,
+                        "user_prompt": user_prompt,
+                    },
+                )
                 execution_id = await dispatcher.submit(
                     "generate_content_podcast",
                     (),
@@ -87,27 +96,17 @@ def create_generate_podcast_tool():
                     or not execution_id.strip()
                     or execution_id != task_id
                 ):
-                    raise RuntimeError("task adapter changed execution ID")
-                submitted = True
-                podcast_activity.record_podcast_task_owner(
-                    instance_id,
-                    task_id,
-                    search_space_id,
-                    payload={
-                        "source_content": source_content,
-                        "podcast_title": podcast_title,
-                        "user_prompt": user_prompt,
-                    },
-                )
+                    raise DispatchUnconfirmed("task adapter changed execution ID")
+            except (DispatchUnconfirmed, TimeoutError):
+                pass  # Keep the reservation for a possibly delivered message.
             except Exception as exc:
                 logger.warning(
                     "Podcast dispatch failed for task %s (%s)",
                     task_id,
                     type(exc).__name__,
                 )
-                if submitted:
-                    with suppress(Exception):
-                        podcast_activity.clear_podcast_task_owner(instance_id, task_id)
+                with suppress(Exception):
+                    podcast_activity.clear_podcast_task_owner(instance_id, task_id)
                 with suppress(Exception):
                     podcast_activity.release_active_podcast(
                         instance_id, search_space_id, task_id

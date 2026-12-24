@@ -27,6 +27,7 @@ from app.db import (
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
+    DispatchUnconfirmed,
     TaskDispatcher,
     get_task_dispatcher,
 )
@@ -34,6 +35,7 @@ from app.infrastructure.tasks.namespace import runtime_task_namespace
 from app.schemas import PodcastRead
 from app.services.podcast_activity import (
     acquire_active_podcast,
+    clear_podcast_task_owner,
     get_podcast_task_owner,
     record_podcast_task_owner,
     release_active_podcast,
@@ -386,6 +388,13 @@ async def retry_podcast_task(
 
     podcast_id = owner.get("podcast_id")
     try:
+        record_podcast_task_owner(
+            namespace.instance_id,
+            new_task_id,
+            search_space_id,
+            payload=payload,
+            podcast_id=podcast_id,
+        )
         execution_id = await dispatcher.submit(
             "generate_content_podcast",
             (),
@@ -399,17 +408,13 @@ async def retry_podcast_task(
             task_id=new_task_id,
         )
         if execution_id != new_task_id:
-            raise RuntimeError("task adapter changed execution ID")
-        record_podcast_task_owner(
-            namespace.instance_id,
-            new_task_id,
-            search_space_id,
-            payload=payload,
-            podcast_id=podcast_id,
-        )
+            raise DispatchUnconfirmed("task adapter changed execution ID")
+    except (DispatchUnconfirmed, TimeoutError):
+        pass  # Keep the reservation for a possibly delivered message.
     except Exception:
         with suppress(Exception):
             release_active_podcast(namespace.instance_id, search_space_id, new_task_id)
+            clear_podcast_task_owner(namespace.instance_id, new_task_id)
         raise HTTPException(status_code=503, detail=_NOT_READABLE_TEXT) from None
 
     return {"status": "processing", "task_id": new_task_id}

@@ -43,21 +43,6 @@ async def _placeholder_podcast(
     return podcast
 
 
-def _link_owner_podcast(
-    instance_id: str, task_id: str, search_space_id: int, podcast_id: int
-) -> None:
-    """Attach the row to the owner record without losing the retry payload."""
-    with suppress(Exception):
-        existing = podcast_activity.get_podcast_task_owner(instance_id, task_id) or {}
-        podcast_activity.record_podcast_task_owner(
-            instance_id,
-            task_id,
-            search_space_id,
-            payload=existing.get("payload"),
-            podcast_id=podcast_id,
-        )
-
-
 @celery_app.task(
     name="generate_content_podcast",
     bind=True,
@@ -79,6 +64,7 @@ def generate_content_podcast_task(
         else asyncio.new_event_loop()
     )
     asyncio.set_event_loop(loop)
+    claimed = False
     instance_id = None
     task_id = None
     try:
@@ -88,6 +74,9 @@ def generate_content_podcast_task(
         instance_id = namespace.instance_id
         request_id = getattr(self.request, "id", None)
         task_id = str(request_id) if request_id else str(uuid4())
+        claimed = podcast_activity.claim_podcast(instance_id, search_space_id, task_id)
+        if not claimed:
+            return {"status": "cancelled", "error": "Duplicate or superseded task"}
         result = loop.run_until_complete(
             _generate_content_podcast(
                 source_content,
@@ -105,7 +94,7 @@ def generate_content_podcast_task(
         logger.error("Podcast task failed (%s)", type(exc).__name__)
         return {"status": "error", "error": _GENERIC_ERROR}
     finally:
-        if instance_id is not None and task_id is not None:
+        if claimed and instance_id is not None and task_id is not None:
             with suppress(Exception):
                 podcast_activity.release_active_podcast(
                     instance_id, search_space_id, task_id
@@ -155,7 +144,8 @@ async def _generate_content_podcast(
             title=podcast_title,
             podcast_id=podcast_id,
         )
-        _link_owner_podcast(instance_id, task_id, search_space_id, int(podcast.id))
+        if not podcast_activity.link_podcast(instance_id, task_id, search_space_id, int(podcast.id)):
+            return {"status": "cancelled", "error": "Podcast task was superseded"}
         if podcast.file_location:
             return {
                 "status": "success",
@@ -206,10 +196,6 @@ async def _generate_content_podcast(
                 still_owned = False
             if not still_owned:
                 await session.rollback()
-                stale = await session.get(Podcast, podcast.id)
-                if stale is not None and not stale.file_location:
-                    await session.delete(stale)
-                    await session.commit()
                 return {
                     "status": "cancelled",
                     "error": "Podcast task was superseded",
@@ -235,21 +221,7 @@ async def _generate_content_podcast(
                 type(exc).__name__,
             )
             await session.rollback()
-            try:
-                stale_placeholder = await session.get(Podcast, podcast.id)
-                if (
-                    stale_placeholder is not None
-                    and not stale_placeholder.file_location
-                ):
-                    await session.delete(stale_placeholder)
-                    await session.commit()
-            except Exception as cleanup_error:
-                logger.warning(
-                    "Failed to clean up placeholder podcast %s (%s)",
-                    podcast.id,
-                    type(cleanup_error).__name__,
-                )
-                await session.rollback()
+            # Preserve the linked placeholder for reconciliation and manual retry.
             return {"status": "error", "error": _GENERIC_ERROR}
 
 

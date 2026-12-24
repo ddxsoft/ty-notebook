@@ -261,3 +261,54 @@ __all__ = [
     "release_active_podcast",
     "renew_active_podcast",
 ]
+
+
+def claim_podcast(
+    instance_id: str, space_id: int, task_id: str, *, client=None
+) -> bool:
+    """Only one delivery may start generation, including duplicate task IDs."""
+    key = podcast_task_owner_key(instance_id, task_id)
+    return bool(
+        _client(client=client).eval(
+            """
+        if redis.call('get', KEYS[1]) ~= ARGV[1] or redis.call('exists', KEYS[2]) == 0 then
+            return 0
+        end
+        return redis.call('set', KEYS[3], '1', 'NX', 'EX', ARGV[2])
+        """,
+            3,
+            active_key(instance_id, space_id),
+            key,
+            key + ":claimed",
+            task_id,
+            PODCAST_TASK_TTL_SECONDS,
+        )
+    )
+
+
+def link_podcast(
+    instance_id: str, task_id: str, space_id: int, podcast_id: int, *, client=None
+) -> bool:
+    """Merge the placeholder into the live owner without refreshing its TTL."""
+    return bool(
+        _client(client=client).eval(
+            """
+        if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+        local raw = redis.call('get', KEYS[2])
+        if not raw then return 0 end
+        local owner = cjson.decode(raw)
+        if owner.task_id ~= ARGV[1] or owner.search_space_id ~= tonumber(ARGV[2])
+            or owner.instance_id ~= ARGV[3] then return 0 end
+        owner.podcast_id = tonumber(ARGV[4])
+        redis.call('set', KEYS[2], cjson.encode(owner), 'KEEPTTL')
+        return 1
+        """,
+            2,
+            active_key(instance_id, space_id),
+            podcast_task_owner_key(instance_id, task_id),
+            task_id,
+            space_id,
+            instance_id,
+            podcast_id,
+        )
+    )

@@ -384,6 +384,12 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     assert owner["podcast_id"] is None
     assert owner["payload"] is None
     assert owner["created_at"] > 0
+    assert podcast_activity.claim_podcast("instance-a", 42, "new-task", client=client)
+    assert not podcast_activity.claim_podcast("instance-a", 42, "new-task", client=client)
+    assert podcast_activity.link_podcast("instance-a", "new-task", 42, 9, client=client)
+    assert not podcast_activity.link_podcast("instance-a", "old-task", 42, 10, client=client)
+    linked = podcast_activity.get_podcast_task_owner("instance-a", "new-task", client=client)
+    assert linked["podcast_id"] == 9 and abs(linked["created_at"] - owner["created_at"]) < 0.001
     assert podcast_activity.get_podcast_task_owner(
         "instance-b", "new-task", client=client
     ) is None

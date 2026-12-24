@@ -508,8 +508,14 @@ async def test_podcast_tool_keeps_the_dispatch_payload_for_retry(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(podcast_tool_module, "podcast_activity", stub, raising=False)
+    class FastDispatcher(_RetryDispatcher):
+        async def submit(self, *args, **kwargs):
+            assert recorded["payload"]["source_content"] == "source text"
+            recorded["podcast_id"] = 7
+            return await super().submit(*args, **kwargs)
+
     monkeypatch.setattr(
-        podcast_tool_module, "get_task_dispatcher", _RetryDispatcher, raising=False
+        podcast_tool_module, "get_task_dispatcher", FastDispatcher, raising=False
     )
     tool = podcast_tool_module.create_generate_podcast_tool()
     runtime = SimpleNamespace(
@@ -583,29 +589,6 @@ async def test_worker_creates_a_placeholder_when_the_link_is_missing():
     assert created in session.added
     assert created.search_space_id == 42
     assert session.commits == 1
-
-
-def test_worker_links_the_row_without_dropping_the_retry_payload(monkeypatch):
-    from app.tasks.celery_tasks import podcast_tasks
-
-    payload = {
-        "source_content": "source text",
-        "podcast_title": "Safe Title",
-        "user_prompt": "calm",
-    }
-    recorded: dict = {}
-    stub = SimpleNamespace(
-        get_podcast_task_owner=lambda instance, task, **kwargs: {"payload": payload},
-        record_podcast_task_owner=lambda instance, task, space, **kwargs: (
-            recorded.update(kwargs)
-        ),
-    )
-    monkeypatch.setattr(podcast_tasks, "podcast_activity", stub, raising=False)
-
-    podcast_tasks._link_owner_podcast("instance-a", "pod-task", 42, 9)
-
-    assert recorded["podcast_id"] == 9
-    assert recorded["payload"] == payload
 
 
 @pytest.mark.asyncio
