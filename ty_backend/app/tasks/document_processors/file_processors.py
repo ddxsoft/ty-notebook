@@ -56,6 +56,24 @@ async def add_received_file_document_using_unstructured(
             unstructured_processed_elements
         )
 
+        if app_config.is_local:
+            from app.services.local_document_write import persist_local_import
+
+            return await persist_local_import(
+                session,
+                title=file_name,
+                body=file_in_markdown,
+                search_space_id=search_space_id,
+                metadata={
+                    "FILE_NAME": file_name,
+                    "ETL_SERVICE": "UNSTRUCTURED",
+                },
+                content_hash=generate_content_hash(file_in_markdown, search_space_id),
+                unique_identifier_hash=generate_unique_identifier_hash(
+                    DocumentType.FILE, file_name, search_space_id
+                ),
+            )
+
         # Generate unique identifier hash for this file
         unique_identifier_hash = generate_unique_identifier_hash(
             DocumentType.FILE, file_name, search_space_id
@@ -184,6 +202,24 @@ async def add_received_file_document_using_llamacloud(
     try:
         # Combine all markdown documents into one
         file_in_markdown = llamacloud_markdown_document
+
+        if app_config.is_local:
+            from app.services.local_document_write import persist_local_import
+
+            return await persist_local_import(
+                session,
+                title=file_name,
+                body=file_in_markdown,
+                search_space_id=search_space_id,
+                metadata={
+                    "FILE_NAME": file_name,
+                    "ETL_SERVICE": "LLAMACLOUD",
+                },
+                content_hash=generate_content_hash(file_in_markdown, search_space_id),
+                unique_identifier_hash=generate_unique_identifier_hash(
+                    DocumentType.FILE, file_name, search_space_id
+                ),
+            )
 
         # Generate unique identifier hash for this file
         unique_identifier_hash = generate_unique_identifier_hash(
@@ -314,6 +350,24 @@ async def add_received_file_document_using_docling(
     """
     try:
         file_in_markdown = docling_markdown_document
+
+        if app_config.is_local:
+            from app.services.local_document_write import persist_local_import
+
+            return await persist_local_import(
+                session,
+                title=file_name,
+                body=file_in_markdown,
+                search_space_id=search_space_id,
+                metadata={
+                    "FILE_NAME": file_name,
+                    "ETL_SERVICE": "DOCLING",
+                },
+                content_hash=generate_content_hash(file_in_markdown, search_space_id),
+                unique_identifier_hash=generate_unique_identifier_hash(
+                    DocumentType.FILE, file_name, search_space_id
+                ),
+            )
 
         # Generate unique identifier hash for this file
         unique_identifier_hash = generate_unique_identifier_hash(

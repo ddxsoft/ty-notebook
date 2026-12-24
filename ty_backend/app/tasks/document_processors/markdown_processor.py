@@ -43,6 +43,23 @@ async def add_received_markdown_file_document(
     Returns:
         Document object if successful, None if failed
     """
+    from app.config import config
+
+    if config.is_local:
+        from app.services.local_document_write import persist_local_import
+
+        return await persist_local_import(
+            session,
+            title=file_name,
+            body=file_in_markdown,
+            search_space_id=search_space_id,
+            metadata={"FILE_NAME": file_name},
+            content_hash=generate_content_hash(file_in_markdown, search_space_id),
+            unique_identifier_hash=generate_unique_identifier_hash(
+                DocumentType.FILE, file_name, search_space_id
+            ),
+        )
+
     task_logger = TaskLoggingService(session, search_space_id)
 
     # Log task start
