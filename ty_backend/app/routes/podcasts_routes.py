@@ -354,26 +354,21 @@ async def retry_podcast_task(
         )
 
     podcast = await _load_linked_podcast(session, owner)
-    snapshot = None
+    if podcast is not None and podcast.file_location:
+        raise HTTPException(status_code=409, detail="Podcast task already completed")
     try:
         snapshot = await dispatcher.state(task_id)
     except DispatchUnavailable:
-        snapshot = None
-    if snapshot is not None:
-        decision = classify_podcast_receipt(
-            snapshot.state,
-            has_business_record=podcast is not None,
-            business_complete=bool(podcast is not None and podcast.file_location),
-            age_seconds=_owner_age(owner),
-        )
-        if decision.state == "processing":
-            raise HTTPException(
-                status_code=409, detail="Podcast task is still processing"
-            )
-        if decision.state == "completed":
-            raise HTTPException(
-                status_code=409, detail="Podcast task already completed"
-            )
+        # No positive evidence of failure. Do not replay a paid generation.
+        raise HTTPException(status_code=503, detail=_NOT_READABLE_TEXT) from None
+    decision = classify_podcast_receipt(
+        snapshot.state,
+        has_business_record=podcast is not None,
+        business_complete=False,
+        age_seconds=_owner_age(owner),
+    )
+    if decision.state in {"processing", "completed"}:
+        raise HTTPException(status_code=409, detail="Podcast task is active or completed")
 
     new_task_id = str(uuid4())
     try:

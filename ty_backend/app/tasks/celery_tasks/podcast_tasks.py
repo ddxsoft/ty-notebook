@@ -156,6 +156,13 @@ async def _generate_content_podcast(
             podcast_id=podcast_id,
         )
         _link_owner_podcast(instance_id, task_id, search_space_id, int(podcast.id))
+        if podcast.file_location:
+            return {
+                "status": "success",
+                "podcast_id": podcast.id,
+                "title": podcast.title,
+                "transcript_entries": len(podcast.podcast_transcript or []),
+            }
 
         try:
             graph_config = {

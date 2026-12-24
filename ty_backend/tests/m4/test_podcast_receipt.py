@@ -606,3 +606,24 @@ def test_worker_links_the_row_without_dropping_the_retry_payload(monkeypatch):
 
     assert recorded["podcast_id"] == 9
     assert recorded["payload"] == payload
+
+
+@pytest.mark.asyncio
+async def test_finished_podcast_never_retries_without_backend(monkeypatch):
+    from app.routes import podcasts_routes as routes
+
+    owner = _owner(podcast_id=7, payload={"source_content": "source"})
+    monkeypatch.setattr(routes, "runtime_task_namespace", _namespace)
+    monkeypatch.setattr(routes, "get_podcast_task_owner", lambda *_: owner)
+    monkeypatch.setattr(routes, "check_permission", AsyncMock())
+    monkeypatch.setattr(routes, "acquire_active_podcast", lambda *_: True)
+    monkeypatch.setattr(routes, "record_podcast_task_owner", lambda *_, **kw: None)
+    dispatcher = _RetryDispatcher(error=DispatchUnavailable("unreadable"))
+    with pytest.raises(HTTPException) as caught:
+        await routes.retry_podcast_task(
+            "pod-task", user=SimpleNamespace(id=uuid4()),
+            session=_Session([_Result(scalar=_podcast(file_location="finished.mp3"))]),
+            dispatcher=dispatcher,
+        )
+    assert caught.value.status_code == 409
+    assert not dispatcher.calls
