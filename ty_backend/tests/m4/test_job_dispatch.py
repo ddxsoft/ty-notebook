@@ -64,7 +64,9 @@ class _ScalarResult:
         return self.value
 
     def all(self):
-        return [] if self.value is None else [self.value]
+        if self.value is None:
+            return []
+        return list(self.value) if isinstance(self.value, list) else [self.value]
 
 
 class _Result:
@@ -632,3 +634,41 @@ async def test_podcast_tool_occupies_before_submit_and_releases_on_failure(
     assert duplicate["status"] == "already_generating"
     assert duplicate["task_id"] == task_id
     assert len(dispatcher.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_writing_job_list_exposes_retryable_and_reconcile_states(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.routes.writing_jobs_routes import list_book_jobs
+
+    now = datetime.now(UTC)
+    old = BookJob(
+        id=701, search_space_id=5, book_id=1, job_type="consistency_check",
+        status="queued", params={}, progress_current=0, progress_total=0,
+        celery_task_id=None, created_at=now - timedelta(seconds=61),
+    )
+    recent = BookJob(
+        id=702, search_space_id=5, book_id=1, job_type="consistency_check",
+        status="queued", params={}, progress_current=0, progress_total=0,
+        celery_task_id=None, created_at=now,
+    )
+    retryable = BookJob(
+        id=703, search_space_id=5, book_id=1, job_type="consistency_check",
+        status="failed", params={}, progress_current=0, progress_total=0,
+        celery_task_id="exec-703", error_message="Failed to enqueue job",
+        created_at=now,
+    )
+    session = _Session(
+        [_Result(scalar=SimpleNamespace(id=1, search_space_id=5)),
+         _Result(scalar=[old, recent, retryable])]
+    )
+    monkeypatch.setattr("app.routes.writing_jobs_routes.check_permission", AsyncMock())
+    rows = await list_book_jobs(
+        1, None, None, 20, session=session, user=SimpleNamespace(id=uuid4())
+    )
+    assert {row.id: row.status for row in rows} == {
+        701: "pending_reconcile",
+        702: "queued",
+        703: "retryable",
+    }

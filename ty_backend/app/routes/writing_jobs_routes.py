@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,6 +34,7 @@ from app.schemas.writing import (
     ConsistencyIssueUpdate,
     ConsistencyReportRead,
 )
+from app.services.task_recovery import classify_task_receipt
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
     resolve_safe_export_path,
@@ -311,7 +313,32 @@ async def list_book_jobs(
         .order_by(BookJob.created_at.desc(), BookJob.id.desc())
         .limit(limit)
     )
-    return [BookJobRead.model_validate(job) for job in result.scalars().all()]
+    now = datetime.now(UTC)
+    responses: list[BookJobRead] = []
+    for job in result.scalars().all():
+        response = BookJobRead.model_validate(job)
+        created = job.created_at
+        if created is not None and created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        age = max(0.0, (now - created).total_seconds()) if created is not None else 0.0
+        error = str(job.error_message or "").lower()
+        decision = classify_task_receipt(
+            job.status,
+            execution_id=job.celery_task_id,
+            business_status=(
+                job.status
+                if job.status in {"completed", "running", "cancelled"}
+                else None
+            ),
+            age_seconds=age,
+            retryable_error=any(
+                word in error for word in ("enqueue", "queue", "unavailable", "retry")
+            ),
+        )
+        if decision.state in {"pending_reconcile", "retryable"}:
+            response.status = decision.state
+        responses.append(response)
+    return responses
 
 
 @router.post(
