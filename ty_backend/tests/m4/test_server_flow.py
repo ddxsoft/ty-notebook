@@ -78,3 +78,64 @@ def test_server_business_flow(tmp_path):
     assert flow["saved_translation"] == "人工改写译文"
     assert flow["unauthorized_status"] == 403
     assert flow["cross_read_status"] == 403
+
+    vector_code = (
+        "import asyncio, json, sys\n"
+        "if sys.platform == 'win32': asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
+        "from sqlalchemy import select, text\n"
+        "from app import db\n"
+        "from app.config import config\n"
+        "class Emb:\n"
+        "    dimension = 768\n"
+        "    max_seq_length = 512\n"
+        "    def embed(self, value):\n"
+        "        vector = [0.0] * 768\n"
+        "        vector[0 if ('阴阳五行' in value or '经络穴位' in value) else 1] = 1.0\n"
+        "        return vector\n"
+        "emb = Emb(); config._embedding_model_instance = emb\n"
+        "sentinel = object()\n"
+        "async def summary_llm(*a, **k): return sentinel\n"
+        "async def fake_summary(content, llm, metadata=None):\n"
+        "    assert llm is sentinel\n"
+        "    return content[:200], emb.embed(content)\n"
+        "from app.tasks.document_processors import markdown_processor as mp\n"
+        "mp.get_document_summary_llm = summary_llm; mp.generate_document_summary = fake_summary\n"
+        "async def main():\n"
+        "    from app.services.knowledge_base_service import KnowledgeBaseService\n"
+        "    async with db.async_session_maker() as session:\n"
+        "        user = await session.scalar(select(db.User).where(db.User.email == 'm4-flow@example.com'))\n"
+        "        space = await session.scalar(select(db.SearchSpace).where(db.SearchSpace.user_id == user.id))\n"
+        "        doc = await mp.add_received_markdown_file_document(session, 'server-vector.md', '阴阳五行是古代哲学框架，用于描述木火土金水的生克关系。', space.id, str(user.id))\n"
+        "        doc_id = doc.id\n"
+        "        assert doc_id\n"
+        "    async with db.async_session_maker() as session:\n"
+        "        doc_dims = await session.scalar(text('SELECT vector_dims(embedding) FROM documents WHERE id=:id'), {'id': doc_id})\n"
+        "        chunks = list((await session.scalars(select(db.Chunk).where(db.Chunk.document_id == doc_id).order_by(db.Chunk.id))).all())\n"
+        "        chunk_dims = [await session.scalar(text('SELECT vector_dims(embedding) FROM chunks WHERE id=:id'), {'id': c.id}) for c in chunks]\n"
+        "        hits = await KnowledgeBaseService(session).search_documents('经络穴位', space.id, top_k=5, document_type='FILE')\n"
+        "        assert doc_dims == 768 and chunk_dims and all(dim == 768 for dim in chunk_dims)\n"
+        "        assert len(hits) == 1 and hits[0]['document_id'] == doc_id and hits[0]['source'] == 'FILE'\n"
+        "        assert hits[0]['chunks'] and hits[0]['score'] > 0\n"
+        "        print('VECTOR_RESULT=' + json.dumps({'doc_dims': doc_dims, 'chunk_count': len(chunks), 'hit_ids': [h['document_id'] for h in hits], 'source': hits[0]['source']}))\n"
+        "asyncio.run(main())\n"
+    )
+    vector_result = subprocess.run(
+        [sys.executable, "-c", vector_code],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    assert vector_result.returncode == 0, (vector_result.stdout + vector_result.stderr)[-4000:]
+    vector_line = next(
+        row
+        for row in reversed(vector_result.stdout.splitlines())
+        if row.startswith("VECTOR_RESULT=")
+    )
+    vector = json.loads(vector_line.removeprefix("VECTOR_RESULT="))
+    assert vector["doc_dims"] == 768
+    assert vector["chunk_count"] >= 1
+    assert vector["hit_ids"] and vector["source"] == "FILE"
