@@ -103,6 +103,10 @@ async def generate_document_summary(
     Returns:
         Tuple of (enhanced_summary_content, summary_embedding)
     """
+    if config.is_local:
+        # Local keyword search only needs a display excerpt; no summary model.
+        return (content or "")[:512], None
+
     # Get model name from user_llm for token counting
     model_name = getattr(user_llm, "model", "gpt-3.5-turbo")  # Fallback to default
 
@@ -148,6 +152,11 @@ async def create_document_chunks(content: str) -> list[Chunk]:
     Returns:
         List of Chunk objects with embeddings
     """
+    if config.is_local:
+        from app.services.local_document_text import split_text
+
+        return [Chunk(content=part, embedding=None) for part in split_text(content)]
+
     return [
         Chunk(
             content=chunk.text,
