@@ -167,6 +167,7 @@ async def test_cancel_owned_job(monkeypatch):
     monkeypatch.setattr(
         "app.routes.writing_jobs_routes.check_permission", AsyncMock()
     )
+    session.objects.append(job)
     response = await cancel_book_job(
         1,
         44,
@@ -270,6 +271,13 @@ async def test_writing_progress_and_finish_require_matching_execution_id():
     )
 
     class _JobSession:
+        async def execute(self, statement):
+            params = statement.compile().params
+            if params["celery_task_id_1"] == job.celery_task_id and job.status == "running":
+                for key, value in params.items():
+                    if key in {"progress_message", "progress_current", "progress_total", "status"}:
+                        setattr(job, key, value)
+
         async def get(self, model, key):
             assert model is BookJob and key == job.id
             return job

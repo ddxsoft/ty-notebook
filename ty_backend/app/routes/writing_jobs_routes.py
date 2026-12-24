@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -362,8 +362,17 @@ async def cancel_book_job(
             status_code=409,
             detail=f"Job is already {job.status}",
         )
-    job.status = "cancelled"
-    job.progress_message = "已取消"
+    result = await session.execute(
+        update(BookJob).where(
+            BookJob.id == job.id,
+            BookJob.celery_task_id == job.celery_task_id,
+            BookJob.status.in_(("queued", "running")),
+        ).values(status="cancelled", progress_message="已取消")
+        .execution_options(synchronize_session="fetch")
+    )
+    if result.rowcount != 1:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Job changed before cancellation")
     await session.commit()
 
     if job.celery_task_id:

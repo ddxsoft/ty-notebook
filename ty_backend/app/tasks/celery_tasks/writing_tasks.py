@@ -79,6 +79,14 @@ async def _job_status(
         return job.status
 
 
+def _running_job(job_id: int, task_id: str | None):
+    return update(BookJob).where(
+        BookJob.id == job_id,
+        BookJob.celery_task_id == task_id,
+        BookJob.status == "running",
+    )
+
+
 async def _update_progress(
     session_maker: Any,
     job_id: int,
@@ -88,14 +96,13 @@ async def _update_progress(
     task_id: str | None = None,
 ) -> None:
     async def operation(session) -> None:
-        job = await session.get(BookJob, job_id)
-        if job is None or job.status in TERMINAL_STATUSES:
-            return
-        if task_id is not None and job.celery_task_id != task_id:
-            return
-        job.progress_current = max(0, int(current))
-        job.progress_total = max(0, int(total))
-        job.progress_message = str(message)[:500] if message else None
+        await session.execute(
+            _running_job(job_id, task_id).values(
+                progress_current=max(0, int(current)),
+                progress_total=max(0, int(total)),
+                progress_message=str(message)[:500] if message else None,
+            )
+        )
 
     await run_short_write(session_maker, operation, max_attempts=2)
 
@@ -113,28 +120,30 @@ async def _finish_job(
     artifact_path: str | None = None,
     task_id: str | None = None,
 ) -> None:
+    values = {
+        "result_payload": result_payload,
+        "progress_message": str(message)[:500] if message is not None else None,
+        "error_message": str(error_message)[:4000]
+        if error_message is not None
+        else None,
+        "progress_current": max(0, int(progress_current))
+        if progress_current is not None
+        else None,
+        "progress_total": max(0, int(progress_total))
+        if progress_total is not None
+        else None,
+        "artifact_path": str(artifact_path)[:500]
+        if artifact_path is not None
+        else None,
+    }
+
     async def operation(session) -> None:
-        job = await session.get(BookJob, job_id)
-        if job is None:
-            return
-        if task_id is not None and job.celery_task_id != task_id:
-            return
-        # Never resurrect a job the author cancelled while it was running.
-        if job.status == "cancelled" and status != "cancelled":
-            return
-        job.status = status
-        if result_payload is not None:
-            job.result_payload = result_payload
-        if message is not None:
-            job.progress_message = str(message)[:500]
-        if error_message is not None:
-            job.error_message = str(error_message)[:4000]
-        if progress_current is not None:
-            job.progress_current = max(0, int(progress_current))
-        if progress_total is not None:
-            job.progress_total = max(0, int(progress_total))
-        if artifact_path is not None:
-            job.artifact_path = str(artifact_path)[:500]
+        await session.execute(
+            _running_job(job_id, task_id).values(
+                status=status,
+                **{key: value for key, value in values.items() if value is not None},
+            )
+        )
 
     await run_short_write(session_maker, operation, max_attempts=2)
 
@@ -179,9 +188,7 @@ async def _execute_book_job(
                 await session.refresh(job)
                 if job.status == "cancelled":
                     return True
-                logger.warning(
-                    "Rejected duplicate or superseded book job %s", job_id
-                )
+                logger.warning("Rejected duplicate or superseded book job %s", job_id)
                 return False
             await session.refresh(job)
         book = await session.get(Book, int(job.book_id))
@@ -217,9 +224,7 @@ async def _execute_book_job(
     async def progress_callback(
         current: int, total: int, message: str | None = None
     ) -> None:
-        await _update_progress(
-            maker, job_id, current, total, message, task_id=task_id
-        )
+        await _update_progress(maker, job_id, current, total, message, task_id=task_id)
 
     async def is_cancelled() -> bool:
         return await _job_status(maker, job_id, task_id=task_id) == "cancelled"

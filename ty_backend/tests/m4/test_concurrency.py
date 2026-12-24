@@ -450,3 +450,45 @@ async def main():
 asyncio.run(main())
 """
     )
+
+
+def test_book_worker_cannot_overwrite_concurrent_cancellation(probe):
+    probe(
+        _SEED
+        + r"""
+from app.tasks.celery_tasks.writing_tasks import _finish_job, _update_progress
+
+async def main():
+    uid, sid = await seed_org()
+    async with db.async_session_maker() as session:
+        book = db.Book(search_space_id=sid, created_by_id=uid, title="Race",
+                       book_type="nonfiction", language="en", status="drafting",
+                       style_guide={}, source_scope={}, cover_config={})
+        session.add(book)
+        await session.flush()
+        job = db.BookJob(search_space_id=sid, book_id=book.id, created_by_id=uid,
+                         job_type="export_book", status="running", celery_task_id="mine")
+        session.add(job)
+        await session.commit()
+        jid = job.id
+    for finish in (True, False):
+        stale = db.async_session_maker()
+        cached = await stale.get(db.BookJob, jid)
+        assert cached.status == "running"
+        async with db.async_session_maker() as other:
+            row = await other.get(db.BookJob, jid)
+            row.status = "cancelled"
+            await other.commit()
+        if finish:
+            await _finish_job(lambda: stale, jid, "completed", task_id="mine", artifact_path="late")
+        else:
+            await _update_progress(lambda: stale, jid, 2, 3, "late", task_id="mine")
+        async with db.async_session_maker() as check:
+            row = await check.get(db.BookJob, jid)
+            assert row.status == "cancelled" and not row.artifact_path and row.progress_current == 0
+            row.status = "running"
+            await check.commit()
+
+asyncio.run(main())
+"""
+    )
