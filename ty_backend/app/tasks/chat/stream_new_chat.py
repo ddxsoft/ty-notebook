@@ -514,7 +514,40 @@ async def persist_chat_turn(
         )
 
 
-async def stream_new_chat(
+async def stream_new_chat(*, identity=None, **kwargs):
+    from contextlib import aclosing
+    from app.agents.new_chat.streams import active_stream
+    from app.agents.new_chat.thread_identity import hold_thread
+
+    if identity is None:
+        if config.is_local:
+            raise ValueError("Local requires a trusted thread identity")
+        async with aclosing(_stream_new_chat(**kwargs)) as stream:
+            async for frame in stream:
+                yield frame
+        return
+    try:
+        async with active_stream(), hold_thread(identity.saver_key):
+            async with async_session_maker() as db:
+                await identity.authorize(db)
+            async with aclosing(
+                _stream_new_chat(
+                    identity=identity,
+                    chat_id=identity.chat_id,
+                    search_space_id=identity.search_space_id,
+                    user_id=str(identity.user_id),
+                    **kwargs,
+                )
+            ) as stream:
+                async for frame in stream:
+                    yield frame
+    except Exception:
+        service = VercelStreamingService()
+        yield service.format_error("Chat unavailable")
+        yield service.format_done()
+
+
+async def _stream_new_chat(
     user_query: str,
     search_space_id: int,
     chat_id: int,
@@ -522,12 +555,13 @@ async def stream_new_chat(
     attachments: list[ChatAttachment] | None = None,
     mentioned_document_ids: list[int] | None = None,
     user_id: str = "anonymous",
+    identity=None,
     book_id: int | None = None,
     chapter_id: int | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream chat responses from the Taiyi deep agent using Vercel AI SDK SSE.
 
-    ``chat_id`` is used as LangGraph's ``thread_id`` for checkpoint memory.
+    The internal saver key is independent of business lookups.
     When ``session`` is ``None`` (the production FastAPI route), pre-stream
     database reads run inside a short-lived session so no SQLAlchemy connection
     is held open across the lifetime of the SSE stream.
@@ -648,7 +682,9 @@ async def stream_new_chat(
 
         input_state = {"messages": [HumanMessage(content=final_query)]}
         run_config = {
-            "configurable": {"thread_id": str(chat_id)},
+            "configurable": {
+                "thread_id": identity.saver_key if identity else str(chat_id)
+            },
             "recursion_limit": 80,
         }
 

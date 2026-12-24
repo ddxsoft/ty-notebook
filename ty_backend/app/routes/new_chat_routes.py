@@ -709,15 +709,16 @@ async def handle_new_chat(
                 if chapter is None:
                     raise HTTPException(status_code=404, detail="Chapter not found")
 
-        # Return streaming response without holding the request DB session open
+        from app.agents.new_chat.thread_identity import ThreadIdentity
+
+        identity = ThreadIdentity.capture(thread, user)
+        await session.rollback()
         return StreamingResponse(
             stream_new_chat(
                 user_query=request.user_query,
-                search_space_id=thread.search_space_id,
-                chat_id=request.chat_id,
+                identity=identity,
                 attachments=request.attachments,
                 mentioned_document_ids=request.mentioned_document_ids,
-                user_id=str(user.id),
                 book_id=request.book_id,
                 chapter_id=request.chapter_id,
             ),

@@ -15,6 +15,13 @@ from psycopg_pool import AsyncConnectionPool
 from app.config import config
 
 _pool: AsyncConnectionPool | None = None
+_instance_id = None
+
+
+def bound_instance():
+    return _instance_id
+
+
 _resources = AsyncExitStack()
 _checkpointer: BaseCheckpointSaver | None = None
 _checkpointer_initialized: bool = False
@@ -56,7 +63,7 @@ async def checkpoint_connection(*, isolation_level=""):
 
 
 async def get_checkpointer() -> BaseCheckpointSaver:
-    global _pool, _checkpointer, _checkpointer_initialized, _resources
+    global _instance_id, _pool, _checkpointer, _checkpointer_initialized, _resources
     async with _init_lock:
         if _checkpointer_initialized:
             return _checkpointer
@@ -77,6 +84,12 @@ async def get_checkpointer() -> BaseCheckpointSaver:
                 await pool.open()
                 saver = AsyncPostgresSaver(pool)
             await saver.setup()
+            if config.is_local:
+                _instance_id = (
+                    await saver.conn.execute_fetchall(
+                        "SELECT instance_id FROM local_instance"
+                    )
+                )[0][0]
             _resources = stack.pop_all()
             _pool = pool
             _checkpointer = saver
@@ -89,7 +102,8 @@ async def setup_checkpointer_tables() -> None:
 
 
 async def close_checkpointer() -> None:
-    global _pool, _checkpointer, _checkpointer_initialized, _init_lock
+    global _instance_id, _pool, _checkpointer, _checkpointer_initialized, _init_lock
+    _instance_id = None
     _pool = _checkpointer = None
     _checkpointer_initialized = False
     _init_lock = asyncio.Lock()
