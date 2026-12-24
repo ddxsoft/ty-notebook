@@ -31,3 +31,5 @@ def test_local_business_flow(probe, tmp_path):
     assert result["provider_calls"] == 1
     assert result["export_files"] == 1
     assert result["saved_translation"] == "人工改写译文"
+    assert result["unauthorized_status"] == 403
+    assert result["cross_read_status"] == 403

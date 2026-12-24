@@ -48,8 +48,27 @@ async def exercise_business_flow(stack: dict) -> dict:
                 user_id=user.id, search_space_id=space.id, is_owner=True
             )
         )
+        outsider = db.User(
+            email="m4-outsider@example.com",
+            hashed_password="x",
+            is_active=True,
+            is_verified=True,
+        )
+        session.add(outsider)
+        await session.flush()
+        other_space = db.SearchSpace(name="M4 Outsider Space", user_id=outsider.id)
+        session.add(other_space)
+        await session.flush()
+        session.add(
+            db.SearchSpaceMembership(
+                user_id=outsider.id,
+                search_space_id=other_space.id,
+                is_owner=True,
+            )
+        )
         await session.commit()
         user_id, space_id = user.id, space.id
+        outsider_id, other_space_id = outsider.id, other_space.id
 
     sample = Path(stack["sample_path"])
     sample.write_text(
@@ -310,6 +329,39 @@ async def exercise_business_flow(stack: dict) -> dict:
         exported_files = [path for path in export_dir.rglob("*") if path.is_file() and path.suffix == ".zip"]
         assert len(exported_files) == 1
         assert published_count == 1
+        from fastapi import HTTPException
+
+        from app.db import Permission
+        from app.utils.rbac import check_permission
+
+        outsider = await session.get(db.User, outsider_id)
+        try:
+            await check_permission(
+                session,
+                outsider,
+                space_id,
+                Permission.DOCUMENTS_READ.value,
+                "outsider must not read this space",
+            )
+        except HTTPException as exc:
+            unauthorized_status = exc.status_code
+        else:
+            unauthorized_status = 200
+        assert unauthorized_status == 403
+        owner = await session.get(db.User, user_id)
+        try:
+            await check_permission(
+                session,
+                owner,
+                other_space_id,
+                Permission.PODCASTS_READ.value,
+                "owner must not read another user's space",
+            )
+        except HTTPException as exc:
+            cross_read_status = exc.status_code
+        else:
+            cross_read_status = 200
+        assert cross_read_status == 403
         return {
             "bookmark_after": bookmark_before,
             "bookmark_before": bookmark_before,
@@ -323,4 +375,6 @@ async def exercise_business_flow(stack: dict) -> dict:
             "provider_calls": len(calls),
             "export_files": len(exported_files),
             "saved_translation": manual.translated_text,
+            "unauthorized_status": unauthorized_status,
+            "cross_read_status": cross_read_status,
         }

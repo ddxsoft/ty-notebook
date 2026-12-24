@@ -76,3 +76,5 @@ def test_server_business_flow(tmp_path):
     assert flow["provider_calls"] == 1
     assert flow["export_files"] == 1
     assert flow["saved_translation"] == "人工改写译文"
+    assert flow["unauthorized_status"] == 403
+    assert flow["cross_read_status"] == 403
