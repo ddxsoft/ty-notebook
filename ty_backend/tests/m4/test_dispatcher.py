@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -547,3 +548,43 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
 def test_default_dispatcher_implements_interface():
     dispatcher = get_task_dispatcher()
     assert isinstance(dispatcher, TaskDispatcher)
+
+
+@pytest.mark.asyncio
+async def test_translation_list_reconciles_only_old_queued_without_receipt(monkeypatch):
+    monkeypatch.setattr(config, "TRANSLATION_ENABLED", True)
+    def make(job_id, *, age, execution_id=None):
+        return TranslationJob(
+            id=job_id, search_space_id=SPACE_ID, reader_item_id=10,
+            target_lang="zh-CN", style="standard", status="queued",
+            total_blocks=1, completed_blocks=0, skipped_blocks=0, failed_blocks=0,
+            celery_task_id=execution_id, created_by_id=USER_ID,
+            created_at=datetime.now(UTC) - age,
+        )
+
+    old = make(601, age=timedelta(seconds=90))
+    recent = make(602, age=timedelta(0))
+    with_receipt = make(
+        603, age=timedelta(hours=1), execution_id="exec-603"
+    )
+    session = _Session(
+        [
+            _Result([_item()]),
+            _Result([old, recent, with_receipt]),
+        ]
+    )
+    with patch("app.routes.translation_routes.check_permission", new=AsyncMock()):
+        async with AsyncClient(
+            transport=ASGITransport(app=_app(session, _RecordingDispatcher())),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/v1/reader/items/10/translate-jobs"
+            )
+    assert response.status_code == 200, response.text
+    statuses = {row["id"]: row["status"] for row in response.json()}
+    assert statuses == {
+        601: "pending_reconcile",
+        602: "queued",
+        603: "queued",
+    }

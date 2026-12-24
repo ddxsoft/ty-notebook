@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -41,6 +42,7 @@ from app.schemas.translation import (
     TranslationJobRead,
     TranslationStatusResponse,
 )
+from app.services.task_recovery import classify_task_receipt
 from app.services.translation.base import TranslationConfigError
 from app.services.translation.factory import (
     get_translation_provider,
@@ -404,7 +406,28 @@ async def list_translation_jobs(
         .order_by(TranslationJob.created_at.desc(), TranslationJob.id.desc())
         .limit(limit)
     )
-    return [TranslationJobRead.model_validate(job) for job in result.scalars().all()]
+    now = datetime.now(UTC)
+    responses: list[TranslationJobRead] = []
+    for job in result.scalars().all():
+        response = TranslationJobRead.model_validate(job)
+        created = job.created_at
+        if created is not None and created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        age = max(0.0, (now - created).total_seconds()) if created is not None else 0.0
+        decision = classify_task_receipt(
+            job.status,
+            execution_id=job.celery_task_id,
+            business_status=(
+                job.status
+                if job.status in {"completed", "running", "cancelled"}
+                else None
+            ),
+            age_seconds=age,
+        )
+        if decision.state == "pending_reconcile":
+            response.status = decision.state
+        responses.append(response)
+    return responses
 
 
 @router.post("/translate-jobs/{job_id}/cancel", response_model=TranslationJobRead)
