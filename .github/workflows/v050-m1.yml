@@ -102,7 +102,45 @@ jobs:
         run: uv sync --locked --group dev
       - name: Run M4 real Redis and SQLite checks
         run: |
-          uv run --locked pytest -q tests/m4/test_dispatcher.py tests/m4/test_namespace.py tests/m4/test_worker.py tests/m4/test_outage.py tests/m4/test_local_flow.py -ra
+          uv run --locked pytest -q \
+            tests/m4/test_dispatcher.py \
+            tests/m4/test_namespace.py \
+            tests/m4/test_worker.py \
+            tests/m4/test_outage.py \
+            tests/m4/test_local_flow.py \
+            tests/m4/test_job_dispatch.py \
+            tests/m4/test_podcast_receipt.py \
+            -ra
+
+  m4-dual:
+    name: M4 dual-instance isolation and Web entries
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      M4_USE_WSL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ty_web/package-lock.json
+      - name: Install temporary Redis server
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Install locked backend dependencies
+        run: uv sync --locked --group dev
+      - name: Install locked Web dependencies
+        working-directory: ty_web
+        run: npm ci --no-audit --no-fund
+      - name: Build the shared Web artifact
+        working-directory: ty_web
+        run: npm run build
+      - name: Run dual-instance Local, Server and Web entries
+        run: uv run --locked pytest -q tests/m4/test_dual_instance.py -ra
 
   m4-postgres:
     name: M4 isolated PostgreSQL business flow
