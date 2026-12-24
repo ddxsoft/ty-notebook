@@ -133,6 +133,31 @@ async def run():
         assert (await session.execute(text("SELECT count(*) FROM documents_fts"))).scalar_one() == 3
         assert [h["document_id"] for h in await KnowledgeBaseService(session).search_documents("重建词", aid)] == [adoc]
 
+    # A partially populated replacement must never displace the old index.
+    from unittest.mock import patch
+    async def interrupt(session, doc, body):
+        await sync_projection(session, doc, body)
+        raise RuntimeError("interrupted rebuild")
+    with patch.object(local_search, "sync_projection", interrupt):
+        try:
+            await search_index.rebuild_local_index(settings, None)
+        except RuntimeError as exc:
+            assert str(exc) == "interrupted rebuild"
+        else:
+            raise AssertionError("rebuild swallowed the failure")
+    report, code = await search_index.check_local_index(settings, None)
+    assert code == 0 and report["stale"] == 0, report
+    async with db.async_session_maker() as session:
+        assert await session.scalar(text("SELECT count(*) FROM documents_fts")) == 3
+        await session.execute(text("DELETE FROM documents_fts WHERE rowid=:id"), {"id": adoc})
+        await session.commit()
+        assert (await local_search.search_status(session)).mode == "literal"
+        assert [h["document_id"] for h in await KnowledgeBaseService(session).search_documents("重建词", aid)] == [adoc]
+    report, code = await search_index.check_local_index(settings, aid)
+    assert code == 1 and report["stale"] == 1, report
+    report, code = await search_index.rebuild_local_index(settings, None)
+    assert code == 0 and report["mode"] == "fts", report
+
     # An in-progress maintenance lock is refused before any rebuild work.
     with closing(sqlite3.connect(str(settings.checkpoint_path) + ".lock")) as lock:
         lock.execute("BEGIN IMMEDIATE")

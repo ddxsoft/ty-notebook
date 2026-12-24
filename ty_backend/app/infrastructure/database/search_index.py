@@ -40,7 +40,10 @@ async def check_local_index(settings, space_id: int | None) -> tuple[dict, int]:
     """Return a text-free report and 0=consistent, 1=degraded/inconsistent."""
     engine = make_engine(settings)
     try:
-        from app.infrastructure.database.local_search import search_status
+        from app.infrastructure.database.local_search import (
+            _availability,
+            search_status,
+        )
         from app.services.local_document_text import projection_text
 
         maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -87,7 +90,7 @@ async def check_local_index(settings, space_id: int | None) -> tuple[dict, int]:
                 if mapped[4]:
                     dirty += 1
             fts_rows = {}
-            if status.mode == "fts":
+            if status.mode == "fts" or (await _availability(session)).mode == "fts":
                 fts_rows = {
                     row[0]: (row[1], row[2])
                     for row in (
@@ -149,6 +152,9 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
         try:
             maker = async_sessionmaker(engine, expire_on_commit=False)
             async with maker() as session:
+                # SQLite legacy transaction mode does not start a transaction
+                # for DDL. Protect DROP/CREATE and all subsequent writes together.
+                await session.execute(text("BEGIN IMMEDIATE"))
                 if space_id is not None:
                     exists = await session.scalar(
                         text("SELECT 1 FROM searchspaces WHERE id=:id"),
@@ -157,13 +163,6 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                     if not exists:
                         raise LocalDatabaseError(f"未知空间 {space_id}")
                 if space_id is None and capability is not None:
-                    await session.execute(
-                        text("DELETE FROM documents_fts_pending_delete")
-                    )
-                    await session.execute(
-                        text("UPDATE documents_fts_content_map SET dirty=1")
-                    )
-                    await session.commit()
                     raise LocalDatabaseError(
                         f"缺少 SQLite FTS5 trigram，无法恢复：{capability}"
                     )
@@ -220,10 +219,8 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                                 ),
                                 {"id": row, "space": space_id},
                             )
-                    await session.commit()
 
                 unrepairable = False
-                verified_candidates: list[tuple[int, int]] = []
                 for document in docs:
                     body = await projection_text(document, list(document.chunks))
                     cross = bool(
@@ -240,50 +237,33 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                     await sync_projection(session, document, body)
                     if not fts_ready or cross:
                         continue
-                    verified_candidates.append((document.id, document.search_space_id))
-                await session.commit()
-                for document_id, owner_space in verified_candidates:
-                    try:
-                        mapped_row = (
-                            await session.execute(
-                                text(
-                                    "SELECT title, body FROM documents_fts_content_map "
-                                    "WHERE document_id=:id"
-                                ),
-                                {"id": document_id},
-                            )
-                        ).first()
-                        fts_row = (
-                            await session.execute(
-                                text(
-                                    "SELECT title, body FROM documents_fts "
-                                    "WHERE rowid=:id"
-                                ),
-                                {"id": document_id},
-                            )
-                        ).first()
-                    except Exception:
-                        await session.rollback()
-                        break
-                    if (
-                        mapped_row is not None
-                        and fts_row is not None
-                        and tuple(mapped_row) == tuple(fts_row)
-                    ):
-                        await session.execute(
-                            text(
-                                "UPDATE documents_fts_content_map SET dirty=0 "
-                                "WHERE document_id=:id"
-                            ),
-                            {"id": document_id},
+                    verified = await session.scalar(
+                        text(
+                            "SELECT 1 FROM documents_fts_content_map m "
+                            "JOIN documents_fts f ON f.rowid=m.document_id "
+                            "WHERE m.document_id=:id AND m.title=:title AND m.body=:body "
+                            "AND f.title=m.title AND f.body=m.body"
+                        ),
+                        {"id": document.id, "title": document.title, "body": body},
+                    )
+                    if not verified:
+                        raise LocalDatabaseError(
+                            f"索引重建校验失败，文档 ID {document.id}"
                         )
-                        await session.execute(
-                            text(
-                                "DELETE FROM documents_fts_pending_delete "
-                                "WHERE document_id=:id AND space_id=:space"
-                            ),
-                            {"id": document_id, "space": owner_space},
-                        )
+                    await session.execute(
+                        text(
+                            "UPDATE documents_fts_content_map SET dirty=0 "
+                            "WHERE document_id=:id"
+                        ),
+                        {"id": document.id},
+                    )
+                    await session.execute(
+                        text(
+                            "DELETE FROM documents_fts_pending_delete "
+                            "WHERE document_id=:id AND space_id=:space"
+                        ),
+                        {"id": document.id, "space": document.search_space_id},
+                    )
                 await session.commit()
         finally:
             await engine.dispose()

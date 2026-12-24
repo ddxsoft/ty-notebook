@@ -197,7 +197,8 @@ async def search_status(session: AsyncSession) -> SearchStatus:
                 "OR EXISTS(SELECT 1 FROM documents_fts_pending_delete) "
                 "OR EXISTS(SELECT 1 FROM documents d LEFT JOIN "
                 "documents_fts_content_map m ON m.document_id=d.id "
-                "WHERE m.document_id IS NULL) "
+                "LEFT JOIN documents_fts f ON f.rowid=d.id "
+                "WHERE m.document_id IS NULL OR f.rowid IS NULL) "
                 "THEN 1 ELSE 0 END"
             )
         )
