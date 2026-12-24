@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 import redis
@@ -114,3 +115,45 @@ def test_save_and_retry_during_outage(live_stack):
     finally:
         _stop(replacement)
         log_handle.close()
+
+
+def test_lost_ack_then_late_worker(live_stack):
+    """An old delivery arriving after manual retry cannot claim the job."""
+    job_id = live_stack.insert_queued_job()
+    with closing(sqlite3.connect(live_stack.db_path)) as connection:
+        old_id = connection.execute(
+            "SELECT celery_task_id FROM translation_jobs WHERE id=?", (job_id,)
+        ).fetchone()[0]
+        new_id = str(uuid4())
+        connection.execute(
+            "UPDATE translation_jobs SET celery_task_id=? WHERE id=?",
+            (new_id, job_id),
+        )
+        connection.commit()
+    live_stack.foreign_job_id = job_id
+    headers = {
+        "x-taiyi-instance-id": live_stack.env["TASK_INSTANCE_ID"],
+        "x-taiyi-namespace-fingerprint": live_stack.namespace["fingerprint"],
+    }
+    # The old message was already sent but its acknowledgement was lost.
+    live_stack.send_raw(
+        "translate_reader_item_task", task_id=old_id, headers=headers
+    )
+    assert live_stack.result_app().AsyncResult(old_id).get(
+        timeout=20, propagate=False
+    ) is False
+    row = live_stack.job_row(job_id)
+    assert row["status"] == "queued"
+    assert row["completed_blocks"] == 0
+    assert live_stack.translation_count() == 0
+    assert live_stack.provider_requests == []
+
+    # Only the new execution ID from the manual retry may do the paid work.
+    live_stack.send_raw(
+        "translate_reader_item_task", task_id=new_id, headers=headers
+    )
+    finished = live_stack.wait_job(job_id)
+    assert finished["celery_task_id"] == new_id
+    assert finished["completed_blocks"] == 1
+    assert live_stack.translated_texts(job_id) == ["实时译文"]
+    assert len(live_stack.provider_requests) == 1
