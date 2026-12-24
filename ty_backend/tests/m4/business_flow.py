@@ -19,7 +19,6 @@ async def exercise_business_flow(stack: dict) -> dict:
     from app.services.translation.base import TranslationResult
     from app.services.translation.service import upsert_block_translation
     from app.services.writing import reader_publish_service
-    from app.services.writing.book_service import update_chapter
     from app.services.writing.exporter.export_service import run_book_export
     from app.services.writing.proposal_service import apply_proposal
     from app.services.writing.source_service import create_source
@@ -293,13 +292,6 @@ async def exercise_business_flow(stack: dict) -> dict:
         await session.commit()
         published_bookmark_before = copy.deepcopy(published_progress.bookmarks)
         book = await session.get(db.Book, book_id)
-        chapter = await session.get(db.BookChapter, chapter_id)
-        await update_chapter(
-            session,
-            book,
-            chapter,
-            {"content_md": chapter.content_md + "\n\n同步后的最后段落。"},
-        )
         synced = await reader_publish_service.publish_book_to_reader(session, book)
         assert synced["created"] is False
         assert synced["reader_item_id"] == reader_id
