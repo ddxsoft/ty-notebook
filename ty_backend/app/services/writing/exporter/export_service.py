@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -125,6 +127,48 @@ async def _dispatch(
         raise ExportFormatUnavailableError(f"Unknown export format: {export_format}")
 
 
+def _compiled_digest(compiled: CompiledBook) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"{compiled.book_id}\0{compiled.title}\0{compiled.language}\0".encode())
+    digest.update(repr(compiled.options).encode("utf-8"))
+    for chapter in compiled.chapters:
+        digest.update(
+            f"\0{chapter.chapter_id}\0{chapter.chapter_key}\0{chapter.title}\0"
+            f"{chapter.content_md}\0".encode()
+        )
+    digest.update(compiled.bibliography_markdown.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _receipt_path(target: Path) -> Path:
+    return target.with_name(target.name + ".sha256")
+
+
+def _verified_artifact(target: Path, receipt: Path) -> bool:
+    if not target.is_file() or not receipt.is_file():
+        return False
+    expected = receipt.read_text(encoding="ascii").strip()
+    return bool(expected) and expected == _file_digest(target)
+
+
+def _artifact(export_format: str, target: Path) -> ExportArtifact:
+    return ExportArtifact(
+        export_format=export_format,
+        relative_path=target.resolve().relative_to(export_root()).as_posix(),
+        path=target,
+        filename=target.name,
+        size_bytes=target.stat().st_size,
+    )
+
+
 async def run_book_export(
     session: AsyncSession,
     *,
@@ -164,43 +208,62 @@ async def run_book_export(
 
     directory = book_export_dir(int(book.search_space_id), int(book.id))
     directory.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
-    filename = (
-        f"{safe_slug(book.title, 'book')}-{int(book.id)}-{stamp}"
-        f"{_EXTENSIONS[export_format]}"
+    extension = _EXTENSIONS[export_format]
+    content_key = _compiled_digest(compiled)[:16]
+    stable_target = (
+        directory
+        / f"{safe_slug(book.title, 'book')}-{int(book.id)}-{content_key}{extension}"
     )
-    target = directory / filename
-    try:
-        await _dispatch(compiled, export_format, target, export_options)
-        if export_options.create_export_snapshot:
-            for chapter in compiled.chapters:
-                if chapter.chapter_id is None:
-                    continue
-                row = await session.get(BookChapter, int(chapter.chapter_id))
-                if row is None:
-                    continue
-                await create_chapter_snapshot(
-                    session,
-                    row,
-                    trigger="export",
-                    label=f"导出版本 {export_format}",
-                    created_by_id=user_id,
+    receipt = _receipt_path(stable_target)
+    reused = _verified_artifact(stable_target, receipt)
+    if not reused:
+        temporary = directory / (
+            f".{stable_target.name}.{uuid4().hex}.tmp{extension}"
+        )
+        try:
+            await _dispatch(compiled, export_format, temporary, export_options)
+            artifact_digest = _file_digest(temporary)
+            target = stable_target
+            if target.exists():
+                if _verified_artifact(target, _receipt_path(target)):
+                    temporary.unlink(missing_ok=True)
+                    reused = True
+                else:
+                    # Never overwrite a user-modified or unverified artifact.
+                    target = directory / (
+                        f"{stable_target.stem}-{uuid4().hex[:8]}{extension}"
+                    )
+            if not reused:
+                receipt = _receipt_path(target)
+                receipt_tmp = receipt.with_name(
+                    f".{receipt.name}.{uuid4().hex}.tmp"
                 )
-            await session.commit()
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
+                receipt_tmp.write_text(artifact_digest, encoding="ascii")
+                os.replace(receipt_tmp, receipt)
+                os.replace(temporary, target)
+                if export_options.create_export_snapshot:
+                    for chapter in compiled.chapters:
+                        if chapter.chapter_id is None:
+                            continue
+                        row = await session.get(
+                            BookChapter, int(chapter.chapter_id)
+                        )
+                        if row is None:
+                            continue
+                        await create_chapter_snapshot(
+                            session,
+                            row,
+                            trigger="export",
+                            label=f"导出版本 {export_format}",
+                            created_by_id=user_id,
+                        )
+                    await session.commit()
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+    target = stable_target if reused else target
     await report(3, 3, "导出完成")
-
-    size_bytes = target.stat().st_size
-    relative_path = target.resolve().relative_to(export_root()).as_posix()
-    return ExportArtifact(
-        export_format=export_format,
-        relative_path=relative_path,
-        path=target,
-        filename=filename,
-        size_bytes=size_bytes,
-    )
+    return _artifact(export_format, target)
 
 
 __all__ = [

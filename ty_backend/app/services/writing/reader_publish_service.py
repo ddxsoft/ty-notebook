@@ -124,6 +124,21 @@ async def publish_book_to_reader(
 
     item = await _find_linked_item(session, book)
     if item is not None:
+        if (
+            item.parse_status == "ready"
+            and item.source_revision_id == revision_id
+            and int(item.search_space_id) == int(book.search_space_id)
+        ):
+            if book.linked_reader_item_id != item.id:
+                book.linked_reader_item_id = item.id
+                await session.commit()
+            return {
+                "reader_item_id": int(item.id),
+                "created": False,
+                "total_chapters": int(item.total_chapters),
+                "total_blocks": int(item.total_blocks),
+                "inherited_translations": 0,
+            }
         result = await sync_reader_item_revision(session, item, parsed, revision_id)
         book.linked_reader_item_id = item.id
         await session.commit()

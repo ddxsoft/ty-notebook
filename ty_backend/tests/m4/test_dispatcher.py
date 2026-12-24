@@ -86,6 +86,9 @@ class _Session:
     async def rollback(self):
         self.rollbacks += 1
 
+    async def refresh(self, _obj):
+        return None
+
 
 @dataclass(frozen=True)
 class _Call:

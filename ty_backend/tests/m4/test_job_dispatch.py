@@ -285,6 +285,12 @@ async def test_writing_progress_and_finish_require_matching_execution_id():
         async def commit(self):
             return None
 
+        async def close(self):
+            return None
+
+        async def rollback(self):
+            return None
+
         async def __aenter__(self):
             return self
 

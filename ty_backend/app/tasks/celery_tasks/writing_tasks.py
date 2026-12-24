@@ -11,12 +11,15 @@ import asyncio
 import logging
 from typing import Any
 
+from sqlalchemy import update
+
 from app.celery_app import celery_app
 from app.db import Book, BookChapter, BookJob
 from app.infrastructure.database.engine import (
     dispose_session_maker,
     make_task_session_maker,
 )
+from app.infrastructure.database.write_retry import run_short_write
 from app.services.writing.bible_sync_service import run_bible_sync
 from app.services.writing.chapter_draft_service import (
     ChapterDraftCancelledError,
@@ -84,7 +87,7 @@ async def _update_progress(
     message: str | None,
     task_id: str | None = None,
 ) -> None:
-    async with session_maker() as session:
+    async def operation(session) -> None:
         job = await session.get(BookJob, job_id)
         if job is None or job.status in TERMINAL_STATUSES:
             return
@@ -93,7 +96,8 @@ async def _update_progress(
         job.progress_current = max(0, int(current))
         job.progress_total = max(0, int(total))
         job.progress_message = str(message)[:500] if message else None
-        await session.commit()
+
+    await run_short_write(session_maker, operation, max_attempts=2)
 
 
 async def _finish_job(
@@ -109,7 +113,7 @@ async def _finish_job(
     artifact_path: str | None = None,
     task_id: str | None = None,
 ) -> None:
-    async with session_maker() as session:
+    async def operation(session) -> None:
         job = await session.get(BookJob, job_id)
         if job is None:
             return
@@ -131,7 +135,8 @@ async def _finish_job(
             job.progress_total = max(0, int(progress_total))
         if artifact_path is not None:
             job.artifact_path = str(artifact_path)[:500]
-        await session.commit()
+
+    await run_short_write(session_maker, operation, max_attempts=2)
 
 
 async def _execute_book_job(
@@ -152,6 +157,32 @@ async def _execute_book_job(
             return False
         if job.status == "cancelled":
             return True
+        if task_id is not None:
+            claimed = await session.execute(
+                update(BookJob)
+                .where(
+                    BookJob.id == job_id,
+                    BookJob.celery_task_id == task_id,
+                    BookJob.status == "queued",
+                )
+                .values(
+                    status="running",
+                    progress_current=0,
+                    progress_total=0,
+                    progress_message="任务已开始",
+                )
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+            if claimed.rowcount != 1:
+                await session.refresh(job)
+                if job.status == "cancelled":
+                    return True
+                logger.warning(
+                    "Rejected duplicate or superseded book job %s", job_id
+                )
+                return False
+            await session.refresh(job)
         book = await session.get(Book, int(job.book_id))
         if book is None:
             await _finish_job(
@@ -162,11 +193,12 @@ async def _execute_book_job(
                 task_id=task_id,
             )
             return False
-        job.status = "running"
-        job.progress_current = 0
-        job.progress_total = 0
-        job.progress_message = "任务已开始"
-        await session.commit()
+        if task_id is None:
+            job.status = "running"
+            job.progress_current = 0
+            job.progress_total = 0
+            job.progress_message = "任务已开始"
+            await session.commit()
 
         job_type = str(job.job_type)
         chapter_id = job.chapter_id

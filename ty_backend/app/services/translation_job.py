@@ -265,13 +265,19 @@ async def _run_translation_job(
     task_id: str | None = None,
 ) -> bool:
     """Execute one persisted translation job on an already-open async session."""
-    del task_id  # The persisted execution-ID fence is added with the shared journal in T5.
     job_result = await session.execute(
         select(TranslationJob).where(TranslationJob.id == job_id)
     )
     job = job_result.scalars().first()
     if job is None:
         logger.warning("Translation job %s not found", job_id)
+        return False
+    if (
+        task_id is not None
+        and job.celery_task_id
+        and job.celery_task_id != task_id
+    ):
+        logger.warning("Rejected stale translation execution for job %s", job_id)
         return False
     if job.status == "cancelled":
         return True
@@ -282,6 +288,8 @@ async def _run_translation_job(
     try:
         job.status = "running"
         job.error_message = None
+        if task_id is not None and not job.celery_task_id:
+            job.celery_task_id = task_id
         await session.commit()
         if provider is None:
             provider = get_translation_provider()
@@ -364,6 +372,13 @@ async def _run_translation_job(
                 *(guarded_translate(block) for block in batch),
                 return_exceptions=True,
             )
+            if task_id is not None:
+                # Another session may have cancelled or re-claimed this job
+                # while the provider was running outside the write transaction.
+                await session.refresh(job)
+                if job.status == "cancelled" or job.celery_task_id != task_id:
+                    cancelled = True
+                    break
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     logger.warning(
@@ -387,6 +402,12 @@ async def _run_translation_job(
                 work.translations[block.id] = saved.translated_text
             await session.commit()
 
+        if task_id is not None:
+            await session.refresh(job)
+            if job.celery_task_id != task_id:
+                return False
+            if job.status == "cancelled":
+                cancelled = True
         if not cancelled and await _job_is_cancelled(session, job_id):
             cancelled = True
         if cancelled:
@@ -404,7 +425,15 @@ async def _run_translation_job(
                 select(TranslationJob).where(TranslationJob.id == job_id)
             )
             refreshed = refreshed_result.scalars().first()
-            if refreshed is not None and refreshed.status != "cancelled":
+            if (
+                refreshed is not None
+                and refreshed.status != "cancelled"
+                and (
+                    task_id is None
+                    or not refreshed.celery_task_id
+                    or refreshed.celery_task_id == task_id
+                )
+            ):
                 refreshed.status = "failed"
                 refreshed.error_message = (str(exc) or type(exc).__name__)[:4000]
                 await session.commit()

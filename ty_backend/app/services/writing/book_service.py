@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookChapterSnapshot
@@ -353,7 +353,7 @@ async def update_chapter(
     *,
     user_id: UUID | None = None,
 ) -> BookChapter:
-    """Apply one chapter edit behind the optimistic-lock version check."""
+    """Apply one chapter edit behind an optimistic conditional UPDATE."""
     unknown = set(payload) - _UPDATABLE_FIELDS
     if unknown:
         raise ValueError(f"Unsupported chapter fields: {sorted(unknown)}")
@@ -364,6 +364,7 @@ async def update_chapter(
         if status not in CHAPTER_STATUSES:
             raise ValueError(f"Unknown chapter status: {status!r}")
 
+    chapter_id = int(chapter.id)
     current_version = int(chapter.version or 1)
     expected_version = payload.get("expected_version")
     if expected_version is not None and int(expected_version) != current_version:
@@ -390,8 +391,7 @@ async def update_chapter(
         new_hash = compute_content_hash(new_content)
         content_changed = new_hash != before_hash
 
-    # HITL iron rule: protect the ORIGINAL body/version before AI overwrites it.
-    # This must happen before any chapter field mutation and replaces autosave.
+    # HITL iron rule: snapshot the ORIGINAL body/version before AI overwrites it.
     ai_snapshot_created = False
     if payload.get("snapshot_trigger") == "ai_pre_apply" and content_changed:
         snapshot_label = (
@@ -406,31 +406,50 @@ async def update_chapter(
         )
         ai_snapshot_created = True
 
+    values: dict[str, Any] = {
+        "version": current_version + 1,
+        "updated_at": now,
+    }
     if "title" in payload:
-        chapter.title = new_title
+        values["title"] = new_title
     if "outline_brief" in payload:
-        chapter.outline_brief = payload.get("outline_brief")
+        values["outline_brief"] = payload.get("outline_brief")
     if status is not None:
-        chapter.status = status
+        values["status"] = status
     if "beat_sheet" in payload:
-        chapter.beat_sheet = list(payload.get("beat_sheet") or [])
+        values["beat_sheet"] = list(payload.get("beat_sheet") or [])
     if "citations_json" in payload:
-        chapter.citations_json = dict(payload.get("citations_json") or {})
+        values["citations_json"] = dict(payload.get("citations_json") or {})
     if "summary" in payload:
-        chapter.summary = payload.get("summary")
+        values["summary"] = payload.get("summary")
     if "summary_is_manual" in payload:
-        chapter.summary_is_manual = bool(payload.get("summary_is_manual"))
+        values["summary_is_manual"] = bool(payload.get("summary_is_manual"))
     if "target_word_count" in payload:
-        chapter.target_word_count = target_word_count
-
+        values["target_word_count"] = target_word_count
     if "content_md" in payload:
-        chapter.content_md = new_content or ""
-        chapter.content_hash = new_hash or ""
-        chapter.word_count = count_book_words(chapter.content_md)
+        values["content_md"] = new_content or ""
+        values["content_hash"] = new_hash or ""
+        values["word_count"] = count_book_words(new_content or "")
 
-    chapter.version = current_version + 1
-    chapter.updated_at = now
-    await session.flush()
+    result = await session.execute(
+        update(BookChapter)
+        .where(
+            BookChapter.id == chapter_id,
+            BookChapter.version == current_version,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await session.rollback()
+        current = await session.get(BookChapter, chapter_id)
+        raise VersionConflictError(
+            current_version=(
+                int(current.version or 1) if current is not None else current_version + 1
+            ),
+            current_updated_at=current.updated_at if current is not None else None,
+        )
+    await session.refresh(chapter)
 
     if (
         content_changed

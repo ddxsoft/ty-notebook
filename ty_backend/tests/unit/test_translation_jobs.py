@@ -95,6 +95,9 @@ class FakeSession:
     async def rollback(self):
         self.rollbacks += 1
 
+    async def refresh(self, _obj):
+        return None
+
 
 class _SessionContext:
     def __init__(self, session):

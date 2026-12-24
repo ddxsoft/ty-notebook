@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookEntity, BookProposal
@@ -218,6 +218,7 @@ async def _apply_chapter_patch(
     expected_version: int | None = None,
 ) -> dict[str, Any]:
     chapter = await _load_proposal_chapter(session, book, proposal)
+    chapter_id = int(chapter.id)
     current_version = int(chapter.version or 1)
     if expected_version is not None and int(expected_version) != current_version:
         raise ProposalConflictError(
@@ -256,19 +257,32 @@ async def _apply_chapter_patch(
         created_by_id=user_id,
     )
 
-    chapter.content_md = new_content
-    chapter.content_hash = compute_content_hash(new_content)
-    chapter.word_count = count_book_words(new_content)
-    chapter.version = current_version + 1
-    chapter.updated_at = _now()
-
+    values: dict[str, Any] = {
+        "content_md": new_content,
+        "content_hash": compute_content_hash(new_content),
+        "word_count": count_book_words(new_content),
+        "version": current_version + 1,
+        "updated_at": _now(),
+    }
     citations = payload.get("citations")
     if isinstance(citations, dict) and citations:
         merged = dict(chapter.citations_json or {})
         merged.update(citations)
-        chapter.citations_json = merged
+        values["citations_json"] = merged
 
-    await session.flush()
+    result = await session.execute(
+        update(BookChapter)
+        .where(
+            BookChapter.id == chapter_id,
+            BookChapter.version == current_version,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await session.rollback()
+        raise ProposalConflictError("Chapter version changed while applying proposal")
+    await session.refresh(chapter)
     await recalculate_book_stats(session, book)
     _approved(proposal, user_id)
     await session.commit()
