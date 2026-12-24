@@ -1,0 +1,592 @@
+"""Real Redis, API and Worker processes for M4 acceptance tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from contextlib import closing, contextmanager, suppress
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+import redis
+from celery import Celery
+
+from tests.m1.test_local import _env
+
+
+def free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def _wsl_redis_command() -> list[str] | None:
+    wsl = shutil.which("wsl.exe") or shutil.which("wsl")
+    if not wsl:
+        return None
+    candidates = [
+        os.environ.get("M4_WSL_DISTRO"),
+        "Ubuntu-26.04",
+        "Ubuntu",
+        "Ubuntu-24.04",
+    ]
+    for distro in dict.fromkeys(item for item in candidates if item):
+        probe = subprocess.run(
+            [wsl, "-d", distro, "--", "redis-server", "--version"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return [wsl, "-d", distro, "--", "redis-server"]
+    return None
+
+
+def _redis_command() -> list[str]:
+    native = shutil.which("redis-server")
+    if native:
+        return [native]
+    wsl = _wsl_redis_command()
+    if wsl:
+        return wsl
+    pytest.fail(
+        "Real Redis is required for M4 worker tests; redis-server is unavailable"
+    )
+
+
+def _wait_redis(port: int, process: subprocess.Popen, log_path: Path) -> None:
+    client = redis.Redis(
+        host="127.0.0.1",
+        port=port,
+        socket_connect_timeout=0.5,
+        socket_timeout=0.5,
+    )
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(
+                f"Redis exited early ({process.returncode}): {_tail(log_path)}"
+            )
+        try:
+            if client.ping():
+                return
+        except redis.RedisError:
+            pass
+        time.sleep(0.25)
+    pytest.fail(f"Redis did not become reachable on port {port}: {_tail(log_path)}")
+
+
+def _tail(path: Path, limit: int = 2500) -> str:
+    if not path.is_file():
+        return "<no log>"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return text[-limit:]
+
+
+def _wait_worker(
+    process: subprocess.Popen,
+    broker_url: str,
+    log_path: Path,
+    *,
+    timeout: float,
+) -> None:
+    probe_app = Celery("m4-worker-probe", broker=broker_url)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(
+                f"Celery worker exited early ({process.returncode}): {_tail(log_path)}"
+            )
+        try:
+            if probe_app.control.ping(timeout=0.8):
+                return
+        except Exception:
+            pass
+        time.sleep(0.3)
+    pytest.fail(f"Celery worker did not answer ping: {_tail(log_path)}")
+
+
+def _wait_http(process: subprocess.Popen, url: str, log_path: Path) -> None:
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(
+                f"API exited early ({process.returncode}): {_tail(log_path)}"
+            )
+        try:
+            response = httpx.get(url, timeout=0.8)
+            if response.status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.3)
+    pytest.fail(f"API did not become ready at {url}: {_tail(log_path)}")
+
+
+def _stop(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        if sys.platform.startswith("win"):
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+        else:
+            process.kill()
+        process.wait(timeout=12)
+
+
+class _ProviderHandler(BaseHTTPRequestHandler):
+    requests: list[dict[str, Any]] = []
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        self.requests.append({"path": self.path, "json": payload})
+        if not self.path.endswith("/chat/completions"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps(
+            {
+                "id": "deterministic-completion",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "实时译文",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format, *_args):
+        return
+
+
+class LiveStack:
+    def __init__(self, **values: Any) -> None:
+        self.__dict__.update(values)
+
+    @property
+    def api_pid(self) -> int:
+        return int(self.api_process.pid)
+
+    @property
+    def worker_pid(self) -> int:
+        return int(self.worker_process.pid)
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def submit_translation(self) -> httpx.Response:
+        return httpx.post(
+            f"{self.api_url}/api/v1/reader/items/{self.item_id}/translate-jobs",
+            headers=self.headers(),
+            json={"target_lang": "zh-CN", "style": "standard"},
+            timeout=15,
+        )
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        response = httpx.get(
+            f"{self.api_url}/api/v1/reader/items/{self.item_id}/translate-jobs",
+            headers=self.headers(),
+            timeout=10,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def wait_job(
+        self, job_id: int, *, status: str = "completed", timeout: float = 45
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        latest: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            if self.worker_process.poll() is not None:
+                pytest.fail(
+                    f"Worker exited early ({self.worker_process.returncode}): "
+                    f"{_tail(self.worker_log)}"
+                )
+            latest = next(
+                (job for job in self.list_jobs() if job["id"] == job_id), None
+            )
+            if latest is not None and latest["status"] == status:
+                return latest
+            time.sleep(0.3)
+        pytest.fail(
+            f"Job {job_id} did not reach {status}: {latest}; "
+            f"worker log {_tail(self.worker_log)}"
+        )
+
+    def result_app(self) -> Celery:
+        return Celery(
+            "m4-result-probe",
+            broker=self.broker_url,
+            backend=self.result_backend,
+        )
+
+    def task_result(self, task_id: str, *, timeout: float = 20):
+        return self.result_app().AsyncResult(task_id).get(
+            timeout=timeout, propagate=True
+        )
+
+    def translated_texts(self, job_id: int) -> list[str]:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            rows = connection.execute(
+                "SELECT bt.translated_text FROM block_translations bt "
+                "JOIN translation_jobs tj ON tj.reader_item_id = bt.reader_item_id "
+                "WHERE tj.id = ?",
+                (job_id,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def insert_queued_job(self) -> int:
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            cursor = connection.execute(
+                "INSERT INTO translation_jobs("
+                "search_space_id, reader_item_id, target_lang, style, status, "
+                "total_blocks, completed_blocks, skipped_blocks, failed_blocks, "
+                "celery_task_id, created_at, updated_at"
+                ") VALUES (?, ?, 'zh-CN', 'standard', 'queued', 1, 0, 0, 0, ?, ?, ?)",
+                (
+                    self.search_space_id,
+                    self.item_id,
+                    str(uuid4()),
+                    now,
+                    now,
+                ),
+            )
+            connection.commit()
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def job_row(self, job_id: int) -> dict[str, Any]:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT * FROM translation_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def translation_count(self) -> int:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            return int(
+                connection.execute(
+                    "SELECT count(*) FROM block_translations"
+                ).fetchone()[0]
+            )
+
+    def send_raw(
+        self,
+        task_name: str,
+        *,
+        task_id: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.result_app().send_task(
+            task_name,
+            args=(self.foreign_job_id,),
+            task_id=task_id,
+            queue=self.namespace["queue"],
+            headers=headers or {},
+        )
+
+
+@contextmanager
+def _live_stack(probe, sandbox: Path, tmp_path: Path):
+    seed = probe(
+        r"""
+import json
+from app import db
+from app.users import get_jwt_strategy
+
+async def seed_reader():
+    async with db.async_session_maker() as session:
+        user = db.User(
+            email="owner@example.invalid",
+            hashed_password="x",
+            is_active=True,
+            is_verified=True,
+        )
+        session.add(user)
+        await session.flush()
+        space = db.SearchSpace(name="M4 Live", user_id=user.id)
+        session.add(space)
+        await session.flush()
+        session.add(db.SearchSpaceMembership(
+            user_id=user.id, search_space_id=space.id, is_owner=True
+        ))
+        item = db.ReaderItem(
+            search_space_id=space.id,
+            source_type="upload",
+            source_id="m4-live-reader",
+            title="Live Worker Book",
+            kind="book",
+            format="txt",
+            source_lang="en",
+            parse_status="ready",
+            total_chapters=1,
+            total_blocks=1,
+        )
+        session.add(item)
+        await session.flush()
+        chapter = db.ReaderChapter(
+            reader_item_id=item.id,
+            chapter_key="live-chapter",
+            order_index=0,
+            level=1,
+            title="Chapter",
+            locator={},
+            block_count=1,
+            char_count=len("Hello live worker"),
+        )
+        session.add(chapter)
+        await session.flush()
+        session.add(db.ReaderBlock(
+            reader_item_id=item.id,
+            chapter_id=chapter.id,
+            order_index=0,
+            block_type="paragraph",
+            source_text="Hello live worker",
+            content_hash="live-hash",
+            locator={},
+            translatable=True,
+        ))
+        await session.commit()
+        token = await get_jwt_strategy().write_token(user)
+    print(json.dumps({
+        "token": token,
+        "item_id": int(item.id),
+        "search_space_id": int(space.id),
+    }))
+
+asyncio.run(seed_reader())
+"""
+    )
+    identity = json.loads(seed.strip().splitlines()[-1])
+    db_path = tmp_path / "data" / "ty-notebook.db"
+    with closing(sqlite3.connect(db_path)) as connection:
+        instance_id = connection.execute(
+            "SELECT instance_id FROM local_instance"
+        ).fetchone()[0]
+
+    redis_port = free_port()
+    fake_port = free_port()
+    api_port = free_port()
+    log_dir = tmp_path / "live-logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    redis_log = log_dir / "redis.log"
+    api_log = log_dir / "api.log"
+    worker_log = log_dir / "worker.log"
+    file_root = tmp_path / "instance-data"
+    file_root.mkdir()
+
+    class ProviderHandler(_ProviderHandler):
+        pass
+
+    ProviderHandler.requests = []
+    provider_server = ThreadingHTTPServer(("127.0.0.1", fake_port), ProviderHandler)
+    provider_thread = threading.Thread(
+        target=provider_server.serve_forever, daemon=True
+    )
+    provider_thread.start()
+
+    broker_url = f"redis://127.0.0.1:{redis_port}/0"
+    result_backend = f"redis://127.0.0.1:{redis_port}/1"
+    env = _env(tmp_path)
+    env.pop("EMBEDDING_MODEL", None)
+    env.update(
+        LONG_TERM_MEMORY_ENABLED="FALSE",
+        ZENKB_ENABLED="FALSE",
+        ZENKB_BASE_URL="http://127.0.0.1:1",
+        ZENKB_API_TOKEN="synthetic",
+        TASK_INSTANCE_ID=instance_id,
+        TASK_FILE_ROOT=str(file_root),
+        CELERY_BROKER_URL=broker_url,
+        CELERY_RESULT_BACKEND=result_backend,
+        CELERY_TASK_ALWAYS_EAGER="FALSE",
+        WRITING_EXPORT_DIR=str(file_root / "exports"),
+        TRANSLATION_PROVIDER="openai_compatible",
+        TRANSLATION_ENABLED="TRUE",
+        LLM_TRANSLATION_MODEL="deterministic-m4",
+        TRANSLATION_BASE_URL=f"http://127.0.0.1:{fake_port}/v1",
+        TRANSLATION_API_KEY="loopback-test-key",
+        PYTHONUNBUFFERED="1",
+    )
+    redis_process = None
+    api_process = None
+    worker_process = None
+    log_handles = []
+    redis_client = None
+    try:
+        redis_log_handle = redis_log.open("wb")
+        log_handles.append(redis_log_handle)
+        redis_command = [
+            *_redis_command(),
+            "--port",
+            str(redis_port),
+            "--bind",
+            "0.0.0.0",
+            "--protected-mode",
+            "no",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+        ]
+        redis_process = subprocess.Popen(
+            redis_command, stdout=redis_log_handle, stderr=subprocess.STDOUT
+        )
+        _wait_redis(redis_port, redis_process, redis_log)
+        redis_client = redis.Redis(host="127.0.0.1", port=redis_port)
+
+        # Resolve the namespace in a separate process with the exact child env.
+        namespace_json = subprocess.run(
+            [
+                sys.executable,
+                "-s",
+                "-B",
+                "-c",
+                "import json; from app.bootstrap import bootstrap; "
+                "from app.infrastructure.tasks.namespace import resolve_task_namespace; "
+                "n=resolve_task_namespace(bootstrap()); "
+                "print(json.dumps({'queue':n.queue,'worker_node':n.worker_node,'fingerprint':n.fingerprint}))",
+            ],
+            cwd=sandbox,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+        target = json.loads(namespace_json.stdout.strip().splitlines()[-1])
+        env["TASK_NAMESPACE_FINGERPRINT"] = target["fingerprint"]
+
+        api_log_handle = api_log.open("wb")
+        log_handles.append(api_log_handle)
+        api_process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "app.app:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(api_port),
+                "--log-level",
+                "warning",
+            ],
+            cwd=sandbox,
+            env=env,
+            stdout=api_log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        api_url = f"http://127.0.0.1:{api_port}"
+        _wait_http(api_process, f"{api_url}/openapi.json", api_log)
+
+        worker_command = [
+            sys.executable,
+            "-m",
+            "celery",
+            "-A",
+            "app.celery_app",
+            "worker",
+            "--loglevel=INFO",
+            "--queues",
+            target["queue"],
+            "--hostname",
+            target["worker_node"],
+            "--without-gossip",
+            "--without-mingle",
+            "--without-heartbeat",
+        ]
+        if sys.platform.startswith("win"):
+            worker_command.extend(["--pool=solo", "--concurrency=1"])
+        worker_log_handle = worker_log.open("wb")
+        log_handles.append(worker_log_handle)
+        worker_process = subprocess.Popen(
+            worker_command,
+            cwd=sandbox,
+            env=env,
+            stdout=worker_log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        _wait_worker(
+            worker_process,
+            broker_url,
+            worker_log,
+            timeout=45,
+        )
+        stack = LiveStack(
+            sandbox=sandbox,
+            tmp_path=tmp_path,
+            db_path=db_path,
+            env=env,
+            namespace=target,
+            redis_process=redis_process,
+            api_process=api_process,
+            worker_process=worker_process,
+            api_url=api_url,
+            broker_url=broker_url,
+            result_backend=result_backend,
+            token=identity["token"],
+            item_id=identity["item_id"],
+            search_space_id=identity["search_space_id"],
+            provider_requests=ProviderHandler.requests,
+            redis_client=redis_client,
+            api_log=api_log,
+            worker_log=worker_log,
+            redis_log=redis_log,
+            foreign_job_id=None,
+        )
+        yield stack
+    finally:
+        _stop(worker_process)
+        _stop(api_process)
+        if redis_client is not None:
+            with suppress(redis.RedisError):
+                redis_client.shutdown(nosave=True)
+        _stop(redis_process)
+        provider_server.shutdown()
+        provider_server.server_close()
+        provider_thread.join(timeout=5)
+        for handle in log_handles:
+            handle.close()
+
+
+@pytest.fixture
+def live_stack(probe, sandbox: Path, tmp_path: Path):
+    with _live_stack(probe, sandbox, tmp_path) as stack:
+        yield stack

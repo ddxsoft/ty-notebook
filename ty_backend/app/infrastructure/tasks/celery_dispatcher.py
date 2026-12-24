@@ -11,6 +11,12 @@ from app.infrastructure.tasks.dispatcher import (
     TaskName,
     TaskSnapshot,
 )
+from app.infrastructure.tasks.namespace import (
+    TASK_FINGERPRINT_HEADER,
+    TASK_INSTANCE_HEADER,
+    TaskNamespace,
+    runtime_task_namespace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +32,7 @@ class CeleryTaskDispatcher:
         *,
         app: Any | None = None,
         timeout: float = DEFAULT_DISPATCH_TIMEOUT_SECONDS,
+        namespace: TaskNamespace | None = None,
     ) -> None:
         if app is None:
             from app.celery_app import celery_app
@@ -33,6 +40,18 @@ class CeleryTaskDispatcher:
             app = celery_app
         self._app = app
         self._timeout = timeout
+        self._namespace = namespace
+
+    def _target(self) -> TaskNamespace:
+        if self._namespace is not None:
+            return self._namespace
+        try:
+            return runtime_task_namespace()
+        except Exception as exc:
+            logger.warning(
+                "Task namespace could not be resolved (%s)", type(exc).__name__
+            )
+            raise DispatchUnavailable(_UNAVAILABLE_MESSAGE) from None
 
     async def _call(self, operation, *args, **kwargs):
         try:
@@ -54,12 +73,18 @@ class CeleryTaskDispatcher:
         *,
         task_id: str,
     ) -> str:
+        namespace = self._target()
         result = await self._call(
             self._app.send_task,
             name,
             args=list(args),
             kwargs=dict(kwargs),
             task_id=task_id,
+            queue=namespace.queue,
+            headers={
+                TASK_INSTANCE_HEADER: namespace.instance_id,
+                TASK_FINGERPRINT_HEADER: namespace.fingerprint,
+            },
         )
         execution_id = getattr(result, "id", None)
         if not isinstance(execution_id, str) or not execution_id.strip():

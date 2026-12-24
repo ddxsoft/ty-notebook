@@ -18,6 +18,12 @@ from app.agents.new_chat.streams import stream_lifetime
 from app.bootstrap import bootstrap, current_settings
 from app.config import config
 from app.db import User, async_session_maker, engine, get_async_session
+from app.infrastructure.tasks.namespace import (
+    configure_task_runtime,
+    resolve_task_namespace,
+    set_active_task_namespace,
+    verify_task_target,
+)
 from app.routes import router as crud_router
 from app.schemas import UserCreate, UserRead, UserUpdate
 from app.services.zenkb_client import close_zenkb_client, init_zenkb_client
@@ -40,6 +46,10 @@ async def verify_database_startup():
         from app.infrastructure.database.postgres import check_server
 
         await check_server(settings)
+    namespace = resolve_task_namespace(settings)
+    verify_task_target(settings, namespace)
+    configure_task_runtime(namespace)
+    set_active_task_namespace(namespace)
 
 
 @asynccontextmanager

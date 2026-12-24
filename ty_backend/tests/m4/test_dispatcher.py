@@ -28,6 +28,11 @@ from app.infrastructure.tasks.dispatcher import (
     TaskSnapshot,
     get_task_dispatcher,
 )
+from app.infrastructure.tasks.namespace import (
+    TASK_FINGERPRINT_HEADER,
+    TASK_INSTANCE_HEADER,
+    set_active_task_namespace,
+)
 from app.services.translation.base import TranslationResult
 from app.users import current_active_user
 
@@ -425,11 +430,24 @@ def test_celery_wrapper_keeps_registered_name_and_reads_request_id(monkeypatch):
     assert translation_tasks.celery_app.tasks["translate_reader_item_task"].name == (
         "translate_reader_item_task"
     )
-    result = translation_tasks.translate_reader_item_task.apply(
-        args=(77,),
-        kwargs={"skip_references": False, "skip_user_edited": False},
-        task_id="execution-from-request",
-    ).get()
+    namespace = SimpleNamespace(
+        instance_id="unit-instance",
+        fingerprint="unit-fingerprint",
+        legacy_headers_allowed=False,
+    )
+    set_active_task_namespace(namespace)
+    try:
+        result = translation_tasks.translate_reader_item_task.apply(
+            args=(77,),
+            kwargs={"skip_references": False, "skip_user_edited": False},
+            task_id="execution-from-request",
+            headers={
+                TASK_INSTANCE_HEADER: "unit-instance",
+                TASK_FINGERPRINT_HEADER: "unit-fingerprint",
+            },
+        ).get()
+    finally:
+        set_active_task_namespace(None)
     assert result is True
     assert seen == {
         "job_id": 77,
@@ -464,7 +482,12 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
         def AsyncResult(self, task_id):  # noqa: N802 - mirrors Celery's API
             return AsyncResult(task_id)
 
-    dispatcher = celery_dispatcher.CeleryTaskDispatcher(app=App())
+    namespace = SimpleNamespace(
+        instance_id="instance-a", queue="ty.instance-a", fingerprint="fingerprint-a"
+    )
+    dispatcher = celery_dispatcher.CeleryTaskDispatcher(
+        app=App(), namespace=namespace
+    )
     execution_id = await dispatcher.submit(
         "translate_reader_item_task", (77,), {}, task_id="execution-77"
     )
@@ -472,7 +495,16 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
     assert submitted == [
         (
             "translate_reader_item_task",
-            {"args": [77], "kwargs": {}, "task_id": "execution-77"},
+            {
+                "args": [77],
+                "kwargs": {},
+                "task_id": "execution-77",
+                "queue": "ty.instance-a",
+                "headers": {
+                    TASK_INSTANCE_HEADER: "instance-a",
+                    TASK_FINGERPRINT_HEADER: "fingerprint-a",
+                },
+            },
         )
     ]
     await dispatcher.revoke("execution-77", terminate=True)
@@ -488,7 +520,7 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
         raise RuntimeError(secret)
 
     failing = celery_dispatcher.CeleryTaskDispatcher(
-        app=SimpleNamespace(send_task=broken)
+        app=SimpleNamespace(send_task=broken), namespace=namespace
     )
     with pytest.raises(DispatchUnavailable) as caught:
         await failing.submit("translate_reader_item_task", (1,), {}, task_id="x")
@@ -500,7 +532,11 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
             state="PENDING", result=None
         )
     )
-    assert (await celery_dispatcher.CeleryTaskDispatcher(app=pending).state("x")) == (
+    assert (
+        await celery_dispatcher.CeleryTaskDispatcher(
+            app=pending, namespace=namespace
+        ).state("x")
+    ) == (
         TaskSnapshot(state="PENDING", result=None, error=None)
     )
 

@@ -1,42 +1,7 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-# Function to handle shutdown gracefully
-cleanup() {
-    echo "Shutting down services..."
-    kill -TERM "$backend_pid" "$celery_worker_pid" "$celery_beat_pid" 2>/dev/null || true
-    wait "$backend_pid" "$celery_worker_pid" "$celery_beat_pid" 2>/dev/null || true
-    exit 0
-}
-
-trap cleanup SIGTERM SIGINT
-
-# 迁移只由本脚本串行执行一次：失败立即退出，绝不拉起任何进程。
-echo "Initializing or verifying database..."
-python -m app.infrastructure.database.migrate init
-
-echo "Starting FastAPI Backend..."
-python main.py &
-backend_pid=$!
-
-# Wait a bit for backend to initialize
-sleep 5
-
-echo "Starting Celery Worker..."
-celery -A app.celery_app worker --loglevel=info &
-celery_worker_pid=$!
-
-# Wait a bit for worker to initialize
-sleep 3
-
-echo "Starting Celery Beat..."
-celery -A app.celery_app beat --loglevel=info &
-celery_beat_pid=$!
-
-echo "All services started. PIDs: Backend=$backend_pid, Worker=$celery_worker_pid, Beat=$celery_beat_pid"
-
-# Wait for any process to exit
-wait -n
-
-# If we get here, one process exited, so exit with its status
-exit $?
+# The shared container launcher runs `migrate init` synchronously before any
+# main.py/Uvicorn, Worker or Beat process starts; no fixed sleeps are used.
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+exec bash "$script_dir/../m4/start-container.sh"

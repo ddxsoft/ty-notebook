@@ -68,6 +68,9 @@ COPY . .
 # Use dos2unix to ensure LF line endings (fixes CRLF issues from Windows checkouts)
 COPY scripts/docker/entrypoint.sh /app/scripts/docker/entrypoint.sh
 RUN dos2unix /app/scripts/docker/entrypoint.sh && chmod +x /app/scripts/docker/entrypoint.sh
+COPY scripts/m4/start-container.sh /app/scripts/m4/start-container.sh
+RUN dos2unix /app/scripts/m4/start-container.sh /app/scripts/docker/entrypoint.sh \
+    && chmod +x /app/scripts/m4/start-container.sh /app/scripts/docker/entrypoint.sh
 
 # Prevent uvloop compatibility issues
 ENV PYTHONPATH=/app
@@ -75,4 +78,4 @@ ENV UVICORN_LOOP=asyncio
 
 # Run
 EXPOSE 8000-8001
-CMD ["/app/scripts/docker/entrypoint.sh"] 
+CMD ["/app/scripts/docker/entrypoint.sh"]
