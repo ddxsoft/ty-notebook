@@ -5,11 +5,16 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, case, update
+from datetime import UTC, datetime
 from app.config import config
 from app.db import NewChatThread, Permission, User
 from app.utils.rbac import check_permission
 from app.agents.new_chat.checkpointer import bound_instance
+
+
+class StaleThreadError(RuntimeError):
+    pass
 
 
 def saver_key(chat_id, instance_id, session_uuid):
@@ -63,11 +68,31 @@ class ThreadIdentity:
             )
         return filters
 
-    async def authorize(self, db, permission=Permission.CHATS_CREATE):
+    async def check_access(self, db, permission):
         user = await db.get(User, self.user_id)
         if not user or not user.is_active:
             raise PermissionError("inactive user")
         await check_permission(db, user, self.search_space_id, permission.value)
+
+    async def claim(self, db, title, permission=Permission.CHATS_CREATE):
+        await self.check_access(db, permission)
+        values = {"updated_at": datetime.now(UTC)}
+        if title:
+            values["title"] = case(
+                (NewChatThread.title == "New Chat", title[:100]),
+                else_=NewChatThread.title,
+            )
+        result = await db.execute(
+            update(NewChatThread)
+            .where(*self.predicates())
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise StaleThreadError("thread changed before commit")
+
+    async def authorize(self, db, permission=Permission.CHATS_CREATE):
+        await self.check_access(db, permission)
         return (
             await db.execute(select(NewChatThread).where(*self.predicates()))
         ).scalar_one()

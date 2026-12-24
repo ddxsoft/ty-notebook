@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from uuid import uuid4
+from app.agents.new_chat.thread_identity import (
+    ThreadIdentity,
+    StaleThreadError as StaleThreadError,
+)
 from collections.abc import AsyncGenerator, Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -464,54 +469,37 @@ def _build_initial_thinking_step(
 
 async def persist_chat_turn(
     *,
-    chat_id: int,
+    identity: ThreadIdentity,
+    turn_id: str,
+    checkpoint_id: str | None,
     user_query: str,
     assistant_text: str,
     citations: dict[str, Any],
     zenkb_metrics: list[dict[str, Any]],
     session_maker: Any = async_session_maker,
 ) -> None:
-    """Persist the user and assistant messages in an independent short session."""
-    try:
-        async with session_maker() as db:
-            thread_result = await db.execute(
-                select(NewChatThread).filter(NewChatThread.id == chat_id)
-            )
-            thread = thread_result.scalars().first()
-
-            assistant_content: Any = assistant_text
-            if citations or zenkb_metrics:
-                assistant_content = {
-                    "text": assistant_text,
-                    "citations": citations,
-                    "zenkb_metrics": zenkb_metrics,
-                }
-
-            db.add(
+    async with session_maker() as db:
+        await identity.claim(db, user_query)
+        content = {
+            "text": assistant_text,
+            "citations": citations,
+            "zenkb_metrics": zenkb_metrics,
+        }
+        db.add_all(
+            [
                 NewChatMessage(
-                    thread_id=chat_id,
+                    thread_id=identity.chat_id,
                     role=NewChatMessageRole.USER,
                     content=user_query,
-                )
-            )
-            db.add(
+                ),
                 NewChatMessage(
-                    thread_id=chat_id,
+                    thread_id=identity.chat_id,
                     role=NewChatMessageRole.ASSISTANT,
-                    content=assistant_content,
-                )
-            )
-
-            if thread is not None:
-                if thread.title == "New Chat" and user_query:
-                    thread.title = user_query[:100]
-                thread.updated_at = datetime.now(UTC)
-
-            await db.commit()
-    except Exception:
-        logger.warning(
-            "Failed to persist chat turn for thread %s", chat_id, exc_info=True
+                    content=content if citations or zenkb_metrics else assistant_text,
+                ),
+            ]
         )
+        await db.commit()
 
 
 async def stream_new_chat(*, identity=None, **kwargs):
@@ -930,31 +918,25 @@ async def _stream_new_chat(
             **taiyi_context.citation_registry.to_dict(),
             **collected_citation_entries,
         }
-        try:
-            await persist_chat_turn(
-                chat_id=chat_id,
-                user_query=user_query,
-                assistant_text=accumulated_text,
-                citations=persisted_citations,
-                zenkb_metrics=zenkb_metrics,
-            )
-        except Exception:
-            logger.warning(
-                "Failed to persist chat turn for thread %s", chat_id, exc_info=True
-            )
+        await persist_chat_turn(
+            identity=identity,
+            turn_id=str(uuid4()),
+            checkpoint_id=None,
+            user_query=user_query,
+            assistant_text=accumulated_text,
+            citations=persisted_citations,
+            zenkb_metrics=zenkb_metrics,
+        )
 
         yield streaming_service.format_finish_step()
         yield streaming_service.format_finish()
         yield streaming_service.format_done()
 
-    except Exception as e:
-        error_message = f"Error during chat: {e!s}"
-        logger.error("Chat stream failed for thread %s: %s", chat_id, e, exc_info=True)
-
+    except Exception:
+        logger.error("Chat stream failed for thread %s", chat_id, exc_info=True)
         if current_text_id is not None:
             yield streaming_service.format_text_end(current_text_id)
-
-        yield streaming_service.format_error(error_message)
-        yield streaming_service.format_finish_step()
-        yield streaming_service.format_finish()
+        yield streaming_service.format_error(
+            "Chat failed. Please check conversation history."
+        )
         yield streaming_service.format_done()

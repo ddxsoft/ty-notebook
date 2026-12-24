@@ -488,6 +488,12 @@ async def append_message(
         raw_body = await request.json()
         role = raw_body.get("role")
         content = raw_body.get("content")
+        if (
+            "_ty_turn" in raw_body
+            or isinstance(content, dict)
+            and "_ty_turn" in content
+        ):
+            raise HTTPException(status_code=400, detail="Reserved metadata")
 
         if not role:
             raise HTTPException(status_code=400, detail="Missing required field: role")
@@ -527,43 +533,32 @@ async def append_message(
                 detail=f"Invalid role: {message.role}. Must be 'user', 'assistant', or 'system'.",
             ) from None
 
-        # Create message
-        db_message = NewChatMessage(
-            thread_id=thread_id,
-            role=message_role,
-            content=message.content,
-        )
-        session.add(db_message)
+        from app.agents.new_chat.thread_identity import ThreadIdentity, hold_thread
 
-        # Update thread's updated_at timestamp
-        thread.updated_at = datetime.now(UTC)
-
-        # Auto-generate title from first user message if title is still default
-        if thread.title == "New Chat" and role_str == "user":
-            # Extract text content for title
-            content = message.content
+        identity = ThreadIdentity.capture(thread, user)
+        await session.rollback()
+        title = ""
+        if message_role == NewChatMessageRole.USER:
             if isinstance(content, str):
-                title_text = content
+                title = content
             elif isinstance(content, list):
-                # Find first text content
-                title_text = ""
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        title_text = part.get("text", "")
-                        break
-                    elif isinstance(part, str):
-                        title_text = part
-                        break
-            else:
-                title_text = str(content)
-
-            # Truncate title
-            if title_text:
-                thread.title = title_text[:100] + (
-                    "..." if len(title_text) > 100 else ""
+                title = next(
+                    (
+                        p if isinstance(p, str) else p.get("text", "")
+                        for p in content
+                        if isinstance(p, str)
+                        or isinstance(p, dict)
+                        and p.get("type") == "text"
+                    ),
+                    "",
                 )
-
-        await session.commit()
+        async with hold_thread(identity.saver_key):
+            await identity.claim(session, title, Permission.CHATS_UPDATE)
+            db_message = NewChatMessage(
+                thread_id=thread_id, role=message_role, content=message.content
+            )
+            session.add(db_message)
+            await session.commit()
         await session.refresh(db_message)
         return db_message
 
