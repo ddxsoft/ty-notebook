@@ -139,7 +139,7 @@ def test_memory_namespace_strictly_isolates_spaces_and_users():
         assert read_other_user.error is not None
 
 
-def test_memory_namespace_normalizes_unsafe_values_and_requires_context():
+def test_memory_namespace_rejects_unsafe_values_and_requires_context():
     rt = SimpleNamespace(
         context=TaiyiContext(
             search_space_id="space/1",
@@ -148,13 +148,8 @@ def test_memory_namespace_normalizes_unsafe_values_and_requires_context():
             session_maker=None,
         )
     )
-    assert taiyi_memory_namespace(rt) == (
-        "spaces",
-        "space_1",
-        "users",
-        "user:1@example.com",
-        "memories",
-    )
+    with pytest.raises(ValueError):
+        taiyi_memory_namespace(rt)
     with pytest.raises(ValueError, match="TaiyiContext"):
         taiyi_memory_namespace(SimpleNamespace(context=None))
 

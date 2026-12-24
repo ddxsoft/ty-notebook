@@ -37,11 +37,13 @@ def get_postgres_connection_string() -> str:
 
 
 @asynccontextmanager
-async def checkpoint_connection():
+async def checkpoint_connection(*, isolation_level=""):
     settings = bootstrap("local")
     expected = await verified_instance_id(settings)
     async with aiosqlite.connect(
-        settings.checkpoint_path.as_uri() + "?mode=rw", uri=True
+        settings.checkpoint_path.as_uri() + "?mode=rw",
+        uri=True,
+        isolation_level=isolation_level,
     ) as conn:
         rows = await conn.execute_fetchall("SELECT instance_id FROM local_instance")
         if rows != [(expected,)]:

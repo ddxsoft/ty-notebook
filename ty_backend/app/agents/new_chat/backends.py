@@ -40,7 +40,13 @@ def _safe_namespace_component(value: Any, field_name: str) -> str:
     text = str(value).strip()
     if not text:
         raise ValueError(f"TaiyiContext.{field_name} is required for memory isolation")
-    return _UNSAFE_NAMESPACE_CHARS.sub("_", text)
+    if (
+        text != str(value)
+        or text in {".", ".."}
+        or _UNSAFE_NAMESPACE_CHARS.search(text)
+    ):
+        raise ValueError(f"Invalid {field_name}")
+    return text
 
 
 def taiyi_memory_namespace(runtime: Any) -> tuple[str, ...]:
@@ -189,6 +195,48 @@ class ReadOnlySkillsBackend(BackendProtocol):
         return self.upload_files(files)
 
 
+def _reserved(path: str) -> bool:
+    parts = path.replace("\\", "/").split("/")
+    return ".." in parts or next((p for p in parts if p not in {"", "."}), "") in {
+        "skills",
+        "memories",
+    }
+
+
+class ChatStateBackend(StateBackend):
+    """Never let an unmounted virtual directory become writable state."""
+
+    def write(self, file_path, content):
+        if _reserved(file_path):
+            return WriteResult(error=PERMISSION_DENIED)
+        return super().write(file_path, content)
+
+    def edit(self, file_path, old_string, new_string, replace_all=False):
+        if _reserved(file_path):
+            return EditResult(error=PERMISSION_DENIED)
+        return super().edit(file_path, old_string, new_string, replace_all)
+
+    def delete(self, file_path):
+        if _reserved(file_path):
+            return DeleteResult(error=PERMISSION_DENIED)
+        return super().delete(file_path)
+
+    def upload_files(self, files):
+        if any(_reserved(path) for path, _ in files):
+            return [
+                FileUploadResponse(path=path, error=PERMISSION_DENIED)
+                for path, _ in files
+            ]
+        return super().upload_files(files)
+
+
+class ChatCompositeBackend(CompositeBackend):
+    def _get_backend_and_key(self, key):
+        if ".." in key.replace("\\", "/").split("/"):
+            return self.default, key
+        return super()._get_backend_and_key(key)
+
+
 def build_taiyi_backend(
     *,
     include_skills: bool = True,
@@ -205,8 +253,8 @@ def build_taiyi_backend(
             store=store,
         )
     if not routes:
-        return StateBackend()
-    return CompositeBackend(default=StateBackend(), routes=routes)
+        return ChatStateBackend()
+    return ChatCompositeBackend(default=ChatStateBackend(), routes=routes)
 
 
 def build_taiyi_permissions() -> list[FilesystemPermission]:

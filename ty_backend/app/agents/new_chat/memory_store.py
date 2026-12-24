@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
+from langgraph.store.base import BaseStore
+from langgraph.store.sqlite.aio import AsyncSqliteStore
+from app.agents.new_chat.checkpointer import checkpoint_connection
 import logging
 import os
 
@@ -15,15 +19,16 @@ from app.config import config
 
 logger = logging.getLogger(__name__)
 
+_local_stack = AsyncExitStack()
 _store_pool: AsyncConnectionPool | None = None
-_store: AsyncPostgresStore | None = None
+_store: BaseStore | None = None
 _store_initialized: bool = False
 _init_lock = asyncio.Lock()
 
 DEFAULT_STORE_POOL_MAX_SIZE = int(os.getenv("STORE_POOL_MAX_SIZE", "5"))
 
 
-async def get_memory_store() -> AsyncPostgresStore | None:
+async def get_memory_store() -> BaseStore | None:
     """Lazily initialize the optional dict-row backed AsyncPostgresStore."""
     global _store_pool, _store, _store_initialized
 
@@ -36,6 +41,21 @@ async def get_memory_store() -> AsyncPostgresStore | None:
     async with _init_lock:
         if _store is not None and _store_initialized:
             return _store
+
+        if config.is_local:
+            global _local_stack
+            async with AsyncExitStack() as stack:
+                conn = await stack.enter_async_context(
+                    checkpoint_connection(isolation_level=None)
+                )
+                store = await stack.enter_async_context(
+                    AsyncSqliteStore(conn, index=None)
+                )
+                await store.setup()
+                _local_stack = stack.pop_all()
+                _store = store
+                _store_initialized = True
+                return store
 
         opened_pool_here = False
         try:
@@ -59,7 +79,7 @@ async def get_memory_store() -> AsyncPostgresStore | None:
             if not _store_initialized:
                 await _store.setup()
                 _store_initialized = True
-        except Exception:
+        except BaseException:
             if opened_pool_here and _store_pool is not None:
                 try:
                     await _store_pool.close()
@@ -79,17 +99,20 @@ async def setup_memory_store_tables() -> None:
     """Ensure persistent store tables exist during FastAPI lifespan startup."""
     store = await get_memory_store()
     if store is not None:
-        print("[MemoryStore] PostgreSQL long-term memory tables ready")
+        print("[MemoryStore] long-term memory tables ready")
 
 
 async def close_memory_store() -> None:
     """Close the dedicated store connection pool and reset singleton state."""
     global _store_pool, _store, _store_initialized
 
+    global _init_lock
+    _init_lock = asyncio.Lock()
     pool = _store_pool
     _store_pool = None
     _store = None
     _store_initialized = False
+    await _local_stack.aclose()
     if pool is not None:
         await pool.close()
         print("[MemoryStore] PostgreSQL connection pool closed")
