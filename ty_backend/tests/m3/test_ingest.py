@@ -37,7 +37,7 @@ async def run():
         await session.commit()
         uid, sid = str(user.id), space.id
 
-    md = "# 标题\\n\\n首段正文。\\n\\n尾段古琴谱与表格末尾\\n| A | B |\\n| --- | --- |\\n| 甲 | 乙 |"
+    md = "x" * 650 + "# 标题\\n\\n首段正文。\\n\\n尾段古琴谱与表格末尾\\n| A | B |\\n| --- | --- |\\n| 甲 | 乙 |"
     async with db.async_session_maker() as session:
         md_doc = await add_received_markdown_file_document(session, "完整.md", md, sid, uid)
         assert md_doc is not None and md_doc.id
@@ -50,6 +50,13 @@ async def run():
         hits = await KnowledgeBaseService(session).search_documents("尾段古琴谱", sid)
         assert [hit["document_id"] for hit in hits] == [md_doc.id]
         assert "尾段古琴谱与表格末尾" in hits[0]["content"]
+
+        await session.execute(text("DELETE FROM documents_fts_content_map WHERE document_id=:id"), {"id": md_doc.id})
+        for query in ("尾段古琴谱", "古琴"):
+            hits = await KnowledgeBaseService(session).search_documents(query, sid)
+            assert [hit["document_id"] for hit in hits] == [md_doc.id], hits
+            assert not await KnowledgeBaseService(session).search_documents(query, sid + 100)
+        await session.rollback()
 
     elements = [
         LangChainDocument(page_content="<table><tr><td>单元表格尾注</td></tr></table>", metadata={"category": "Table", "text_as_html": "<table><tr><td>单元表格尾注</td></tr></table>"}),

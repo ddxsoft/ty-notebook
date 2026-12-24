@@ -18,6 +18,9 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.services.local_document_text import projection_text
 
 from app.db import Chunk, Document, DocumentType
 from app.infrastructure.database.local_search import (
@@ -121,7 +124,7 @@ class SQLiteDocumentRetriever:
                     title_match.label("title_match"),
                 )
                 .select_from(
-                    Document.__table__.outerjoin(
+                    Document.__table__.join(
                         SEARCH_CONTENT_MAP_TABLE,
                         SEARCH_CONTENT_MAP_TABLE.c.document_id == Document.id,
                     )
@@ -138,6 +141,30 @@ class SQLiteDocumentRetriever:
             )
             rows = (await self.session.execute(statement)).all()
             ordered = [(row[0], row[1], float(row[2])) for row in rows]
+            if status.mode != "fts":
+                # Only unmapped rows need reconstruction. Apply the same filters
+                # before loading chunks and rank both sources before truncating.
+                missing = (
+                    select(Document)
+                    .outerjoin(
+                        SEARCH_CONTENT_MAP_TABLE,
+                        SEARCH_CONTENT_MAP_TABLE.c.document_id == Document.id,
+                    )
+                    .where(
+                        *conditions, SEARCH_CONTENT_MAP_TABLE.c.document_id.is_(None)
+                    )
+                    .order_by(Document.id)
+                    .options(selectinload(Document.chunks))
+                    .execution_options(yield_per=64)
+                )
+                candidates = await self.session.stream_scalars(missing)
+                async for document in candidates:
+                    body = await projection_text(document, list(document.chunks))
+                    title_hit = query.lower() in (document.title or "").lower()
+                    if title_hit or query.lower() in body.lower():
+                        ordered.append((document, body, float(title_hit)))
+                        ordered.sort(key=lambda item: (-item[2], item[0].id))
+                        del ordered[top_k:]
 
         if not ordered:
             return []
