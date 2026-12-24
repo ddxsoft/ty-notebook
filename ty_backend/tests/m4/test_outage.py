@@ -12,6 +12,47 @@ import httpx
 import redis
 
 
+def test_receipt_reconciliation_never_downgrades_known_work():
+    from app.services.task_recovery import (
+        RECONCILE_WINDOW_SECONDS,
+        classify_task_receipt,
+    )
+
+    assert classify_task_receipt(
+        "FAILURE",
+        execution_id="exec-1",
+        business_status="completed",
+    ).state == "completed"
+    assert classify_task_receipt(
+        "FAILURE",
+        execution_id="exec-1",
+        business_status="running",
+    ).state == "processing"
+    assert classify_task_receipt(
+        "queued",
+        execution_id="exec-1",
+        age_seconds=3600,
+    ).state == "processing"
+    reconcile = classify_task_receipt(
+        "queued",
+        execution_id=None,
+        age_seconds=RECONCILE_WINDOW_SECONDS + 1,
+    )
+    assert reconcile.state == "pending_reconcile"
+    assert reconcile.reconcile_at_seconds == RECONCILE_WINDOW_SECONDS
+    assert classify_task_receipt(
+        "failed", execution_id=None, retryable_error=True
+    ).state == "retryable"
+    assert classify_task_receipt(
+        "failed", execution_id="exec-1"
+    ).state == "failed"
+    # A broker-side report alone cannot cancel a business row still running.
+    assert classify_task_receipt(
+        "cancelled", execution_id="exec-1", business_status="running"
+    ).state == "processing"
+
+
+
 def _blocks(text):
     return [
         {
