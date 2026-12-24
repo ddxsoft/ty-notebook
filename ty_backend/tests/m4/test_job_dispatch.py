@@ -71,6 +71,12 @@ class _Session:
         self.rollbacks = 0
 
     async def execute(self, _statement):
+        if getattr(_statement, "is_update", False):
+            for obj in self.objects:
+                for key, value in _statement.compile().params.items():
+                    if key in {"error_message", "status"}:
+                        setattr(obj, key, value)
+            return SimpleNamespace(rowcount=1)
         if self.results:
             return self.results.popleft()
         return _Result()
@@ -218,7 +224,7 @@ async def test_writing_submit_uses_prestored_execution_id_and_handles_failure(
     assert call.kwargs == {}
     assert call.task_id == job.celery_task_id
     # The queued row with its execution ID is committed before broker I/O.
-    assert session.commits == 1
+    assert session.commits == 2
     assert observed == [(1, [(job.id, job.celery_task_id, "queued")])]
 
     failed_dispatcher = _Recorder(fail=True)

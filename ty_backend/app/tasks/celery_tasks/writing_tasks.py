@@ -167,6 +167,7 @@ async def _execute_book_job(
                 )
                 .values(
                     status="running",
+                    error_message=None,
                     progress_current=0,
                     progress_total=0,
                     progress_message="任务已开始",

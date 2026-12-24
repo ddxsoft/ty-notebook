@@ -1,9 +1,11 @@
-"""Pure recovery decisions for uncertain task receipts (no broker or DB I/O)."""
+"""Receipt persistence and recovery decisions for background jobs."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Persisted only while a queued attempt has no positive send acknowledgement.
+PENDING_RECEIPT = "Dispatch confirmation pending"
 RECONCILE_WINDOW_SECONDS = 60
 PODCAST_STALE_SECONDS = 1800
 
@@ -16,6 +18,25 @@ class TaskRecoveryDecision:
     reconcile_at_seconds: int | None = None
 
 
+async def settle_dispatch(session, job, *, failure: str | None = None) -> bool:
+    """Only the producer of a still-unclaimed attempt may settle its receipt."""
+    from sqlalchemy import update
+
+    model = type(job)
+    result = await session.execute(
+        update(model).where(
+            model.id == job.id,
+            model.celery_task_id == job.celery_task_id,
+            model.status == "queued",
+            model.error_message == PENDING_RECEIPT,
+        ).values(status="failed" if failure else "queued", error_message=failure)
+        .execution_options(synchronize_session="fetch")
+    )
+    await session.commit()
+    await session.refresh(job)
+    return result.rowcount == 1
+
+
 def classify_task_receipt(
     task_status: str | None,
     *,
@@ -23,6 +44,7 @@ def classify_task_receipt(
     business_status: str | None = None,
     age_seconds: float = 0,
     retryable_error: bool = False,
+    confirmed: bool = True,
 ) -> TaskRecoveryDecision:
     """Classify a task without ever turning a known-running job into failed.
 
@@ -45,7 +67,7 @@ def classify_task_receipt(
         if retryable_error:
             return TaskRecoveryDecision("retryable", True, True)
         return TaskRecoveryDecision("failed", False, True)
-    has_receipt = bool(str(execution_id or "").strip())
+    has_receipt = confirmed and bool(str(execution_id or "").strip())
     if status in {"queued", "running", "processing", "started", "retry", ""}:
         if not has_receipt and age_seconds >= RECONCILE_WINDOW_SECONDS:
             return TaskRecoveryDecision(

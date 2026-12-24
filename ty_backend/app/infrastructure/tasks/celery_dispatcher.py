@@ -8,6 +8,7 @@ from typing import Any
 
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
+    DispatchUnconfirmed,
     TaskName,
     TaskSnapshot,
 )
@@ -58,6 +59,8 @@ class CeleryTaskDispatcher:
             return await asyncio.wait_for(
                 asyncio.to_thread(operation, *args, **kwargs), self._timeout
             )
+        except TimeoutError:
+            raise DispatchUnconfirmed(_UNAVAILABLE_MESSAGE) from None
         except Exception as exc:
             # Exception messages from Redis/Celery can contain connection URLs.
             logger.warning(
@@ -89,7 +92,7 @@ class CeleryTaskDispatcher:
         execution_id = getattr(result, "id", None)
         if not isinstance(execution_id, str) or not execution_id.strip():
             logger.warning("Task backend returned no execution ID")
-            raise DispatchUnavailable("Task execution ID was not returned")
+            raise DispatchUnconfirmed("Task execution ID was not returned")
         return execution_id
 
     async def revoke(self, task_id: str, *, terminate: bool = False) -> None:

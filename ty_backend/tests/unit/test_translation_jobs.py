@@ -75,7 +75,7 @@ class FakeSession:
         if getattr(statement, "is_update", False):
             for key, value in statement.compile().params.items():
                 if key in {"status", "celery_task_id", "error_message"}:
-                    setattr(self.job, key, value)
+                    setattr(self.job if hasattr(self, "job") else self.objects[0], key, value)
             return SimpleNamespace(rowcount=1)
         if self.results:
             return self.results.popleft()
@@ -330,7 +330,7 @@ async def test_create_translation_job_dry_run_dispatch_and_duplicate_guard(monke
         ]
     )
     dispatcher = SimpleNamespace(
-        submit=AsyncMock(return_value="celery-task-1"), revoke=AsyncMock()
+        submit=AsyncMock(side_effect=lambda *args, task_id: task_id), revoke=AsyncMock()
     )
     created = await _request(
         _app(session, dispatcher),

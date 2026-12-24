@@ -25,6 +25,7 @@ from app.db import (
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
+    DispatchUnconfirmed,
     TaskDispatcher,
     get_task_dispatcher,
 )
@@ -34,7 +35,7 @@ from app.schemas.writing import (
     ConsistencyIssueUpdate,
     ConsistencyReportRead,
 )
-from app.services.task_recovery import classify_task_receipt
+from app.services.task_recovery import PENDING_RECEIPT, classify_task_receipt, settle_dispatch
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
     resolve_safe_export_path,
@@ -205,6 +206,7 @@ async def create_book_job(
         progress_message="等待后台执行",
         created_by_id=user.id,
         celery_task_id=execution_id,
+        error_message=PENDING_RECEIPT,
     )
     session.add(job)
     # Persist the queued row and its execution ID before any broker I/O.
@@ -215,20 +217,17 @@ async def create_book_job(
         submitted_id = await dispatcher.submit(
             "writing.run_book_job", (job.id,), {}, task_id=execution_id
         )
-        if not isinstance(submitted_id, str) or not submitted_id.strip():
-            raise DispatchUnavailable("Task execution ID was not returned")
+        if submitted_id != execution_id:
+            raise DispatchUnconfirmed("Unexpected task execution ID")
+    except (DispatchUnconfirmed, TimeoutError):
+        # The worker may already have claimed the job. Never issue a new ID here.
+        await session.refresh(job)
     except Exception as exc:
-        logger.warning(
-            "Could not enqueue book job %s (%s)", job.id, type(exc).__name__
-        )
-        job.status = "failed"
-        job.error_message = "Failed to enqueue job"
-        await session.commit()
-        raise HTTPException(status_code=503, detail="后台任务队列不可用") from None
-
-    if submitted_id != execution_id:
-        job.celery_task_id = submitted_id
-        await session.commit()
+        logger.warning("Dispatch failed for job %s (%s)", job.id, type(exc).__name__)
+        if await settle_dispatch(session, job, failure="Failed to enqueue job"):
+            raise HTTPException(status_code=503, detail="Failed to enqueue job") from None
+    else:
+        await settle_dispatch(session, job)
     return BookJobRead.model_validate(job)
 
 
@@ -325,6 +324,7 @@ async def list_book_jobs(
         decision = classify_task_receipt(
             job.status,
             execution_id=job.celery_task_id,
+            confirmed=job.error_message != PENDING_RECEIPT,
             business_status=(
                 job.status
                 if job.status in {"completed", "running", "cancelled"}

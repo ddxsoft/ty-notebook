@@ -71,6 +71,10 @@ class _Session:
 
     async def execute(self, _statement):
         if getattr(_statement, "is_update", False):
+            for obj in self.objects:
+                for key, value in _statement.compile().params.items():
+                    if key in {"error_message", "status"}:
+                        setattr(obj, key, value)
             return SimpleNamespace(rowcount=1)
         if not self.results:
             return _Result()
@@ -569,10 +573,12 @@ async def test_translation_list_reconciles_only_old_queued_without_receipt(monke
     with_receipt = make(
         603, age=timedelta(hours=1), execution_id="exec-603"
     )
+    unconfirmed = make(604, age=timedelta(hours=1), execution_id="exec-604")
+    unconfirmed.error_message = "Dispatch confirmation pending"
     session = _Session(
         [
             _Result([_item()]),
-            _Result([old, recent, with_receipt]),
+            _Result([old, recent, with_receipt, unconfirmed]),
         ]
     )
     with patch("app.routes.translation_routes.check_permission", new=AsyncMock()):
@@ -589,4 +595,20 @@ async def test_translation_list_reconciles_only_old_queued_without_receipt(monke
         601: "pending_reconcile",
         602: "queued",
         603: "queued",
+        604: "pending_reconcile",
     }
+
+
+@pytest.mark.asyncio
+async def test_timeout_preserves_job_for_reconciliation(monkeypatch):
+    monkeypatch.setattr(config, "TRANSLATION_ENABLED", True)
+    session = _creation_session()
+    dispatcher = _RecordingDispatcher(submit_error=TimeoutError())
+    with patch("app.routes.translation_routes.check_permission", new=AsyncMock()):
+        response = await _post(
+            _app(session, dispatcher), "/api/v1/reader/items/10/translate-jobs",
+            {"target_lang": "zh-CN", "style": "standard"},
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert response.json()["error_message"] == "Dispatch confirmation pending"

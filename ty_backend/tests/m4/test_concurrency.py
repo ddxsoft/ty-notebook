@@ -190,7 +190,7 @@ async def main():
         job = db.TranslationJob(
             search_space_id=space_id, reader_item_id=item.id, target_lang="zh-CN",
             style="standard", status="queued", total_blocks=1, completed_blocks=0,
-            skipped_blocks=0, failed_blocks=0, celery_task_id="exec-paused", created_by_id=user_id,
+            skipped_blocks=0, failed_blocks=0, celery_task_id="exec-paused", created_by_id=user_id, error_message="Dispatch confirmation pending",
         )
         session.add(job)
         await session.commit()
@@ -224,6 +224,12 @@ async def main():
 
     worker = asyncio.create_task(run_job())
     await asyncio.wait_for(started.wait(), timeout=5)
+    # A late producer error cannot downgrade work already claimed by the worker.
+    from app.services.task_recovery import settle_dispatch
+    async with db.async_session_maker() as producer:
+        job = await producer.get(db.TranslationJob, job_id)
+        assert not await settle_dispatch(producer, job, failure="Lost acknowledgement")
+        assert job.status == "running"
     # A second delivery while the first model request is suspended must exit.
     assert await asyncio.wait_for(run_job(), timeout=2) is False
     await asyncio.wait_for(foreground_save(), timeout=3)

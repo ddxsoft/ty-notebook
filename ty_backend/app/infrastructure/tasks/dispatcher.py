@@ -23,6 +23,10 @@ class DispatchUnavailable(RuntimeError):  # noqa: N818 - public contract name
     """The broker, backend or worker connection could not be reached."""
 
 
+class DispatchUnconfirmed(DispatchUnavailable):  # noqa: N818
+    """The sender may still deliver this execution after our wait ends."""
+
+
 @dataclass(frozen=True)
 class TaskSnapshot:
     """Raw execution state returned by the configured task backend.

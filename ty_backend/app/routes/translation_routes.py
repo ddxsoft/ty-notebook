@@ -28,6 +28,7 @@ from app.db import (
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
+    DispatchUnconfirmed,
     TaskDispatcher,
     get_task_dispatcher,
 )
@@ -42,7 +43,7 @@ from app.schemas.translation import (
     TranslationJobRead,
     TranslationStatusResponse,
 )
-from app.services.task_recovery import classify_task_receipt
+from app.services.task_recovery import PENDING_RECEIPT, classify_task_receipt, settle_dispatch
 from app.services.translation.base import TranslationConfigError
 from app.services.translation.factory import (
     get_translation_provider,
@@ -346,6 +347,7 @@ async def create_translation_job(
         failed_blocks=0,
         created_by_id=getattr(user, "id", None),
         celery_task_id=task_id,
+        error_message=PENDING_RECEIPT,
     )
     session.add(job)
     await session.commit()
@@ -362,23 +364,17 @@ async def create_translation_job(
             dispatch_kwargs,
             task_id=task_id,
         )
-        if not isinstance(execution_id, str) or not execution_id.strip():
-            raise DispatchUnavailable("Task execution ID was not returned")
+        if execution_id != task_id:
+            raise DispatchUnconfirmed("Unexpected task execution ID")
+    except (DispatchUnconfirmed, TimeoutError):
+        # The worker may already have claimed the job. Never issue a new ID here.
+        await session.refresh(job)
     except Exception as exc:
-        logger.warning(
-            "Could not enqueue translation job %s (%s)",
-            job.id,
-            type(exc).__name__,
-        )
-        job.status = "failed"
-        job.error_message = "Could not enqueue translation job"
-        await session.commit()
-        raise HTTPException(
-            status_code=503, detail="Could not enqueue translation job"
-        ) from None
-    if execution_id != task_id:
-        job.celery_task_id = execution_id
-        await session.commit()
+        logger.warning("Dispatch failed for job %s (%s)", job.id, type(exc).__name__)
+        if await settle_dispatch(session, job, failure="Could not enqueue translation job"):
+            raise HTTPException(status_code=503, detail="Could not enqueue translation job") from None
+    else:
+        await settle_dispatch(session, job)
     response = TranslationJobRead.model_validate(job)
     response.estimated_chars = work.estimated_chars
     return response
@@ -417,6 +413,7 @@ async def list_translation_jobs(
         decision = classify_task_receipt(
             job.status,
             execution_id=job.celery_task_id,
+            confirmed=job.error_message != PENDING_RECEIPT,
             business_status=(
                 job.status
                 if job.status in {"completed", "running", "cancelled"}
