@@ -31,6 +31,11 @@ from sqlalchemy.future import select
 
 from app.agents.new_chat.chat_deepagent import get_or_create_taiyi_deep_agent
 from app.agents.new_chat.checkpointer import get_checkpointer
+from app.agents.new_chat.turn_recovery import (
+    completed_checkpoint,
+    reconcile_turn,
+    HistoryConflict,
+)
 from app.agents.new_chat.context import TaiyiContext
 from app.agents.new_chat.memory_store import get_memory_store
 from app.config import config
@@ -479,6 +484,8 @@ async def persist_chat_turn(
     session_maker: Any = async_session_maker,
 ) -> None:
     async with session_maker() as db:
+        if not turn_id or not checkpoint_id:
+            raise HistoryConflict("Missing turn metadata")
         await identity.claim(db, user_query)
         content = {
             "text": assistant_text,
@@ -495,7 +502,16 @@ async def persist_chat_turn(
                 NewChatMessage(
                     thread_id=identity.chat_id,
                     role=NewChatMessageRole.ASSISTANT,
-                    content=content if citations or zenkb_metrics else assistant_text,
+                    content={
+                        **content,
+                        "_ty_turn": {
+                            "turn_id": turn_id,
+                            "checkpoint_id": checkpoint_id,
+                            "shape": "object"
+                            if citations or zenkb_metrics
+                            else "string",
+                        },
+                    },
                 ),
             ]
         )
@@ -668,8 +684,11 @@ async def _stream_new_chat(
             else user_query
         )
 
-        input_state = {"messages": [HumanMessage(content=final_query)]}
+        turn_id = str(uuid4())
+        history = await reconcile_turn(identity, agent) if identity else []
+        input_state = {"messages": [*history, HumanMessage(content=final_query)]}
         run_config = {
+            "metadata": {"turn_id": turn_id},
             "configurable": {
                 "thread_id": identity.saver_key if identity else str(chat_id)
             },
@@ -920,8 +939,10 @@ async def _stream_new_chat(
         }
         await persist_chat_turn(
             identity=identity,
-            turn_id=str(uuid4()),
-            checkpoint_id=None,
+            turn_id=turn_id,
+            checkpoint_id=await completed_checkpoint(identity, agent, turn_id)
+            if identity
+            else None,
             user_query=user_query,
             assistant_text=accumulated_text,
             citations=persisted_citations,
@@ -932,6 +953,11 @@ async def _stream_new_chat(
         yield streaming_service.format_finish()
         yield streaming_service.format_done()
 
+    except HistoryConflict:
+        yield streaming_service.format_error(
+            "Unable to verify chat history. Start a new conversation."
+        )
+        yield streaming_service.format_done()
     except Exception:
         logger.error("Chat stream failed for thread %s", chat_id, exc_info=True)
         if current_text_id is not None:

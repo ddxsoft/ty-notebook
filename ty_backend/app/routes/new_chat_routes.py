@@ -618,7 +618,7 @@ async def list_messages(
         query = (
             select(NewChatMessage)
             .filter(NewChatMessage.thread_id == thread_id)
-            .order_by(NewChatMessage.created_at)
+            .order_by(NewChatMessage.created_at, NewChatMessage.id)
             .offset(skip)
             .limit(limit)
         )

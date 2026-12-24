@@ -9,7 +9,7 @@ These schemas follow the assistant-ui ThreadHistoryAdapter pattern:
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import field_validator, BaseModel, ConfigDict, Field
 
 from app.db import NewChatMessageRole
 
@@ -35,6 +35,13 @@ class NewChatMessageCreate(NewChatMessageBase):
 
 class NewChatMessageRead(NewChatMessageBase, IDModel, TimestampModel):
     """Schema for reading a message."""
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def strip_internal_turn(cls, value):
+        from app.agents.new_chat.turn_recovery import public_content
+
+        return public_content(value)
 
     thread_id: int
     model_config = ConfigDict(from_attributes=True)
