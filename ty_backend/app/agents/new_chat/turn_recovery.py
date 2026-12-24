@@ -1,10 +1,12 @@
 """Compare root checkpoints with committed turns. Never resume pending tools."""
 
 from typing import Any
+
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy import select
-from app.db import NewChatMessage, NewChatMessageRole, async_session_maker
+
 from app.agents.new_chat.thread_identity import ThreadIdentity
+from app.db import NewChatMessage, NewChatMessageRole, async_session_maker
 
 
 class HistoryConflict(RuntimeError):

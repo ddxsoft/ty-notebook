@@ -264,7 +264,7 @@ class NewChatThread(BaseModel, TimestampMixin):
     messages = relationship(
         "NewChatMessage",
         back_populates="thread",
-        order_by="NewChatMessage.created_at",
+        order_by=lambda: (NewChatMessage.created_at, NewChatMessage.id),
         cascade="all, delete-orphan",
     )
 

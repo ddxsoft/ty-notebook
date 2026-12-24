@@ -1,20 +1,22 @@
-"""Optional AsyncPostgresStore lifecycle for cross-session Taiyi memories."""
+"""Optional scoped long-term memory for SQLite and PostgreSQL."""
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
-from langgraph.store.base import BaseStore
-from langgraph.store.sqlite.aio import AsyncSqliteStore
-from app.agents.new_chat.checkpointer import checkpoint_connection
 import logging
 import os
+from contextlib import AsyncExitStack
 
+from langgraph.store.base import BaseStore
 from langgraph.store.postgres.aio import AsyncPostgresStore
+from langgraph.store.sqlite.aio import AsyncSqliteStore
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from app.agents.new_chat.checkpointer import get_postgres_connection_string
+from app.agents.new_chat.checkpointer import (
+    checkpoint_connection,
+    get_postgres_connection_string,
+)
 from app.config import config
 
 logger = logging.getLogger(__name__)
@@ -29,7 +31,7 @@ DEFAULT_STORE_POOL_MAX_SIZE = int(os.getenv("STORE_POOL_MAX_SIZE", "5"))
 
 
 async def get_memory_store() -> BaseStore | None:
-    """Lazily initialize the optional dict-row backed AsyncPostgresStore."""
+    """Open only the configured profile’s store when enabled."""
     global _store_pool, _store, _store_initialized
 
     if not config.LONG_TERM_MEMORY_ENABLED:
@@ -70,8 +72,8 @@ async def get_memory_store() -> BaseStore | None:
                         "row_factory": dict_row,
                     },
                 )
-                await _store_pool.open()
                 opened_pool_here = True
+                await _store_pool.open()
 
             if _store is None:
                 _store = AsyncPostgresStore(_store_pool)
@@ -104,9 +106,7 @@ async def setup_memory_store_tables() -> None:
 
 async def close_memory_store() -> None:
     """Close the dedicated store connection pool and reset singleton state."""
-    global _store_pool, _store, _store_initialized
-
-    global _init_lock
+    global _store_pool, _store, _store_initialized, _init_lock
     _init_lock = asyncio.Lock()
     pool = _store_pool
     _store_pool = None
@@ -121,6 +121,7 @@ async def close_memory_store() -> None:
 async def guard_space_memory(space_id: int, *, deleting=False):
     """Fail closed on namespace reuse, including when the Store is disabled."""
     from fastapi import HTTPException
+
     from app.agents.new_chat.checkpointer import get_checkpointer
 
     prefix = ("spaces", str(space_id))
@@ -144,8 +145,9 @@ async def guard_space_memory(space_id: int, *, deleting=False):
             )
         )
     else:
-        from app.db import async_session_maker
         from sqlalchemy import text
+
+        from app.db import async_session_maker
 
         async with async_session_maker() as session:
             if not await session.scalar(text("SELECT to_regclass('store')")):

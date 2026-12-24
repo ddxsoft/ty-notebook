@@ -54,6 +54,19 @@ from app.utils.rbac import check_permission
 router = APIRouter()
 
 
+class ChatStreamingResponse(StreamingResponse):
+    """Release the stream lock even when sending a yielded frame fails."""
+
+    async def stream_response(self, send):
+        from anyio import CancelScope
+
+        try:
+            await super().stream_response(send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 # =============================================================================
 # Thread Endpoints
 # =============================================================================
@@ -443,8 +456,8 @@ async def delete_thread(
 
         from app.agents.new_chat.thread_identity import (
             ThreadIdentity,
-            hold_chat,
             cleanup_thread,
+            hold_chat,
         )
 
         identity = ThreadIdentity.capture(db_thread, user)
@@ -552,6 +565,8 @@ async def append_message(
         if message_role == NewChatMessageRole.USER:
             if isinstance(content, str):
                 title = content
+            elif isinstance(content, dict) and isinstance(content.get("text"), str):
+                title = content["text"]
             elif isinstance(content, list):
                 title = next(
                     (
@@ -560,6 +575,7 @@ async def append_message(
                         if isinstance(p, str)
                         or isinstance(p, dict)
                         and p.get("type") == "text"
+                        and isinstance(p.get("text"), str)
                     ),
                     "",
                 )
@@ -569,9 +585,10 @@ async def append_message(
                 thread_id=thread_id, role=message_role, content=message.content
             )
             session.add(db_message)
+            await session.flush()
+            response = NewChatMessageRead.model_validate(db_message)
             await session.commit()
-        await session.refresh(db_message)
-        return db_message
+            return response
 
     except HTTPException:
         raise
@@ -719,7 +736,7 @@ async def handle_new_chat(
 
         identity = ThreadIdentity.capture(thread, user)
         await session.rollback()
-        return StreamingResponse(
+        return ChatStreamingResponse(
             stream_new_chat(
                 user_query=request.user_query,
                 identity=identity,

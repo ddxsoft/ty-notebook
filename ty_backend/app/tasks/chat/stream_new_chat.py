@@ -11,14 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from uuid import uuid4
-from app.agents.new_chat.thread_identity import (
-    ThreadIdentity,
-    StaleThreadError as StaleThreadError,
-)
 from collections.abc import AsyncGenerator, Iterator
-from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import (
     AIMessage,
@@ -31,13 +26,17 @@ from sqlalchemy.future import select
 
 from app.agents.new_chat.chat_deepagent import get_or_create_taiyi_deep_agent
 from app.agents.new_chat.checkpointer import get_checkpointer
-from app.agents.new_chat.turn_recovery import (
-    completed_checkpoint,
-    reconcile_turn,
-    HistoryConflict,
-)
 from app.agents.new_chat.context import TaiyiContext
 from app.agents.new_chat.memory_store import get_memory_store
+from app.agents.new_chat.thread_identity import (
+    StaleThreadError as StaleThreadError,
+    ThreadIdentity,
+)
+from app.agents.new_chat.turn_recovery import (
+    HistoryConflict,
+    completed_checkpoint,
+    reconcile_turn,
+)
 from app.config import config
 from app.db import (
     Book,
@@ -45,7 +44,6 @@ from app.db import (
     Document,
     NewChatMessage,
     NewChatMessageRole,
-    NewChatThread,
     SearchSpace,
     async_session_maker,
 )
@@ -520,6 +518,7 @@ async def persist_chat_turn(
 
 async def stream_new_chat(*, identity=None, **kwargs):
     from contextlib import aclosing
+
     from app.agents.new_chat.streams import active_stream
     from app.agents.new_chat.thread_identity import hold_chat
 

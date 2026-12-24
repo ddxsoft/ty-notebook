@@ -30,6 +30,13 @@ async def test():
         await persist_chat_turn(identity=ident,turn_id=turn,checkpoint_id=cp,user_query="question",
             assistant_text="answer",citations={"a":{}},zenkb_metrics=[])
         assert await reconcile_turn(ident,graph)==[]
+        from app.schemas.new_chat import NewChatMessageRead
+        from app import db
+        from sqlalchemy import select
+        async with db.async_session_maker() as session:
+            msg=await session.scalar(select(db.NewChatMessage).where(db.NewChatMessage.role==db.NewChatMessageRole.ASSISTANT))
+            public=NewChatMessageRead.model_validate(msg).content
+            assert public["citations"]=={"a":{}} and "_ty_turn" not in public
         await graph.aupdate_state(cfg,{"messages":[HumanMessage(content="discard")]})
     async with app.router.lifespan_context(app):
         saver=await get_checkpointer()
@@ -39,5 +46,20 @@ async def test():
         assert not history[-1].tool_calls and calls==[1]
         assert await saver.aget_tuple(cfg) is None
         assert len(await reconcile_turn(ident,graph))==2
+        # A failed turn after the tool cannot be resumed from a pending node.
+        interrupted=StateGraph(MessagesState)
+        interrupted.add_node("tool",tool)
+        interrupted.add_node("pending",lambda state: calls.append(999))
+        interrupted.add_edge(START,"tool")
+        interrupted.add_edge("tool","pending")
+        partial=interrupted.compile(checkpointer=saver,interrupt_before=["pending"])
+        cfg["metadata"]["turn_id"]=str(uuid4())
+        await partial.ainvoke({"messages":[HumanMessage(content="uncommitted")]},cfg)
+        assert (await partial.aget_state(cfg)).next
+    async with app.router.lifespan_context(app):
+        saver=await get_checkpointer()
+        graph=builder.compile(checkpointer=saver)
+        assert [m.content for m in await reconcile_turn(ident,graph)]==["question","answer"]
+        assert calls==[1,1] and not await saver.aget_tuple(cfg)
 asyncio.run(test())
 """)

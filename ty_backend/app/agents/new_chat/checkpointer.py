@@ -1,18 +1,18 @@
 """Profile-specific LangGraph checkpoint lifecycle."""
 
-from contextlib import AsyncExitStack, asynccontextmanager
-import aiosqlite
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from app.bootstrap import bootstrap
-from app.infrastructure.database.local import verified_instance_id, LocalDatabaseError
 import asyncio
 import os
+from contextlib import AsyncExitStack, asynccontextmanager
 
+import aiosqlite
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from psycopg_pool import AsyncConnectionPool
 
+from app.bootstrap import bootstrap
 from app.config import config
+from app.infrastructure.database.local import LocalDatabaseError, verified_instance_id
 
 _pool: AsyncConnectionPool | None = None
 _instance_id = None

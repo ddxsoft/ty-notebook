@@ -3,14 +3,15 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select, text, case, update
-from datetime import UTC, datetime
+from sqlalchemy import case, select, text, update
+
+from app.agents.new_chat.checkpointer import bound_instance
 from app.config import config
 from app.db import NewChatThread, Permission, User
 from app.utils.rbac import check_permission
-from app.agents.new_chat.checkpointer import bound_instance
 
 
 class StaleThreadError(RuntimeError):
@@ -146,6 +147,7 @@ async def deleting_space(space_id):
 
 async def cleanup_thread(key):
     import logging
+
     from app.agents.new_chat.chat_deepagent import clear_agent_cache
     from app.agents.new_chat.checkpointer import get_checkpointer
 

@@ -35,6 +35,18 @@ async def test():
         assert reopened is not saver and await reopened.aget_tuple(cfg)
     await close_checkpointer()
     assert not reopened.conn._running
+    from app.infrastructure.database.local import LocalDatabaseError
+    import sqlite3
+    import pytest
+    with sqlite3.connect(settings.checkpoint_path) as conn:
+        conn.execute("UPDATE local_instance SET instance_id='swapped'")
+    conn.close()
+    with pytest.raises(LocalDatabaseError):
+        await get_checkpointer()
+    settings.checkpoint_path.unlink()
+    with pytest.raises(LocalDatabaseError):
+        await get_checkpointer()
+    assert not settings.checkpoint_path.exists()
 
 asyncio.run(test())
 """,

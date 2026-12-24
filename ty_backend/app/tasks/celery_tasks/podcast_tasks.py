@@ -13,15 +13,6 @@ from app.infrastructure.database.engine import task_session
 
 logger = logging.getLogger(__name__)
 
-if sys.platform.startswith("win"):
-    try:
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-    except AttributeError:
-        logger.warning(
-            "WindowsProactorEventLoopPolicy is unavailable; async subprocess support may fail."
-        )
-
-
 # =============================================================================
 # Content-based podcast generation (for new-chat)
 # =============================================================================
@@ -70,7 +61,11 @@ def generate_content_podcast_task(
     Returns:
         dict with podcast_id on success, or error info on failure
     """
-    loop = asyncio.new_event_loop()
+    loop = (
+        asyncio.ProactorEventLoop()
+        if sys.platform == "win32"
+        else asyncio.new_event_loop()
+    )
     asyncio.set_event_loop(loop)
 
     try:

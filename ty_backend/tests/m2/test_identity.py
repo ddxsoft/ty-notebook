@@ -36,3 +36,37 @@ async def test():
     assert not _locks
 asyncio.run(test())
 """)
+
+
+def test_two_pairs(probe):
+    code = """
+from app.app import app
+from app.agents.new_chat.checkpointer import get_checkpointer
+from langgraph.checkpoint.base import empty_checkpoint
+from pathlib import Path
+
+async def test():
+    async with app.router.lifespan_context(app):
+        saver=await get_checkpointer()
+        ident,_=await seed()
+        assert ident.chat_id==1
+        marker=Path("old-key")
+        if marker.exists():
+            assert ident.saver_key != marker.read_text()
+            assert await saver.aget_tuple({"configurable":{"thread_id":ident.saver_key}}) is None
+        else:
+            marker.write_text(ident.saver_key)
+            await saver.aput({"configurable":{"thread_id":ident.saver_key,"checkpoint_ns":""}},empty_checkpoint(),{}, {})
+asyncio.run(test())
+"""
+    probe(code)
+    probe(code, new_pair=True)
+    probe("""
+from app.app import app
+from app.agents.new_chat.checkpointer import get_checkpointer
+from pathlib import Path
+async def test():
+    async with app.router.lifespan_context(app):
+        assert await (await get_checkpointer()).aget_tuple({"configurable":{"thread_id":Path("old-key").read_text()}})
+asyncio.run(test())
+""")

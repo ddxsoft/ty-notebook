@@ -37,6 +37,10 @@ jobs:
           uv run --locked pytest tests/m1 -q -ra --ignore=tests/m1/test_server.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Verify offline chat and agent regressions
+        shell: pwsh
+        run: uv run --locked pytest tests/m2 -q -ra --ignore=tests/m2/test_server.py
+
   server:
     name: server postgres contracts
     runs-on: windows-latest
@@ -68,4 +72,6 @@ jobs:
           uv @job --without-vector -- tests/m1/test_server.py -q -ra -k 'missing_extension'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv @job -- tests/m1/test_contract.py -q -ra
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv @job -- tests/m2/test_server.py -q -ra
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

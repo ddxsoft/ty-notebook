@@ -23,6 +23,14 @@ async def test():
         async with db.async_session_maker() as s:
             user=await s.get(db.User,ident.user_id)
             from app.agents.new_chat.thread_identity import hold_chat
+            from unittest.mock import patch
+            import pytest
+            from fastapi import HTTPException
+            with patch.object(s,"commit",side_effect=RuntimeError("rollback")):
+                with pytest.raises(HTTPException):
+                    await delete_thread(ident.chat_id,s,user)
+            assert await saver.aget_tuple(cfg)
+            user=await s.get(db.User,ident.user_id)
             async with hold_chat(ident):
                 task=asyncio.create_task(delete_thread(ident.chat_id,s,user))
                 await asyncio.sleep(0.1)
@@ -30,6 +38,12 @@ async def test():
             await task
             assert await saver.aget_tuple(cfg) is None
             assert await store.aget(ns,"k")
+            from app.config import config
+            from app.agents.new_chat.memory_store import guard_space_memory
+            with patch.object(config,"LONG_TERM_MEMORY_ENABLED",False):
+                with pytest.raises(HTTPException) as denied:
+                    await guard_space_memory(ident.search_space_id)
+                assert denied.value.status_code==409
             await delete_search_space(ident.search_space_id,s,await s.get(db.User,ident.user_id))
             assert not await store.asearch(ns[:2])
             assert await store.aget(keep,"k")
