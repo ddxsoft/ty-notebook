@@ -106,26 +106,30 @@ def test_save_and_retry_during_outage(live_stack):
     assert search.status_code == 200, search.text
     assert search.json()["total"] >= 1
 
-    # A queued operation gets an explicit terminal failure, never a fake queued row.
-    unavailable = live_stack.submit_translation()
-    assert unavailable.status_code == 503, unavailable.text
+    # A queued operation keeps a persisted acknowledgement pending confirmation
+    # instead of pretending the delivery already succeeded.
+    accepted = live_stack.submit_translation()
+    assert accepted.status_code == 200, accepted.text
+    pending = accepted.json()
+    assert pending["status"] == "queued"
+    assert pending["celery_task_id"]
+    assert pending["error_message"] == "Dispatch confirmation pending"
+    assert "redis://" not in accepted.text
     jobs = live_stack.list_jobs()
     assert len(jobs) == 1
-    failed = jobs[0]
-    assert failed["status"] == "failed"
-    assert failed["celery_task_id"]
-    assert failed["error_message"] == "Could not enqueue translation job"
-    assert "redis://" not in unavailable.text
+    assert jobs[0]["status"] == "queued"
+    assert jobs[0]["celery_task_id"] == pending["celery_task_id"]
     with closing(sqlite3.connect(live_stack.db_path)) as connection:
-        queued_without_receipt = int(
+        unacked = int(
             connection.execute(
                 "SELECT count(*) FROM translation_jobs "
                 "WHERE status='queued' AND (celery_task_id IS NULL OR celery_task_id='')"
             ).fetchone()[0]
         )
-        assert queued_without_receipt == 0
+        assert unacked == 0
 
-    # Restore Redis on the same port and retry; only the new job executes.
+    # Restore Redis on the same port: the unconfirmed delivery is not duplicated
+    # into a second paid job, and it stays visible for reconciliation.
     from tests.m4.live_stack import _start_redis, _stop, _wait_redis
 
     port = urlsplit(live_stack.broker_url).port
@@ -134,13 +138,11 @@ def test_save_and_retry_during_outage(live_stack):
     try:
         _wait_redis(port, replacement, live_stack.redis_log)
         client = redis.Redis(host="127.0.0.1", port=port)
-        retried = live_stack.submit_translation()
-        assert retried.status_code == 200, retried.text
-        retry_body = retried.json()
-        finished = live_stack.wait_job(retry_body["id"], timeout=45)
-        assert finished["status"] == "completed"
-        assert finished["celery_task_id"] == retry_body["celery_task_id"]
-        assert finished["completed_blocks"] == 1
+        duplicate = live_stack.submit_translation()
+        assert duplicate.status_code == 409, duplicate.text
+        assert duplicate.json()["detail"]["job_id"] == jobs[0]["id"]
+        assert live_stack.provider_requests == []
+        assert live_stack.translation_count() == 0
         with closing(sqlite3.connect(live_stack.db_path)) as connection:
             states = [
                 row[0]
@@ -148,8 +150,7 @@ def test_save_and_retry_during_outage(live_stack):
                     "SELECT status FROM translation_jobs ORDER BY id"
                 ).fetchall()
             ]
-        assert states == ["failed", "completed"]
-        assert len(live_stack.provider_requests) == 1
+        assert states == ["queued"]
         client.shutdown(nosave=True)
     finally:
         _stop(replacement)

@@ -49,10 +49,26 @@ jobs:
 
   server:
     name: server postgres contracts
-    runs-on: windows-latest
-    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       M1_TEST_PROFILE: server
+      PGPASSWORD: postgres
+      V050_TEST_PG_SERVER_VERSION: "5432"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,28 +77,82 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Install locked dependencies
         run: uv sync --locked --group dev
-      - name: Run server database tests in a one-shot instance
-        shell: pwsh
+      - name: Provision one-shot roles and databases
         run: |
-          $backend = (Resolve-Path .venv/Scripts/python.exe).Path
-          $root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
-          New-Item -ItemType Directory -Path $root | Out-Null
-          $job = @(
-            'run','--no-project','--python','3.12','--with','pixeltable-pgserver==0.7.2',
-            'python','tests/baseline_v050/pg_job.py',
-            '--backend-python',$backend,
-            '--work-root',$root
-          )
-          uv @job -- tests/m1/test_server.py -q -ra -k 'not missing_extension'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv @job --without-vector -- tests/m1/test_server.py -q -ra -k 'missing_extension'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv @job -- tests/m1/test_contract.py -q -ra
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv @job -- tests/m2/test_server.py -q -ra
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv @job -- tests/m3/test_server.py -q -ra
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          set -euo pipefail
+          provision() {
+            role="$1"; instance="$2"; suffix="$3"; with_vector="$4"
+            psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+              -c "CREATE ROLE $role LOGIN PASSWORD 'v050pass'"
+            for kind in mig orm start; do
+              db="v050_${kind}_${suffix}"
+              psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+                -c "CREATE DATABASE $db OWNER $role"
+              psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+                -c "ALTER DATABASE $db SET v050.instance_id = '$instance'"
+              psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+                -c "ALTER DATABASE $db SET v050.role_marker = '$role'"
+              if [ "$with_vector" = "1" ]; then
+                psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+                  -d "$db" -c "CREATE EXTENSION vector"
+              fi
+            done
+          }
+          provision v050_role_a1b2c3d4 v050-instance-0000000000000001 a1b2c3d4 1
+          provision v050_role_b2c3d4e5 v050-instance-0000000000000002 b2c3d4e5 1
+          provision v050_role_c3d4e5f6 v050-instance-0000000000000003 c3d4e5f6 1
+          provision v050_role_d4e5f607 v050-instance-0000000000000004 d4e5f607 1
+          provision v050_role_e5f60718 v050-instance-0000000000000005 e5f60718 0
+      - name: M1 server database contracts
+        env:
+          V050_TEST_PG_INSTANCE_ID: v050-instance-0000000000000001
+          V050_TEST_PG_EXPECTED_ROLE: v050_role_a1b2c3d4
+          V050_TEST_PG_URL: postgresql+asyncpg://v050_role_a1b2c3d4:v050pass@127.0.0.1:5432/v050_mig_a1b2c3d4
+          V050_TEST_PG_ORM_URL: postgresql+asyncpg://v050_role_a1b2c3d4:v050pass@127.0.0.1:5432/v050_orm_a1b2c3d4
+          V050_TEST_PG_STARTUP_URL: postgresql+asyncpg://v050_role_a1b2c3d4:v050pass@127.0.0.1:5432/v050_start_a1b2c3d4
+          V050_TEST_PG_EXPECTED_DATABASE: v050_mig_a1b2c3d4
+          V050_TEST_PG_HAS_VECTOR: "1"
+        run: uv run --locked pytest -q tests/m1/test_server.py -ra -k 'not missing_extension'
+      - name: M1 shared contract matrix
+        env:
+          V050_TEST_PG_INSTANCE_ID: v050-instance-0000000000000002
+          V050_TEST_PG_EXPECTED_ROLE: v050_role_b2c3d4e5
+          V050_TEST_PG_URL: postgresql+asyncpg://v050_role_b2c3d4e5:v050pass@127.0.0.1:5432/v050_mig_b2c3d4e5
+          V050_TEST_PG_ORM_URL: postgresql+asyncpg://v050_role_b2c3d4e5:v050pass@127.0.0.1:5432/v050_orm_b2c3d4e5
+          V050_TEST_PG_STARTUP_URL: postgresql+asyncpg://v050_role_b2c3d4e5:v050pass@127.0.0.1:5432/v050_start_b2c3d4e5
+          V050_TEST_PG_EXPECTED_DATABASE: v050_mig_b2c3d4e5
+          V050_TEST_PG_HAS_VECTOR: "1"
+        run: uv run --locked pytest -q tests/m1/test_contract.py -ra
+      - name: M2 server chat and memory contracts
+        env:
+          V050_TEST_PG_INSTANCE_ID: v050-instance-0000000000000003
+          V050_TEST_PG_EXPECTED_ROLE: v050_role_c3d4e5f6
+          V050_TEST_PG_URL: postgresql+asyncpg://v050_role_c3d4e5f6:v050pass@127.0.0.1:5432/v050_mig_c3d4e5f6
+          V050_TEST_PG_ORM_URL: postgresql+asyncpg://v050_role_c3d4e5f6:v050pass@127.0.0.1:5432/v050_orm_c3d4e5f6
+          V050_TEST_PG_STARTUP_URL: postgresql+asyncpg://v050_role_c3d4e5f6:v050pass@127.0.0.1:5432/v050_start_c3d4e5f6
+          V050_TEST_PG_EXPECTED_DATABASE: v050_mig_c3d4e5f6
+          V050_TEST_PG_HAS_VECTOR: "1"
+        run: uv run --locked pytest -q tests/m2/test_server.py -ra
+      - name: M3 server search and vector contracts
+        env:
+          V050_TEST_PG_INSTANCE_ID: v050-instance-0000000000000004
+          V050_TEST_PG_EXPECTED_ROLE: v050_role_d4e5f607
+          V050_TEST_PG_URL: postgresql+asyncpg://v050_role_d4e5f607:v050pass@127.0.0.1:5432/v050_mig_d4e5f607
+          V050_TEST_PG_ORM_URL: postgresql+asyncpg://v050_role_d4e5f607:v050pass@127.0.0.1:5432/v050_orm_d4e5f607
+          V050_TEST_PG_STARTUP_URL: postgresql+asyncpg://v050_role_d4e5f607:v050pass@127.0.0.1:5432/v050_start_d4e5f607
+          V050_TEST_PG_EXPECTED_DATABASE: v050_mig_d4e5f607
+          V050_TEST_PG_HAS_VECTOR: "1"
+        run: uv run --locked pytest -q tests/m3/test_server.py -ra
+      - name: Verify the missing-extension refusal
+        env:
+          V050_TEST_PG_INSTANCE_ID: v050-instance-0000000000000005
+          V050_TEST_PG_EXPECTED_ROLE: v050_role_e5f60718
+          V050_TEST_PG_URL: postgresql+asyncpg://v050_role_e5f60718:v050pass@127.0.0.1:5432/v050_mig_e5f60718
+          V050_TEST_PG_ORM_URL: postgresql+asyncpg://v050_role_e5f60718:v050pass@127.0.0.1:5432/v050_orm_e5f60718
+          V050_TEST_PG_STARTUP_URL: postgresql+asyncpg://v050_role_e5f60718:v050pass@127.0.0.1:5432/v050_start_e5f60718
+          V050_TEST_PG_EXPECTED_DATABASE: v050_mig_e5f60718
+          V050_TEST_PG_HAS_VECTOR: "0"
+        run: uv run --locked pytest -q tests/m1/test_server.py -ra -k missing_extension
 
   m4-local:
     name: M4 Local real Redis worker and outage contracts
