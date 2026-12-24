@@ -68,4 +68,30 @@ describe("PodcastsPanel authenticated audio playback", () => {
         unmount()
         expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:podcast-audio-1")
     })
+
+    it("surfaces a stuck placeholder as 待核对 instead of an endless 处理中", async () => {
+        const stale = new Date(Date.now() - 45 * 60_000).toISOString()
+        getPodcastsMock.mockResolvedValue([
+            {
+                id: 2,
+                title: "卡住的播客",
+                file_location: "",
+                search_space_id: 1,
+                created_at: stale,
+            },
+            {
+                id: 3,
+                title: "刚提交的播客",
+                file_location: "",
+                search_space_id: 1,
+                created_at: new Date().toISOString(),
+            },
+        ])
+
+        render(<PodcastsPanel searchSpaceId={1} />)
+
+        expect(await screen.findByText("待核对")).toBeTruthy()
+        expect(await screen.findByText("生成结果未能确认，可刷新状态或在对话中重新生成。")).toBeTruthy()
+        expect(screen.getAllByText("处理中").length).toBeGreaterThan(0)
+    })
 })

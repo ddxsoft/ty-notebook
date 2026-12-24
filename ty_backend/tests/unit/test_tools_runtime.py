@@ -140,4 +140,13 @@ async def test_generate_podcast_reads_search_space_from_runtime():
         },
         task_id=task_id,
     )
-    mock_record.assert_called_once_with("instance-123", task_id, 123)
+    mock_record.assert_called_once_with(
+        "instance-123",
+        task_id,
+        123,
+        payload={
+            "source_content": "Detailed notes content",
+            "podcast_title": "Weekly Review",
+            "user_prompt": None,
+        },
+    )

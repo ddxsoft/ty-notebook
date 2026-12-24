@@ -11,6 +11,7 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { podcastRowRecovery } from "@/lib/task-recovery"
 import {
     deletePodcast,
     fetchPodcastAudioBlob,
@@ -148,10 +149,29 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
     const totalCount = podcasts.length
     const readyCount = podcasts.filter((podcast) => podcast.file_location).length
     const processingCount = totalCount - readyCount
+    const podcastViews = React.useMemo(
+        () =>
+            new Map(
+                podcasts.map((podcast) => [
+                    podcast.id,
+                    podcastRowRecovery({
+                        hasAudio: Boolean(podcast.file_location),
+                        createdAt: podcast.created_at,
+                    }),
+                ]),
+            ),
+        [podcasts],
+    )
+    const activeView = activePodcast
+        ? podcastViews.get(activePodcast.id) ?? null
+        : null
+    const pollingCount = podcasts.filter(
+        (podcast) => podcastViews.get(podcast.id)?.shouldPoll,
+    ).length
 
     // Automatically poll while any podcast is still being generated in background.
     React.useEffect(() => {
-        if (!searchSpaceId || processingCount <= 0) return
+        if (!searchSpaceId || pollingCount <= 0) return
         const timer = window.setInterval(() => {
             if (
                 typeof document === "undefined" ||
@@ -161,7 +181,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
             }
         }, 4000)
         return () => window.clearInterval(timer)
-    }, [fetchPodcasts, processingCount, searchSpaceId])
+    }, [fetchPodcasts, pollingCount, searchSpaceId])
 
     const handleDelete = async (podcastId: number) => {
         const target = podcasts.find((podcast) => podcast.id === podcastId)
@@ -282,7 +302,10 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                             <div className="space-y-3">
                                 {podcasts.map((podcast) => {
                                     const isActive = podcast.id === activePodcastId
-                                    const isReady = Boolean(podcast.file_location)
+                                    const view = podcastViews.get(podcast.id)
+                                    const isReady = view?.state === "completed"
+                                    const needsReconcile =
+                                        view?.state === "pending_reconcile"
                                     return (
                                         <button
                                             key={podcast.id}
@@ -296,6 +319,8 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                                             <span className="flex h-10 w-10 items-center justify-center rounded-2xl border border-border/70 bg-background/80">
                                                 {isReady ? (
                                                     <Headphones className="h-4 w-4" />
+                                                ) : needsReconcile ? (
+                                                    <AlertTriangle className="h-4 w-4 text-destructive" />
                                                 ) : (
                                                     <Loader2 className="h-4 w-4 animate-spin text-primary" />
                                                 )}
@@ -309,9 +334,15 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                                                         "rounded-full px-2 py-0.5",
                                                         isReady
                                                             ? "bg-primary/10 text-primary"
+                                                            : needsReconcile
+                                                              ? "bg-destructive/10 text-destructive"
                                                             : "bg-muted/60"
                                                     )}>
-                                                        {isReady ? "可播放" : "处理中"}
+                                                        {isReady
+                                                            ? "可播放"
+                                                            : needsReconcile
+                                                              ? "待核对"
+                                                              : "处理中"}
                                                     </span>
                                                     <span>
                                                         {new Date(podcast.created_at).toLocaleDateString()}
@@ -402,10 +433,29 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                                     </div>
                                 </>
                             ) : (
-                                <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-dashed border-primary/30 bg-primary/5 p-4 text-xs text-muted-foreground">
-                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-                                    <span>正在后台合成播客音频，页面每 4 秒自动刷新，完成后即可播放。</span>
-                                </div>
+                                <>
+                                    {activeView?.state === "pending_reconcile" ? (
+                                        <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-dashed border-destructive/30 bg-destructive/5 p-4 text-xs text-muted-foreground">
+                                            <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+                                            <span>生成结果未能确认，可刷新状态或在对话中重新生成。</span>
+                                        </div>
+                                    ) : (
+                                        <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-dashed border-primary/30 bg-primary/5 p-4 text-xs text-muted-foreground">
+                                            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+                                            <span>正在后台合成播客音频，页面每 4 秒自动刷新，完成后即可播放。</span>
+                                        </div>
+                                    )}
+                                    <div className="mt-4">
+                                        <Button
+                                            variant="outline"
+                                            className="gap-2 rounded-full"
+                                            onClick={() => void fetchPodcasts(false)}
+                                        >
+                                            <RefreshCw className="h-4 w-4" />
+                                            刷新状态
+                                        </Button>
+                                    </div>
+                                </>
                             )}
                         </>
                     ) : (

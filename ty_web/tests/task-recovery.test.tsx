@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest"
 
 import {
+    PODCAST_STALE_MS,
+    READER_PARSE_STALE_MS,
     RECONCILE_WINDOW_MS,
     classifyTaskRecovery,
+    podcastRowRecovery,
+    readerParseRecovery,
     resumeIncomplete,
     shouldPollTaskRecovery,
 } from "@/lib/task-recovery"
@@ -84,5 +88,77 @@ describe("task recovery state", () => {
             errorMessage: "导出队列不可用，暂存文件保留，可重试",
         })
         expect(refreshed).toMatchObject({ state: "retryable", retryable: true })
+    })
+
+    it("honours an explicit stale window for long-running background work", () => {
+        const now = 2_000_000
+        const tenMinutesAgo = now - 10 * 60_000
+
+        expect(
+            classifyTaskRecovery({
+                status: "parsing",
+                executionId: null,
+                createdAt: tenMinutesAgo,
+                now,
+                windowMs: 30 * 60_000,
+            }),
+        ).toMatchObject({ state: "processing", shouldPoll: true })
+        expect(
+            classifyTaskRecovery({
+                status: "parsing",
+                executionId: null,
+                createdAt: tenMinutesAgo,
+                now,
+            }),
+        ).toMatchObject({ state: "pending_reconcile", label: "待核对" })
+        expect(
+            classifyTaskRecovery({
+                status: "parsing",
+                executionId: null,
+                createdAt: now - 31 * 60_000,
+                now,
+                windowMs: 30 * 60_000,
+            }),
+        ).toMatchObject({ state: "pending_reconcile" })
+    })
+
+    it("flags a podcast placeholder that outlived the occupancy window", () => {
+        const now = 2_000_000
+
+        expect(
+            podcastRowRecovery({
+                hasAudio: false,
+                createdAt: now - 5 * 60_000,
+                now,
+            }),
+        ).toMatchObject({ state: "processing", shouldPoll: true })
+        expect(
+            podcastRowRecovery({
+                hasAudio: false,
+                createdAt: now - PODCAST_STALE_MS - 1,
+                now,
+            }),
+        ).toMatchObject({ state: "pending_reconcile", label: "待核对", shouldPoll: false })
+        expect(podcastRowRecovery({ hasAudio: true, now })).toMatchObject({
+            state: "completed",
+        })
+    })
+
+    it("keeps a long reader parse polling and reconciles it only after the reader window", () => {
+        const now = 2_000_000
+
+        expect(
+            readerParseRecovery({ status: "parsing", createdAt: now - 10 * 60_000, now }),
+        ).toMatchObject({ state: "processing", shouldPoll: true })
+        expect(
+            readerParseRecovery({
+                status: "parsing",
+                createdAt: now - READER_PARSE_STALE_MS - 1,
+                now,
+            }),
+        ).toMatchObject({ state: "pending_reconcile", label: "待核对" })
+        expect(
+            readerParseRecovery({ status: "failed", createdAt: now, now }),
+        ).toMatchObject({ state: "failed", terminal: true })
     })
 })

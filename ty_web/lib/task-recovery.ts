@@ -14,6 +14,8 @@ export interface TaskRecoveryInput {
     now?: number
     errorMessage?: string | null
     retryable?: boolean
+    /** Override the reconcile window for work that legitimately runs for minutes. */
+    windowMs?: number
 }
 
 export interface TaskRecoveryView {
@@ -26,6 +28,19 @@ export interface TaskRecoveryView {
 }
 
 export const RECONCILE_WINDOW_MS = 60_000
+export const PODCAST_STALE_MS = 30 * 60_000
+export const READER_PARSE_STALE_MS = 15 * 60_000
+
+const IN_FLIGHT_STATUSES = [
+    "queued",
+    "running",
+    "processing",
+    "pending",
+    "started",
+    "parsing",
+    "dispatched",
+    "staged",
+]
 
 function ageMs(createdAt: string | number | null | undefined, now: number): number {
     if (createdAt == null) return 0
@@ -74,16 +89,12 @@ export function classifyTaskRecovery(
             visible: true,
         }
     }
-    if (["queued", "running", "processing", "pending", "started"].includes(status)) {
-        const missingReceipt =
-            !input.executionId ||
-            input.hasReceipt === false ||
-            (status === "queued" && input.hasReceipt === undefined
-                ? false
-                : false)
+    if (IN_FLIGHT_STATUSES.includes(status)) {
+        const missingReceipt = !input.executionId || input.hasReceipt === false
+        const windowMs = input.windowMs ?? RECONCILE_WINDOW_MS
         if (
             missingReceipt &&
-            ageMs(input.createdAt, input.now ?? Date.now()) >= RECONCILE_WINDOW_MS
+            ageMs(input.createdAt, input.now ?? Date.now()) >= windowMs
         ) {
             return {
                 state: "pending_reconcile",
@@ -116,6 +127,44 @@ export function classifyTaskRecovery(
 
 export function shouldPollTaskRecovery(input: TaskRecoveryInput): boolean {
     return classifyTaskRecovery(input).shouldPoll
+}
+
+/**
+ * Podcast rows carry no task id: the worker creates a placeholder row and the
+ * audio path marks it complete. A placeholder older than the occupancy TTL
+ * cannot still be generating, so it is surfaced for reconciliation instead of
+ * spinning forever.
+ */
+export function podcastRowRecovery(input: {
+    hasAudio: boolean
+    createdAt?: string | number | null
+    now?: number
+}): TaskRecoveryView {
+    if (input.hasAudio) {
+        return classifyTaskRecovery({ status: "completed" })
+    }
+    return classifyTaskRecovery({
+        status: "processing",
+        executionId: null,
+        createdAt: input.createdAt,
+        now: input.now,
+        windowMs: PODCAST_STALE_MS,
+    })
+}
+
+/** Reader items poll on parse_status only; a stuck parse needs the same gate. */
+export function readerParseRecovery(input: {
+    status: string
+    createdAt?: string | number | null
+    now?: number
+}): TaskRecoveryView {
+    return classifyTaskRecovery({
+        status: input.status,
+        executionId: null,
+        createdAt: input.createdAt,
+        now: input.now,
+        windowMs: READER_PARSE_STALE_MS,
+    })
 }
 
 /** Run only IDs not already completed; callers keep durable completed IDs. */

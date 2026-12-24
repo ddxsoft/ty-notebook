@@ -53,6 +53,7 @@ import {
     type BookSourceDraftInput,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { readerParseRecovery } from "@/lib/task-recovery"
 
 type FontSize = ReaderFontSize
 type SaveState = "idle" | "pending" | "saving" | "saved" | "error"
@@ -220,6 +221,17 @@ export function ReaderShell({
             (item.parse_status === "pending" ||
                 item.parse_status === "parsing"),
     )
+    const parseView = React.useMemo(
+        () =>
+            item
+                ? readerParseRecovery({
+                      status: item.parse_status,
+                      createdAt: item.updated_at ?? item.created_at,
+                  })
+                : null,
+        [item],
+    )
+    const itemNeedsPolling = itemParsing && (parseView?.shouldPoll ?? true)
     const itemFormat = item?.format ?? ""
     const effectiveMode: ReaderViewMode = translationReady
         ? viewMode
@@ -353,7 +365,7 @@ export function ReaderShell({
     }, [itemId, reloadToken])
 
     React.useEffect(() => {
-        if (!itemId || !itemParsing) {
+        if (!itemId || !itemNeedsPolling) {
             return
         }
         let cancelled = false
@@ -382,7 +394,7 @@ export function ReaderShell({
             cancelled = true
             window.clearInterval(timer)
         }
-    }, [itemId, itemParsing])
+    }, [itemId, itemNeedsPolling])
 
     React.useEffect(() => {
         if (!itemId || !itemReady) {
@@ -1349,11 +1361,14 @@ export function ReaderShell({
 
     if (item.parse_status !== "ready") {
         const failed = item.parse_status === "failed"
+        const stalled = !failed && parseView?.state === "pending_reconcile"
         return (
             <ReaderStateCard
-                tone={failed ? "error" : "default"}
+                tone={failed || stalled ? "error" : "default"}
                 icon={
                     failed ? (
+                        <AlertTriangle className="h-7 w-7" />
+                    ) : stalled ? (
                         <AlertTriangle className="h-7 w-7" />
                     ) : (
                         <Loader2 className="h-7 w-7 animate-spin text-primary" />
@@ -1362,16 +1377,20 @@ export function ReaderShell({
                 title={
                     failed
                         ? `《${item.title}》解析失败`
+                        : stalled
+                          ? `《${item.title}》解析状态待核对`
                         : `《${item.title}》正在后台解析`
                 }
                 description={
                     failed
                         ? item.parse_error ||
                           "没有成功生成章节目录与正文，请返回书库重试。"
+                        : stalled
+                          ? "长时间没有收到解析结果。返回书库重新打开该书会重新排队解析。"
                         : "大书正在拆章、保留公式与表格。此页面每 1.5 秒自动刷新，就绪后直接进入阅读。"
                 }
             >
-                {failed ? (
+                {failed || stalled ? (
                     <Button
                         type="button"
                         variant="outline"
