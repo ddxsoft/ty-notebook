@@ -150,10 +150,14 @@ async def apply_if_current(
     space_id: int,
     expected_generation: str,
     body: str,
+    *,
+    metadata: dict | None = None,
 ) -> bool:
     """Apply parsed content only when ID, space and generation are all current."""
     if not expected_generation:
         return False
+    from app.utils.document_converters import generate_content_hash
+
     body = body or ""
     result = await session.execute(
         update(Document)
@@ -167,6 +171,7 @@ async def apply_if_current(
         )
         .values(
             content=body[:512],
+            content_hash=generate_content_hash(body, space_id),
             updated_at=datetime.now(UTC),
             content_needs_reindexing=False,
             blocknote_document=null(),
@@ -186,6 +191,9 @@ async def apply_if_current(
     document = await session.get(Document, document_id)
     if document is None:
         return False
+    if metadata is not None:
+        document.document_metadata = {**(document.document_metadata or {}), **metadata}
+    mark_local_content(document, "generated")
     from app.infrastructure.database.local_search import sync_projection
 
     await sync_projection(session, document, body)
@@ -217,7 +225,17 @@ async def persist_local_import(
             raise StaleLocalImportError(
                 f"document {existing.id} changed before import completed"
             )
-        if existing.content_hash == content_hash:
+        # Older imports may still have the hash of a previous revision.
+        if (
+            existing.content_hash == content_hash
+            and await session.scalar(
+                text(
+                    "SELECT body FROM documents_fts_content_map WHERE document_id=:id"
+                ),
+                {"id": existing.id},
+            )
+            == body
+        ):
             if existing.content_needs_reindexing:
                 existing.content_needs_reindexing = False
                 await session.commit()
@@ -225,7 +243,12 @@ async def persist_local_import(
         # A first upload has no captured generation. Never promote it to
         # an update of a source created while the parser was running.
         if not expected_generation or not await apply_if_current(
-            session, existing.id, search_space_id, expected_generation, body
+            session,
+            existing.id,
+            search_space_id,
+            expected_generation,
+            body,
+            metadata=metadata,
         ):
             raise StaleLocalImportError("Local import target changed")
         await session.commit()

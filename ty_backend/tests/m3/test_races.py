@@ -246,6 +246,25 @@ async def main():
                 assert current.blocknote_document is not None
                 assert current.document_metadata.get("_local_content_source") == "generated"
 
+            # Returning to the initial file must not be mistaken for a duplicate.
+            from app.utils.document_converters import generate_content_hash
+            async with db.async_session_maker() as session:
+                assert (await session.get(db.Document, doc_id)).content_hash == generate_content_hash(updated_body.decode(), space_id)
+            previous_ids = None
+            for expected in (original, original):
+                await upload("离线导入.md", expected)
+                args, kwargs = dispatch_calls[-1]
+                await _process_file_upload(*args, **kwargs)
+                async with db.async_session_maker() as session:
+                    restored = await session.get(db.Document, doc_id)
+                    assert restored.content == original.decode()
+                    assert restored.content_hash == generate_content_hash(original.decode(), space_id)
+                    assert not await KnowledgeBaseService(session).search_documents("修订尾段", space_id)
+                    ids = list(await session.scalars(select(db.Chunk.id).where(db.Chunk.document_id == doc_id)))
+                    if previous_ids is not None:
+                        assert ids == previous_ids
+                    previous_ids = ids
+
             # Batch result is per item: one queued, one retryable, neither aborts the other.
             fail_names.add("失败项.md")
             batch = await client.post(
