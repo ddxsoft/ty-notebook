@@ -70,7 +70,6 @@ async def _process_file_upload(
 
     async with task_session() as session, AsyncExitStack() as stack:
         if config.is_local:
-            from app.bootstrap import bootstrap, current_settings
             from app.db import Permission
             from app.services.local_document_write import (
                 claim_local_import,
@@ -85,6 +84,11 @@ async def _process_file_upload(
                 )
             if await current_instance_id(session) != instance_id:
                 raise RuntimeError("Local import message belongs to another instance")
+            from app.infrastructure.tasks.namespace import runtime_task_namespace
+
+            namespace = runtime_task_namespace()
+            if namespace.instance_id != instance_id:
+                raise RuntimeError("Local import message namespace differs")
             await validate_local_import_actor(
                 session, user_id, search_space_id, Permission.DOCUMENTS_CREATE.value
             )
@@ -110,11 +114,16 @@ async def _process_file_upload(
                 or job["expected_generation"] != expected_generation
             ):
                 raise RuntimeError("Local import job ownership or version changed")
-            settings = current_settings() or bootstrap()
-            if settings.database_path is None:
-                raise RuntimeError("Local import target is missing")
-            staged = (settings.database_path.parent / job["staged_path"]).resolve()
-            if Path(file_path).resolve() != staged:
+            root = namespace.file_root
+            stage_root = (root / "imports").resolve()
+            staged = (root / job["staged_path"]).resolve()
+            supplied = Path(file_path)
+            if not supplied.is_absolute():
+                supplied = root / supplied
+            if (
+                not staged.is_relative_to(stage_root)
+                or supplied.resolve() != staged
+            ):
                 raise RuntimeError("Local import path does not match its staged record")
             if not await stack.enter_async_context(
                 claim_local_import(session, request_id, instance_id)

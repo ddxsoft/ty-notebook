@@ -5,7 +5,6 @@ def test_local_asgi_search_import_restart_and_maintenance(probe) -> None:
     probe(
         r"""
 import asyncio
-from celery.app.task import Task
 from sqlalchemy import select, text
 
 import httpx
@@ -13,14 +12,23 @@ from app import db
 from app.app import app
 from app.bootstrap import bootstrap
 from app.agents.new_chat.tools.knowledge_base import search_knowledge_base_async
+from app.infrastructure.tasks.dispatcher import get_task_dispatcher
 from app.infrastructure.database import search_index
 from app.services.knowledge_base_service import KnowledgeBaseService
 from app.tasks.celery_tasks.document_tasks import _process_file_upload
 
 queued = []
-def scheduler(self, *args, **kwargs):
-    queued.append((args, kwargs))
-Task.delay = scheduler
+class RecordingDispatcher:
+    async def submit(self, name, args, kwargs, *, task_id):
+        queued.append((args, kwargs))
+        return task_id
+    async def revoke(self, task_id, *, terminate=False):
+        return None
+    async def state(self, task_id):
+        raise AssertionError("not used")
+
+dispatcher = RecordingDispatcher()
+app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
 
 EMAIL = "m3-e2e@example.com"
 PASSWORD = "e2e-password-123"

@@ -108,13 +108,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from celery.app.task import Task
 from sqlalchemy import select, text
 
 from seed_data import seed
 from app import db
 from app.app import app
 from app.bootstrap import bootstrap
+from app.infrastructure.tasks.dispatcher import DispatchUnavailable, get_task_dispatcher
 from app.services.knowledge_base_service import KnowledgeBaseService
 from app.tasks.celery_tasks.blocknote_migration_tasks import _populate_blocknote_for_documents
 from app.tasks.celery_tasks.document_tasks import _process_file_upload
@@ -124,12 +124,19 @@ from app.users import get_jwt_strategy
 dispatch_calls = []
 fail_names = set()
 
-def scheduler(self, *args, **kwargs):
-    if args[1] in fail_names or "*" in fail_names:
-        raise RuntimeError("synthetic broker outage")
-    dispatch_calls.append((args, kwargs))
+class RecordingDispatcher:
+    async def submit(self, name, args, kwargs, *, task_id):
+        if "*" in fail_names or (len(args) > 1 and args[1] in fail_names):
+            raise DispatchUnavailable("Task execution service is unavailable")
+        dispatch_calls.append((args, kwargs))
+        return task_id
+    async def revoke(self, task_id, *, terminate=False):
+        return None
+    async def state(self, task_id):
+        raise AssertionError("not used")
 
-Task.delay = scheduler
+dispatcher = RecordingDispatcher()
+app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
 
 async def main():
     settings = bootstrap()

@@ -144,7 +144,8 @@ def _book(
     )
 
 
-def _reader_app(session, user=None):
+def _reader_app(session, user=None, dispatcher=None):
+    from app.infrastructure.tasks.dispatcher import get_task_dispatcher
     from app.routes.reader_routes import reader_router
 
     app = FastAPI()
@@ -153,6 +154,8 @@ def _reader_app(session, user=None):
     app.dependency_overrides[current_active_user] = lambda: user or SimpleNamespace(
         id=USER_1
     )
+    if dispatcher is not None:
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
     return app
 
 
@@ -395,9 +398,12 @@ async def test_open_zenkb_rejects_out_of_scope_collection(monkeypatch):
     parse.assert_not_awaited()
 
 
-async def test_import_file_validates_extension_size_sync_and_async(monkeypatch):
+async def test_import_file_validates_extension_size_sync_and_async(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(config, "READER_MAX_UPLOAD_MB", 1)
     monkeypatch.setattr(config, "READER_ASYNC_PARSE_THRESHOLD_BYTES", 100_000)
+    monkeypatch.setattr(config, "APP_PROFILE", "local")
     app = _reader_app(FakeSession())
 
     bad = await _request(
@@ -441,11 +447,20 @@ async def test_import_file_validates_extension_size_sync_and_async(monkeypatch):
         assert response.json()["parse_status"] == "ready"
         assert any(isinstance(obj, ReaderItem) for obj in session.objects)
 
-    delay = MagicMock()
-    monkeypatch.setattr("app.routes.reader_routes.parse_reader_item_task.delay", delay)
+    monkeypatch.setattr(
+        "app.infrastructure.tasks.namespace.runtime_task_namespace",
+        lambda: SimpleNamespace(file_root=tmp_path, instance_id="unit-local"),
+    )
+    monkeypatch.setattr(
+        "app.services.local_document_write.current_instance_id",
+        AsyncMock(return_value="unit-local"),
+    )
+    dispatcher = SimpleNamespace(
+        submit=AsyncMock(return_value="unit-task-id"), revoke=AsyncMock()
+    )
     large_session = FakeSession(results=[_Result(scalars=[None])])
     large = await _request(
-        _reader_app(large_session),
+        _reader_app(large_session, dispatcher=dispatcher),
         "POST",
         "/api/v1/reader/import/file",
         files={"file": ("large.pdf", b"x" * 100_001, "application/pdf")},
@@ -453,11 +468,17 @@ async def test_import_file_validates_extension_size_sync_and_async(monkeypatch):
     )
     assert large.status_code == 200, large.text
     assert large.json()["parse_status"] == "parsing"
-    delay.assert_called_once()
-    task_args = delay.call_args.args
+    dispatcher.submit.assert_awaited_once()
+    name, task_args, task_kwargs = dispatcher.submit.await_args.args
+    task_id = dispatcher.submit.await_args.kwargs["task_id"]
+    assert name == "parse_reader_item_task"
     assert task_args[0] == large.json()["item_id"]
     assert task_args[2] == "pdf"
-    temp_path = Path(task_args[1])
+    assert task_args[1].startswith("reader-imports/")
+    assert task_kwargs["instance_id"] == "unit-local"
+    assert task_kwargs["request_id"]
+    assert task_id
+    temp_path = tmp_path / task_args[1]
     assert temp_path.exists()
     temp_path.unlink(missing_ok=True)
 
@@ -810,10 +831,13 @@ async def test_chapter_blocks_ignores_stale_content_hash_translation():
     assert response.json()["blocks"][0]["translation"] is None
 
 
-async def test_import_url_schedules_kb_indexing_when_requested():
+async def test_import_url_schedules_kb_indexing_when_requested(monkeypatch):
+    monkeypatch.setattr(config, "APP_PROFILE", "server")
     session = FakeSession(results=[_Result(scalars=[None])])
     parsed = _book(title="Web Article", format="html")
-    mock_delay = MagicMock()
+    dispatcher = SimpleNamespace(
+        submit=AsyncMock(return_value="index-task"), revoke=AsyncMock()
+    )
     with (
         patch(
             "app.routes.reader_routes._validate_public_http_url",
@@ -823,10 +847,9 @@ async def test_import_url_schedules_kb_indexing_when_requested():
             "app.routes.reader_routes.parse_web_article",
             new=AsyncMock(return_value=parsed),
         ),
-        patch("app.routes.reader_routes.process_file_upload_task.delay", mock_delay),
     ):
         response = await _request(
-            _reader_app(session),
+            _reader_app(session, dispatcher=dispatcher),
             "POST",
             "/api/v1/reader/import/url",
             json={
@@ -836,8 +859,13 @@ async def test_import_url_schedules_kb_indexing_when_requested():
             },
         )
     assert response.status_code == 200, response.text
-    mock_delay.assert_called_once()
-    queued_path = Path(mock_delay.call_args.args[0])
+    dispatcher.submit.assert_awaited_once()
+    name, task_args, task_kwargs = dispatcher.submit.await_args.args
+    task_id = dispatcher.submit.await_args.kwargs["task_id"]
+    assert name == "process_file_upload"
+    assert task_kwargs == {}
+    assert task_id
+    queued_path = Path(task_args[0])
     assert queued_path.exists()
     assert queued_path.suffix == ".md"
     queued_path.unlink(missing_ok=True)
@@ -980,6 +1008,7 @@ async def test_reader_celery_task_persists_success_failure_and_deletes_file(
 ):
     from app.tasks.celery_tasks import reader_tasks
 
+    monkeypatch.setattr(config, "APP_PROFILE", "server")
     success_path = tmp_path / "large.md"
     success_path.write_text("# Large\n\ncontent", encoding="utf-8")
     item = _item(id=88, title="Large Book", parse_status="parsing", parse_error="old")

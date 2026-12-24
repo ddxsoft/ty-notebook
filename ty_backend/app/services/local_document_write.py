@@ -166,32 +166,50 @@ async def finish_local_import_job(
     session: AsyncSession, request_id: str, instance_id: str
 ) -> bool:
     """Remove compensation state and staged bytes only after successful commit."""
-    from app.bootstrap import bootstrap, current_settings
+    from app.infrastructure.tasks.namespace import runtime_task_namespace
 
     owner = session.info["local_import_owner"]
     if owner["request"] != request_id or owner["instance"] != instance_id:
         raise StaleLocalImportError("Local import owner changed")
     stored = await session.scalar(
         text(
-            "DELETE FROM local_import_jobs WHERE "
-            + _OWNED_JOB
-            + " RETURNING staged_path"
+            "SELECT staged_path FROM local_import_jobs WHERE " + _OWNED_JOB
         ),
         owner,
     )
-    await session.commit()
     if stored is None:
+        await session.rollback()
         return False
-    settings = current_settings() or bootstrap()
-    if settings.database_path is not None:
-        root = (settings.database_path.parent / "imports").resolve()
-        candidate = Path(stored)
-        if not candidate.is_absolute():
-            candidate = settings.database_path.parent / candidate
-        candidate = candidate.resolve()
-        if candidate.is_relative_to(root):
+    namespace = runtime_task_namespace()
+    root = (namespace.file_root / "imports").resolve()
+    candidate = Path(stored)
+    if not candidate.is_absolute():
+        candidate = namespace.file_root / candidate
+    candidate = candidate.resolve()
+    cleanup_failed = not candidate.is_relative_to(root)
+    if not cleanup_failed:
+        try:
             candidate.unlink(missing_ok=True)
-    return True
+        except OSError:
+            cleanup_failed = True
+    if cleanup_failed:
+        # Leave the exact relative path in the isolated job table for an
+        # operator or later maintenance command to find and remove.
+        await session.execute(
+            text(
+                "UPDATE local_import_jobs SET status='cleanup_failed', "
+                "updated_at=:now WHERE " + _OWNED_JOB
+            ),
+            {**owner, "now": datetime.now(UTC).isoformat()},
+        )
+        await session.commit()
+        return False
+    deleted = await session.execute(
+        text("DELETE FROM local_import_jobs WHERE " + _OWNED_JOB),
+        owner,
+    )
+    await session.commit()
+    return bool(deleted.rowcount)
 
 
 async def apply_if_current(

@@ -11,6 +11,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import and_, func, or_, select
@@ -31,6 +32,7 @@ from app.db import (
     User,
     get_async_session,
 )
+from app.infrastructure.tasks.dispatcher import TaskDispatcher, get_task_dispatcher
 from app.schemas.reader import (
     ReaderBlockRead,
     ReaderChapterBlocksResponse,
@@ -72,8 +74,6 @@ from app.services.zenkb_client import (
     get_zenkb_client,
 )
 from app.services.zenkb_scope import resolve_space_zenkb_scope
-from app.tasks.celery_tasks.document_tasks import process_file_upload_task
-from app.tasks.celery_tasks.reader_tasks import parse_reader_item_task
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
@@ -1179,24 +1179,6 @@ async def save_reading_progress(
     return ReadingProgressRead.model_validate(progress)
 
 
-def _schedule_kb_indexing(
-    temp_path: str,
-    filename: str,
-    search_space_id: int,
-    user_id: Any,
-) -> None:
-    try:
-        suffix = Path(filename).suffix
-        descriptor, index_path = tempfile.mkstemp(suffix=suffix)
-        os.close(descriptor)
-        shutil.copyfile(temp_path, index_path)
-        process_file_upload_task.delay(
-            index_path, filename, search_space_id, str(user_id)
-        )
-    except Exception:
-        logger.exception("Unable to queue knowledge-base indexing for %s", filename)
-
-
 def _render_parsed_book_markdown(parsed: Any) -> str:
     sections: list[str] = []
     for chapter in getattr(parsed, "chapters", None) or []:
@@ -1211,14 +1193,7 @@ def _render_parsed_book_markdown(parsed: Any) -> str:
     return "\n\n".join(sections)
 
 
-def _schedule_markdown_kb_indexing(
-    markdown: str,
-    title: str,
-    search_space_id: int,
-    user_id: Any,
-) -> None:
-    if not markdown.strip():
-        return
+def _markdown_index_filename(title: str) -> str:
     safe_stem = (
         "".join(
             ch if ch.isalnum() or ch in ("-", "_", " ") else "_"
@@ -1226,19 +1201,79 @@ def _schedule_markdown_kb_indexing(
         ).strip()[:80]
         or "web_article"
     )
-    filename = f"{safe_stem}.md"
-    index_path: str | None = None
-    try:
-        descriptor, index_path = tempfile.mkstemp(suffix=".md")
-        os.close(descriptor)
-        Path(index_path).write_text(markdown, encoding="utf-8")
-        process_file_upload_task.delay(
-            index_path, filename, search_space_id, str(user_id)
+    return f"{safe_stem}.md"
+
+
+async def _record_reader_index_state(
+    session: AsyncSession, item: ReaderItem, result: dict
+) -> dict:
+    metadata = dict(item.item_metadata or {})
+    metadata["knowledge_index"] = {
+        "status": result.get("status"),
+        "request_id": result.get("request_id"),
+        "detail": result.get("detail"),
+    }
+    item.item_metadata = metadata
+    await session.commit()
+    return result
+
+
+async def _index_reader_content(
+    session: AsyncSession,
+    dispatcher: TaskDispatcher,
+    item: ReaderItem,
+    *,
+    filename: str,
+    content: bytes,
+    search_space_id: int,
+    user_id: Any,
+) -> dict:
+    if not content:
+        return {"filename": filename, "status": "skipped"}
+    if config.is_local:
+        from app.services.file_import_dispatch import queue_file_import
+
+        result = await queue_file_import(
+            session,
+            dispatcher,
+            filename=filename,
+            content=content,
+            search_space_id=search_space_id,
+            user_id=str(user_id),
         )
-    except Exception:
-        if index_path:
+    else:
+        await session.commit()
+        suffix = Path(filename).suffix or ".bin"
+        descriptor, index_path = tempfile.mkstemp(suffix=suffix)
+        os.close(descriptor)
+        Path(index_path).write_bytes(content)
+        delivery_id = str(uuid4())
+        try:
+            await dispatcher.submit(
+                "process_file_upload",
+                (index_path, filename, search_space_id, str(user_id)),
+                {},
+                task_id=delivery_id,
+            )
+        except Exception as exc:
             Path(index_path).unlink(missing_ok=True)
-        logger.exception("Unable to queue knowledge-base indexing for %s", filename)
+            logger.warning(
+                "Knowledge-base indexing could not be queued for %s (%s)",
+                filename,
+                type(exc).__name__,
+            )
+            result = {
+                "filename": filename,
+                "status": "retry",
+                "detail": "Task dispatch failed; retry is safe",
+            }
+        else:
+            result = {
+                "filename": filename,
+                "status": "accepted",
+                "task_id": delivery_id,
+            }
+    return await _record_reader_index_state(session, item, result)
 
 
 @router.post("/import/file", response_model=ReaderOpenResponse)
@@ -1248,6 +1283,7 @@ async def import_reader_file(
     also_index_to_kb: bool = Form(default=False),
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     await check_permission(
         session,
@@ -1295,7 +1331,15 @@ async def import_reader_file(
         }
         if existing is not None and existing.parse_status == "ready":
             if also_index_to_kb:
-                _schedule_kb_indexing(temp_path, filename, search_space_id, user.id)
+                await _index_reader_content(
+                    session,
+                    dispatcher,
+                    existing,
+                    filename=filename,
+                    content=Path(temp_path).read_bytes(),
+                    search_space_id=search_space_id,
+                    user_id=user.id,
+                )
             return _open_response(existing)
 
         format_value = normalize_format_hint(extension)
@@ -1321,27 +1365,106 @@ async def import_reader_file(
             existing.parse_status = "parsing"
             existing.parse_error = None
             existing.item_metadata = {**(existing.item_metadata or {}), **base_metadata}
-        if also_index_to_kb:
-            _schedule_kb_indexing(temp_path, filename, search_space_id, user.id)
-
         if size > config.READER_ASYNC_PARSE_THRESHOLD_BYTES:
             await session.commit()
+            if config.is_local:
+                from app.infrastructure.tasks.namespace import runtime_task_namespace
+                from app.services.local_document_write import current_instance_id
+
+                namespace = runtime_task_namespace()
+                local_id = await current_instance_id(session)
+                if local_id != namespace.instance_id:
+                    raise RuntimeError("Reader session belongs to another instance")
+                request_id = str(uuid4())
+                relative_path = f"reader-imports/{request_id}{extension}"
+                reader_root = (namespace.file_root / "reader-imports").resolve()
+                staged = (namespace.file_root / relative_path).resolve()
+                if not staged.is_relative_to(reader_root):
+                    raise RuntimeError("Invalid Reader staging path")
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(temp_path, staged)
+                state = {
+                    "instance_id": local_id,
+                    "request_id": request_id,
+                    "staged_path": relative_path,
+                    "status": "dispatched",
+                }
+                existing.item_metadata = {
+                    **(existing.item_metadata or {}),
+                    "_local_parse": state,
+                }
+                await session.commit()
+                try:
+                    await dispatcher.submit(
+                        "parse_reader_item_task",
+                        (existing.id, relative_path, format_value),
+                        {"instance_id": local_id, "request_id": request_id},
+                        task_id=str(uuid4()),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Unable to enqueue Reader parse for item %s (%s)",
+                        existing.id,
+                        type(exc).__name__,
+                    )
+                    staged.unlink(missing_ok=True)
+                    existing.parse_status = "failed"
+                    existing.parse_error = "Reader parse queue is unavailable"
+                    existing.item_metadata = {
+                        **(existing.item_metadata or {}),
+                        "_local_parse": {**state, "status": "dispatch_failed"},
+                    }
+                    await session.commit()
+                    raise HTTPException(
+                        status_code=503, detail="Reader parse queue is unavailable"
+                    ) from None
+                if also_index_to_kb:
+                    await _index_reader_content(
+                        session,
+                        dispatcher,
+                        existing,
+                        filename=filename,
+                        content=Path(temp_path).read_bytes(),
+                        search_space_id=search_space_id,
+                        user_id=user.id,
+                    )
+                return _open_response(existing)
+
             owned_path = temp_path
+            index_content = (
+                Path(owned_path).read_bytes() if also_index_to_kb else b""
+            )
             try:
-                parse_reader_item_task.delay(existing.id, owned_path, format_value)
-            except Exception as exc:
-                logger.exception(
-                    "Unable to enqueue Reader parse for item %s", existing.id
+                await dispatcher.submit(
+                    "parse_reader_item_task",
+                    (existing.id, owned_path, format_value),
+                    {},
+                    task_id=str(uuid4()),
                 )
-                temp_path = None
+            except Exception as exc:
+                logger.warning(
+                    "Unable to enqueue Reader parse for item %s (%s)",
+                    existing.id,
+                    type(exc).__name__,
+                )
                 Path(owned_path).unlink(missing_ok=True)
                 existing.parse_status = "failed"
-                existing.parse_error = _error_text(exc)
+                existing.parse_error = "Reader parse queue is unavailable"
                 await session.commit()
                 raise HTTPException(
                     status_code=503, detail="Reader parse queue is unavailable"
-                ) from exc
+                ) from None
             temp_path = None
+            if also_index_to_kb:
+                await _index_reader_content(
+                    session,
+                    dispatcher,
+                    existing,
+                    filename=filename,
+                    content=index_content,
+                    search_space_id=search_space_id,
+                    user_id=user.id,
+                )
             return _open_response(existing)
 
         try:
@@ -1357,6 +1480,17 @@ async def import_reader_file(
         except Exception as exc:
             logger.exception("Failed to parse uploaded Reader file %s", filename)
             await _mark_failed(session, existing, exc)
+        else:
+            if also_index_to_kb:
+                await _index_reader_content(
+                    session,
+                    dispatcher,
+                    existing,
+                    filename=filename,
+                    content=Path(temp_path).read_bytes(),
+                    search_space_id=search_space_id,
+                    user_id=user.id,
+                )
         return _open_response(existing)
     finally:
         with suppress(Exception):
@@ -1370,6 +1504,7 @@ async def import_reader_url(
     payload: ReaderImportUrlRequest,
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     await check_permission(
         session,
@@ -1435,11 +1570,15 @@ async def import_reader_url(
         }
         await persist_parsed_book(session, existing, parsed)
         if payload.also_index_to_kb:
-            _schedule_markdown_kb_indexing(
-                _render_parsed_book_markdown(parsed),
-                existing.title,
-                payload.search_space_id,
-                user.id,
+            markdown = _render_parsed_book_markdown(parsed)
+            await _index_reader_content(
+                session,
+                dispatcher,
+                existing,
+                filename=_markdown_index_filename(existing.title),
+                content=markdown.encode("utf-8"),
+                search_space_id=payload.search_space_id,
+                user_id=user.id,
             )
     except Exception as exc:
         logger.exception("Failed to persist web article %s", url)

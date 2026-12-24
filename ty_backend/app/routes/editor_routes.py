@@ -2,8 +2,10 @@
 Editor routes for BlockNote document editing.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -11,10 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import Document, DocumentType, Permission, User, get_async_session
+from app.infrastructure.tasks.dispatcher import (
+    DispatchUnavailable,
+    TaskDispatcher,
+    get_task_dispatcher,
+)
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/search-spaces/{search_space_id}/documents/{document_id}/editor-content")
@@ -201,6 +209,7 @@ async def save_document(
     data: dict[str, Any],
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     """
     Save BlockNote document and trigger reindexing.
@@ -301,10 +310,25 @@ async def save_document(
 
     await session.commit()
 
-    # Queue reindex task (PostgreSQL path only)
-    from app.tasks.celery_tasks.document_reindex_tasks import reindex_document_task
-
-    reindex_document_task.delay(document_id, str(user.id))
+    # Queue reindex task (Server path only); the saved content remains durable
+    # with content_needs_reindexing set if dispatch is unavailable.
+    try:
+        await dispatcher.submit(
+            "reindex_document",
+            (document_id, str(user.id)),
+            {},
+            task_id=str(uuid4()),
+        )
+    except DispatchUnavailable as exc:
+        logger.warning(
+            "Document %s saved but reindex could not be queued (%s)",
+            document_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Document saved; background reindex could not be queued",
+        ) from None
 
     return {
         "status": "saved",
