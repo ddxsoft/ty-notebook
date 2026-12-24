@@ -452,6 +452,8 @@ export type BookJobType =
     | "export_book";
 
 export type BookJobStatus =
+    | "retryable"
+    | "pending_reconcile"
     | "queued"
     | "running"
     | "completed"
@@ -1179,6 +1181,14 @@ export async function getBookJobs(
         `/books/${bookId}/jobs${suffix}`,
         { cache: "no-store", headers: getAuthHeaders() },
         "无法读取后台任务",
+    );
+}
+
+export async function retryBookJob(bookId: number, jobId: number): Promise<BookJobRead> {
+    return requestJson<BookJobRead>(
+        `/books/${bookId}/jobs/${jobId}/retry`,
+        { method: "POST", headers: getAuthHeaders() },
+        "重试后台任务失败",
     );
 }
 

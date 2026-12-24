@@ -74,6 +74,10 @@ export function classifyTaskRecovery(
             visible: false,
         }
     }
+    if (status === "retryable") {
+        return { state: "retryable", label: "可重试", terminal: true,
+            shouldPoll: false, retryable: true, visible: true }
+    }
     if (status === "failed" || status === "error") {
         const retryable =
             input.retryable === true ||

@@ -6,6 +6,7 @@ import { Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     cancelBookJob,
+    retryBookJob,
     getBookJobs,
     type BookJobRead,
 } from "@/lib/api";
@@ -35,6 +36,15 @@ function jobLabel(job: BookJobRead): string {
     }
 }
 
+const jobView = (job: BookJobRead) =>
+    classifyTaskRecovery({
+        status: job.status,
+        createdAt: job.updated_at ?? job.created_at,
+        hasReceipt: job.error_message !== "Dispatch confirmation pending",
+        executionId: job.celery_task_id,
+        errorMessage: job.status === "failed" ? null : job.error_message,
+    });
+
 export function BookJobsBadge({
     bookId,
     refreshToken = 0,
@@ -45,12 +55,6 @@ export function BookJobsBadge({
     const [busyId, setBusyId] = React.useState<number | null>(null);
     const settledRef = React.useRef(false);
 
-    const jobView = (job: BookJobRead) =>
-        classifyTaskRecovery({
-            status: job.status,
-            executionId: job.celery_task_id,
-            errorMessage: job.error_message,
-        });
     const visible = jobs.filter((job) => jobView(job).visible);
     const active = jobs.filter((job) => jobView(job).shouldPoll);
 
@@ -59,13 +63,7 @@ export function BookJobsBadge({
             try {
                 const items = await getBookJobs(bookId, { limit: 20 });
                 setJobs(items);
-                const stillActive = items.some((job) =>
-                    classifyTaskRecovery({
-                        status: job.status,
-                        executionId: job.celery_task_id,
-                        errorMessage: job.error_message,
-                    }).shouldPoll,
-                );
+                const stillActive = items.some((job) => jobView(job).shouldPoll);
                 if (!stillActive && notifySettled && !settledRef.current) {
                     settledRef.current = true;
                     onJobsSettled?.();
@@ -98,14 +96,14 @@ export function BookJobsBadge({
         return () => window.clearInterval(timer);
     }, [active.length, reload]);
 
-    const cancel = async (job: BookJobRead) => {
+    const changeJob = async (job: BookJobRead, retry = false) => {
         setBusyId(job.id);
         try {
-            await cancelBookJob(bookId, job.id);
+            await (retry ? retryBookJob : cancelBookJob)(bookId, job.id);
             await reload(true);
         } catch (err: unknown) {
             onError?.(
-                err instanceof Error ? err.message : "取消后台任务失败",
+                err instanceof Error ? err.message : "更新后台任务失败",
             );
         } finally {
             setBusyId(null);
@@ -129,21 +127,32 @@ export function BookJobsBadge({
             ) : null}
             <span className="min-w-0 truncate">
                 {shownView.shouldPoll ? jobLabel(shown) : shownView.label}
-                {shown.progress_message
+                {shownView.shouldPoll && shown.progress_message
                     ? ` · ${shown.progress_message}`
                     : ""}
                 {shown.progress_total > 0
                     ? ` (${shown.progress_current}/${shown.progress_total})`
                     : ""}
             </span>
-            {shownView.shouldPoll ? <Button
+            {shown.status === "retryable" && (
+                <Button type="button" size="sm" variant="ghost" aria-label="重试任务"
+                    disabled={busyId !== null} onClick={() => void changeJob(shown, true)}>
+                    重试
+                </Button>
+            )}
+            {shownView.state === "pending_reconcile" && (
+                <Button type="button" size="sm" variant="ghost" onClick={() => void reload(true)}>
+                    核对
+                </Button>
+            )}
+            {shownView.shouldPoll || shownView.state === "pending_reconcile" ? <Button
                 type="button"
                 size="sm"
                 variant="ghost"
                 className="h-5 shrink-0 rounded-full px-1.5 text-[9px] text-primary hover:bg-primary/10"
                 aria-label="取消任务"
                 disabled={busyId === shown.id}
-                onClick={() => void cancel(shown)}
+                onClick={() => void changeJob(shown)}
             >
                 <X className="h-2.5 w-2.5" />
                 取消

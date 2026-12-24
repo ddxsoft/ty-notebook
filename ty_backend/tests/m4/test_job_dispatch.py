@@ -74,7 +74,7 @@ class _Session:
         if getattr(_statement, "is_update", False):
             for obj in self.objects:
                 for key, value in _statement.compile().params.items():
-                    if key in {"error_message", "status"}:
+                    if key in {"error_message", "status", "celery_task_id"}:
                         setattr(obj, key, value)
             return SimpleNamespace(rowcount=1)
         if self.results:
@@ -692,3 +692,25 @@ async def test_writing_job_list_exposes_retryable_and_reconcile_states(monkeypat
         702: "queued",
         703: "retryable",
     }
+
+
+@pytest.mark.asyncio
+async def test_retry_only_failed_enqueue_rotates_execution(monkeypatch):
+    from app.routes import writing_jobs_routes as routes
+
+    job = BookJob(id=47, search_space_id=5, book_id=1, job_type="consistency_check",
+                  params={}, status="failed", error_message="Failed to enqueue job",
+                  celery_task_id="old", progress_current=0, progress_total=0)
+    session = _Session()
+    session.objects.append(job)
+    monkeypatch.setattr(routes, "_load_book_with_permission", AsyncMock(return_value=SimpleNamespace(id=1)))
+    monkeypatch.setattr(routes, "_load_job", AsyncMock(return_value=job))
+    monkeypatch.setattr(routes, "_require_writing_ai_enabled", AsyncMock())
+    dispatcher = _Recorder()
+    user = SimpleNamespace(id=uuid4())
+    result = await routes.retry_book_job(1, 47, session, user, dispatcher)
+    assert result.status == "queued" and result.celery_task_id != "old"
+    assert dispatcher.calls[0].task_id == result.celery_task_id
+    with pytest.raises(HTTPException) as conflict:
+        await routes.retry_book_job(1, 47, session, user, dispatcher)
+    assert conflict.value.status_code == 409 and len(dispatcher.calls) == 1

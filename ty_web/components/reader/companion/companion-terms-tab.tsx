@@ -27,6 +27,8 @@ function jobStatusMeta(status: string): {
     className: string
 } {
     switch (status) {
+        case "pending_reconcile":
+            return { label: "待核对", className: "text-amber-700" }
         case "queued":
             return {
                 label: "排队中",
@@ -299,7 +301,7 @@ export function CompanionTermsTab({
                                 : ""}
                         </p>
                     </div>
-                    {isCurrent && job.id !== null && job.id !== undefined && (
+                    {(isCurrent || job.status === "pending_reconcile") && job.id !== null && job.id !== undefined && (
                         <button
                             type="button"
                             onClick={() => void handleCancelJob(job)}
@@ -333,7 +335,9 @@ export function CompanionTermsTab({
                 </div>
                 {job.error_message && (
                     <p className="mt-1.5 line-clamp-2 text-[10px] leading-4 text-destructive">
-                        {job.error_message}
+                        {job.error_message === "Dispatch confirmation pending"
+                            ? "尚未确认投递，请核对任务状态后再操作。"
+                            : job.error_message}
                     </p>
                 )}
             </div>

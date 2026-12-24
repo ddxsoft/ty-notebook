@@ -35,7 +35,11 @@ from app.schemas.writing import (
     ConsistencyIssueUpdate,
     ConsistencyReportRead,
 )
-from app.services.task_recovery import PENDING_RECEIPT, classify_task_receipt, settle_dispatch
+from app.services.task_recovery import (
+    PENDING_RECEIPT,
+    classify_task_receipt,
+    settle_dispatch,
+)
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
     resolve_safe_export_path,
@@ -213,6 +217,60 @@ async def create_book_job(
     await session.commit()
     await session.refresh(job)
 
+    return await _dispatch_book_job(session, job, dispatcher)
+
+
+@router.post(
+    "/{book_id}/jobs/{job_id}/retry",
+    response_model=BookJobRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def retry_book_job(
+    book_id: int,
+    job_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    job = await _load_job(session, book, job_id)
+    if job.status != "failed" or job.error_message != "Failed to enqueue job":
+        raise HTTPException(status_code=409, detail="Job is not safe to retry")
+    if job.job_type == "export_book":
+        await _require_writing_export_enabled()
+    else:
+        await _require_writing_ai_enabled()
+    if job.chapter_id is not None:
+        await _load_chapter(session, book, job.chapter_id)
+    result = await session.execute(
+        update(BookJob)
+        .where(
+            BookJob.id == job.id,
+            BookJob.book_id == book.id,
+            BookJob.celery_task_id == job.celery_task_id,
+            BookJob.status == "failed",
+            BookJob.error_message == "Failed to enqueue job",
+        )
+        .values(
+            status="queued",
+            celery_task_id=str(uuid4()),
+            error_message=PENDING_RECEIPT,
+            progress_message="等待后台执行",
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+    if result.rowcount != 1:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Job already retried")
+    await session.commit()
+    await session.refresh(job)
+    return await _dispatch_book_job(session, job, dispatcher)
+
+
+async def _dispatch_book_job(session, job, dispatcher):
+    execution_id = job.celery_task_id
     try:
         submitted_id = await dispatcher.submit(
             "writing.run_book_job", (job.id,), {}, task_id=execution_id
@@ -225,7 +283,9 @@ async def create_book_job(
     except Exception as exc:
         logger.warning("Dispatch failed for job %s (%s)", job.id, type(exc).__name__)
         if await settle_dispatch(session, job, failure="Failed to enqueue job"):
-            raise HTTPException(status_code=503, detail="Failed to enqueue job") from None
+            raise HTTPException(
+                status_code=503, detail="Failed to enqueue job"
+            ) from None
     else:
         await settle_dispatch(session, job)
     return BookJobRead.model_validate(job)
@@ -316,7 +376,7 @@ async def list_book_jobs(
     responses: list[BookJobRead] = []
     for job in result.scalars().all():
         response = BookJobRead.model_validate(job)
-        created = job.created_at
+        created = job.updated_at or job.created_at
         if created is not None and created.tzinfo is None:
             created = created.replace(tzinfo=UTC)
         age = max(0.0, (now - created).total_seconds()) if created is not None else 0.0
@@ -331,9 +391,7 @@ async def list_book_jobs(
                 else None
             ),
             age_seconds=age,
-            retryable_error=any(
-                word in error for word in ("enqueue", "queue", "unavailable", "retry")
-            ),
+            retryable_error=error == "failed to enqueue job",
         )
         if decision.state in {"pending_reconcile", "retryable"}:
             response.status = decision.state
@@ -363,11 +421,13 @@ async def cancel_book_job(
             detail=f"Job is already {job.status}",
         )
     result = await session.execute(
-        update(BookJob).where(
+        update(BookJob)
+        .where(
             BookJob.id == job.id,
             BookJob.celery_task_id == job.celery_task_id,
             BookJob.status.in_(("queued", "running")),
-        ).values(status="cancelled", progress_message="已取消")
+        )
+        .values(status="cancelled", progress_message="已取消")
         .execution_options(synchronize_session="fetch")
     )
     if result.rowcount != 1:

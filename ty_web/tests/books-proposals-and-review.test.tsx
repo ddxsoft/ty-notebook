@@ -29,6 +29,7 @@ vi.mock("@/lib/api", async () => {
         createBookJob: vi.fn(),
         getBookJobs: vi.fn(),
         cancelBookJob: vi.fn(),
+        retryBookJob: vi.fn(),
     }
 })
 
@@ -565,4 +566,27 @@ describe("M3 review and background jobs", () => {
             await screen.findByText("悬空引用：引用 999 不存在"),
         ).toBeInTheDocument()
     })
+})
+
+
+it("offers reconciliation instead of replay when delivery is unknown", async () => {
+    vi.mocked(api.getBookJobs).mockResolvedValue([{
+        ...RUNNING_JOB, status: "queued", celery_task_id: "attempt-1",
+        updated_at: new Date(Date.now() - 70_000).toISOString(),
+        error_message: "Dispatch confirmation pending",
+    }])
+    render(<BookJobsBadge bookId={1} />)
+    expect(await screen.findByRole("button", { name: "核对" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull()
+})
+
+it("retries only a confirmed dispatch failure and refreshes the persisted job", async () => {
+    vi.mocked(api.getBookJobs)
+        .mockResolvedValueOnce([{ ...RUNNING_JOB, status: "retryable", error_message: "Failed to enqueue job" }])
+        .mockResolvedValue([{ ...RUNNING_JOB, status: "completed" }])
+    vi.mocked(api.retryBookJob).mockResolvedValue(RUNNING_JOB)
+    render(<BookJobsBadge bookId={1} />)
+    fireEvent.click(await screen.findByRole("button", { name: "重试任务" }))
+    await waitFor(() => expect(api.retryBookJob).toHaveBeenCalledWith(1, RUNNING_JOB.id))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull())
 })
