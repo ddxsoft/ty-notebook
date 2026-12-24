@@ -222,13 +222,17 @@ async def persist_local_import(
                 existing.content_needs_reindexing = False
                 await session.commit()
             return existing
-        generation = expected_generation or current
-        if not generation or not await apply_if_current(
-            session, existing.id, search_space_id, generation, body
+        # A first upload has no captured generation. Never promote it to
+        # an update of a source created while the parser was running.
+        if not expected_generation or not await apply_if_current(
+            session, existing.id, search_space_id, expected_generation, body
         ):
-            return None
+            raise StaleLocalImportError("Local import target changed")
         await session.commit()
         return await session.get(Document, existing.id)
+
+    if expected_generation is not None:
+        raise StaleLocalImportError("Local import target was deleted")
 
     document = Document(
         search_space_id=search_space_id,
@@ -256,7 +260,7 @@ async def persist_local_import(
         )
         if existing is not None and existing.content_hash == content_hash:
             return existing
-        return None
+        raise StaleLocalImportError("Conflicting local import") from None
     await save_local_text(session, document, body)
     await session.commit()
     await session.refresh(document)

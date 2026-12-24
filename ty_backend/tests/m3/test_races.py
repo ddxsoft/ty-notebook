@@ -62,10 +62,19 @@ async def run():
         assert not await apply_if_current(session, doc_id, space_b, generation_2, "越权覆盖")
         await session.commit()
     async with db.async_session_maker() as session:
+        from app.services.local_document_write import StaleLocalImportError
+        import pytest
+        with pytest.raises(StaleLocalImportError):
+            await persist(session, "同名.md", "迟到首次导入")
         # Deleted ID is reused: old-generation work must not touch the new document.
         await session.execute(text("DELETE FROM documents WHERE id=:id"), {"id": doc_id})
         await session.commit()
     async with db.async_session_maker() as session:
+        with pytest.raises(StaleLocalImportError):
+            await persist_local_import(session,title="同名.md",body="迟到更新",search_space_id=space_a,
+                metadata={},content_hash="late",unique_identifier_hash=generate_unique_identifier_hash(DocumentType.FILE,"同名.md",space_a),
+                expected_generation=generation_2)
+        assert not await session.scalar(select(db.Document))
         reused = db.Document(
             id=doc_id, search_space_id=space_a, title="复用ID的新文档",
             document_type=DocumentType.NOTE, content="", content_hash="reuse-new",
