@@ -132,6 +132,60 @@ bash scripts/docker/entrypoint.sh
 
 **一键回滚**：将 `.env` 中 `ZENKB_ENABLED`、`SKILLS_ENABLED`、`DEEPAGENT_SUBAGENT_ENABLED`、`LONG_TERM_MEMORY_ENABLED` 全部改为 `FALSE` 并重启后端。所有 M4 路由与建表初始化受开关保护，降级无需改动数据库结构；已写入的长期记忆数据保留但不暴露。仅关闭 ZenKB 时将 `ZENKB_ENABLED=FALSE` 即可，其工具、提示和子代理委派会被动态隐藏。
 
+## M5 双模式与离线迁移
+
+同一份代码支持 `APP_PROFILE=local`（SQLite 文件库）与 `APP_PROFILE=server`
+（PostgreSQL + pgvector）。两套示例配置：`.env.local.example`、
+`.env.server.example`；`deploy/local/` 与 `deploy/server/` 提供启动入口，
+不覆盖既有 `.env`。
+
+### 迁移命令（源库只读）
+
+```powershell
+# 在 ty_backend 目录，源库信息只放进隔离环境
+$env:M5_SOURCE_URL = "postgresql+asyncpg://<user>:<pass>@127.0.0.1:5433/taiyi"
+$env:M5_SOURCE_FILES = "D:\taiyi-files"
+$env:M5_SOURCE_EXPORT_DIR = "D:\taiyi-files\exports"   # 可选，默认 <FILES>\exports
+
+python -m scripts.m5 copy --dry-run --target D:\m5\local --report D:\m5\preflight.json
+python -m scripts.m5 copy --target D:\m5\local --report D:\m5\copy.json
+python -m scripts.m5 verify --target D:\m5\local --report D:\m5\verify.json
+
+# 备份与恢复（先停 API/Worker/Beat）
+python -m scripts.m5 backup --source D:\m5\local --target D:\m5\backup --report D:\m5\backup.json
+python -m scripts.m5 restore --source D:\m5\backup --target E:\m5\restored --report D:\m5\restore.json
+```
+
+退出码：`0` 通过；`1` 数据或前置条件不符（版本、未知表、未结任务、缺失持久
+文件、启用长期记忆但无导出器、目标非空、核验失败、备份被篡改）；`2` 参数或
+运行错误。预检报告只含计数、标识与摘要，不含连接串、令牌、正文或文件内容。
+
+规则：
+
+- 写入只发生在目标同盘暂存目录，核验通过后才改名为 `--target`；失败保留带
+  `.m5-staging` 标记的隔离现场，已有目标一律拒绝覆盖。
+- 复制不包含向量、LangGraph Saver、队列与派生索引；Local 侧执行
+  `search_index rebuild --all` 重建 FTS。`podcasts.file_location` 等路径按新
+  文件根改写，`book_jobs.artifact_path` 保持相对路径。
+- `M5_SOURCE_MEMORY=1` 或源库 `store` 表非空时阻断复制：当前没有长期记忆
+  导出器，禁止跨用户合并。
+- 备份目录默认可放在 `D:\m5\backup`；`.gitignore` 已排除 `ty_backend/data/`、
+  `deploy/*/data/` 与 `.m5-backups/`。回切原 PG 只恢复原配置与队列，Local 新增
+  内容不会自动回流。
+
+### 两套启动入口
+
+```powershell
+# Local：只起 Redis，再启动 API/Worker/Beat
+powershell -File deploy/local/start.ps1 -ApiPort 8101
+
+# Server：先校验 Compose，再启动
+docker compose -p m5-server --env-file ../ty_backend/.env.server `
+  -f deploy/server/compose.yml config --quiet
+docker compose -p m5-server --env-file ../ty_backend/.env.server `
+  -f deploy/server/compose.yml up -d --build
+```
+
 ## 关键环境变量
 
 | 变量 | 说明 |
@@ -139,7 +193,7 @@ bash scripts/docker/entrypoint.sh
 | `DATABASE_URL` | PostgreSQL 连接串（需 pgvector） |
 | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | Celery broker / result backend（Redis） |
 | `SECRET_KEY` | 应用密钥 |
-| `AUTH_TYPE` | `GOOGLE` 或 `LOCAL` |
+| `AUTH_TYPE` | `GOOGLE` 或非 Google（`JWT`/`LOCAL`） |
 | `LLM_MODEL` / `LLM_API_KEY` / `LLM_BASE_URL` | 主对话模型（OpenAI 兼容或 Anthropic 路由） |
 | `LLM_TEMPERATURE` / `LLM_CONTEXT_WINDOW` | 主模型温度与上下文窗口 |
 | `EMBEDDING_MODEL` | 向量模型，维度需与 pgvector 匹配 |

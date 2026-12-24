@@ -1,0 +1,14 @@
+# 只启动 Local 实例需要的 Redis；API、Worker、Beat 由 start.ps1 或手动命令启动。
+# 容器名不固定，项目名由 -p 指定，端口只绑定回环地址。
+services:
+  redis:
+    image: ${LOCAL_REDIS_IMAGE:-redis:7}
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${LOCAL_REDIS_PORT:-6381}:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  redis-data:

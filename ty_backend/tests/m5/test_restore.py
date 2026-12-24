@@ -10,7 +10,14 @@ import sys
 from pathlib import Path
 
 from tests.baseline_v050._isolation import BACKEND_ROOT
-from tests.m5.support import copy_env, local_env, report_of, run_m5, sqlite_rows
+from tests.m5.support import (
+    copy_env,
+    local_env,
+    report_of,
+    run_m5,
+    source_scalar,
+    sqlite_rows,
+)
 
 
 def _copy(source: dict, target: Path, report: Path):
@@ -115,6 +122,14 @@ def test_backup_restore_roundtrip(m5_source, tmp_path):
     assert sqlite_rows(
         restored, "SELECT title, content FROM documents WHERE id=?", (note_id,)
     ) == [("仅本地可见笔记", "本地新增内容")]
+    assert (
+        source_scalar(
+            m5_source["url"],
+            "SELECT count(*) FROM documents WHERE content_hash=%s",
+            ("m5-local-only-note",),
+        )
+        == 0
+    )
     assert len(sqlite_rows(restored, "SELECT id FROM new_chat_messages")) == 2
     assert (
         sqlite_rows(
