@@ -1,37 +1,22 @@
-"""Celery tasks for podcast generation."""
+"""Celery tasks for instance-scoped podcast generation."""
+
+from __future__ import annotations
 
 import asyncio
 import logging
 import sys
+from contextlib import suppress
+from uuid import uuid4
 
-# Import for content-based podcast (new-chat)
 from app.agents.podcaster.graph import graph as podcaster_graph
 from app.agents.podcaster.state import State as PodcasterState
 from app.celery_app import celery_app
 from app.db import Podcast
 from app.infrastructure.database.engine import task_session
+from app.services import podcast_activity
 
 logger = logging.getLogger(__name__)
-
-# =============================================================================
-# Content-based podcast generation (for new-chat)
-# =============================================================================
-
-
-def _clear_active_podcast_redis_key(search_space_id: int) -> None:
-    """Clear the active podcast task key from Redis when task completes."""
-    import os
-
-    import redis
-
-    try:
-        redis_url = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-        client = redis.from_url(redis_url, decode_responses=True)
-        key = f"podcast:active:{search_space_id}"
-        client.delete(key)
-        logger.info(f"Cleared active podcast key for search_space_id={search_space_id}")
-    except Exception as e:
-        logger.warning(f"Could not clear active podcast key: {e}")
+_GENERIC_ERROR = "Podcast generation failed"
 
 
 @celery_app.task(
@@ -47,44 +32,45 @@ def generate_content_podcast_task(
     podcast_title: str = "Taiyi Podcast",
     user_prompt: str | None = None,
 ) -> dict:
-    """
-    Celery task to generate podcast from source content (for new-chat).
-
-    This task generates a podcast directly from provided content.
-
-    Args:
-        source_content: The text content to convert into a podcast
-        search_space_id: ID of the search space
-        podcast_title: Title for the podcast
-        user_prompt: Optional instructions for podcast style/tone
-
-    Returns:
-        dict with podcast_id on success, or error info on failure
-    """
+    """Generate a podcast while comparing cleanup against this request ID."""
     loop = (
         asyncio.ProactorEventLoop()
         if sys.platform == "win32"
         else asyncio.new_event_loop()
     )
     asyncio.set_event_loop(loop)
-
+    instance_id = None
+    task_id = None
     try:
+        from app.infrastructure.tasks.namespace import runtime_task_namespace
+
+        namespace = runtime_task_namespace()
+        instance_id = namespace.instance_id
+        request_id = getattr(self.request, "id", None)
+        task_id = str(request_id) if request_id else str(uuid4())
         result = loop.run_until_complete(
             _generate_content_podcast(
                 source_content,
                 search_space_id,
                 podcast_title,
                 user_prompt,
+                instance_id=instance_id,
+                task_id=task_id,
             )
         )
         loop.run_until_complete(loop.shutdown_asyncgens())
         return result
-    except Exception as e:
-        logger.error(f"Error generating content podcast: {e!s}")
-        return {"status": "error", "error": str(e)}
+    except Exception as exc:
+        logger.error(
+            "Podcast task failed (%s)", type(exc).__name__
+        )
+        return {"status": "error", "error": _GENERIC_ERROR}
     finally:
-        # Always clear the active podcast key when task completes (success or failure)
-        _clear_active_podcast_redis_key(search_space_id)
+        if instance_id is not None and task_id is not None:
+            with suppress(Exception):
+                podcast_activity.release_active_podcast(
+                    instance_id, search_space_id, task_id
+                )
         asyncio.set_event_loop(None)
         loop.close()
 
@@ -94,8 +80,31 @@ async def _generate_content_podcast(
     search_space_id: int,
     podcast_title: str = "Taiyi Podcast",
     user_prompt: str | None = None,
+    *,
+    instance_id: str | None = None,
+    task_id: str | None = None,
 ) -> dict:
-    """Generate content-based podcast with new session."""
+    """Generate content-based podcast without allowing a superseded task to land."""
+    if instance_id is None:
+        from app.infrastructure.tasks.namespace import runtime_task_namespace
+
+        instance_id = runtime_task_namespace().instance_id
+    task_id = task_id or str(uuid4())
+    try:
+        owns_slot = podcast_activity.renew_active_podcast(
+            instance_id, search_space_id, task_id
+        )
+    except Exception as exc:
+        logger.warning(
+            "Podcast occupancy check failed for task %s (%s)",
+            task_id,
+            type(exc).__name__,
+        )
+        return {"status": "error", "error": _GENERIC_ERROR}
+    if not owns_slot:
+        logger.warning("Podcast task %s no longer owns its active slot", task_id)
+        return {"status": "cancelled", "error": "Podcast task is no longer active"}
+
     async with task_session() as session:
         # Insert placeholder record immediately so the Podcasts page shows it
         # under "处理中" while generation is running in the background.
@@ -110,7 +119,6 @@ async def _generate_content_podcast(
         await session.refresh(podcast)
 
         try:
-            # Configure the podcaster graph
             graph_config = {
                 "configurable": {
                     "podcast_title": podcast_title,
@@ -118,21 +126,13 @@ async def _generate_content_podcast(
                     "user_prompt": user_prompt,
                 }
             }
-
-            # Initialize the podcaster state with the source content
             initial_state = PodcasterState(
                 source_content=source_content,
                 db_session=session,
             )
-
-            # Run the podcaster graph
             result = await podcaster_graph.ainvoke(initial_state, config=graph_config)
-
-            # Extract results
             podcast_transcript = result.get("podcast_transcript", [])
             file_path = result.get("final_podcast_file_path", "")
-
-            # Convert transcript to serializable format
             serializable_transcript = []
             for entry in podcast_transcript:
                 if hasattr(entry, "speaker_id"):
@@ -147,23 +147,45 @@ async def _generate_content_podcast(
                         }
                     )
 
-            # Update placeholder podcast record with generated transcript and audio
+            try:
+                still_owned = podcast_activity.renew_active_podcast(
+                    instance_id, search_space_id, task_id
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Podcast renewal failed for task %s (%s)",
+                    task_id,
+                    type(exc).__name__,
+                )
+                still_owned = False
+            if not still_owned:
+                await session.rollback()
+                stale = await session.get(Podcast, podcast.id)
+                if stale is not None and not stale.file_location:
+                    await session.delete(stale)
+                    await session.commit()
+                return {
+                    "status": "cancelled",
+                    "error": "Podcast task was superseded",
+                }
+
             podcast.podcast_transcript = serializable_transcript
             podcast.file_location = file_path
             await session.commit()
             await session.refresh(podcast)
-
-            logger.info(f"Successfully generated content podcast: {podcast.id}")
-
+            logger.info("Successfully generated podcast %s for task %s", podcast.id, task_id)
             return {
                 "status": "success",
                 "podcast_id": podcast.id,
                 "title": podcast_title,
                 "transcript_entries": len(serializable_transcript),
             }
-
-        except Exception as e:
-            logger.error(f"Error in _generate_content_podcast: {e!s}")
+        except Exception as exc:
+            logger.error(
+                "Podcast generation failed for task %s (%s)",
+                task_id,
+                type(exc).__name__,
+            )
             await session.rollback()
             try:
                 stale_placeholder = await session.get(Podcast, podcast.id)
@@ -175,7 +197,12 @@ async def _generate_content_podcast(
                     await session.commit()
             except Exception as cleanup_error:
                 logger.warning(
-                    f"Failed to clean up placeholder podcast {podcast.id}: {cleanup_error}"
+                    "Failed to clean up placeholder podcast %s (%s)",
+                    podcast.id,
+                    type(cleanup_error).__name__,
                 )
                 await session.rollback()
-            raise
+            return {"status": "error", "error": _GENERIC_ERROR}
+
+
+__all__ = ["_generate_content_podcast", "generate_content_podcast_task"]

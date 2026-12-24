@@ -11,8 +11,6 @@ import asyncio
 import logging
 from typing import Any
 
-from sqlalchemy import select
-
 from app.celery_app import celery_app
 from app.db import Book, BookChapter, BookJob
 from app.infrastructure.database.engine import (
@@ -66,12 +64,16 @@ def _export_options_from_params(params: dict[str, Any]) -> ExportOptions:
     )
 
 
-async def _job_status(session_maker: Any, job_id: int) -> str | None:
+async def _job_status(
+    session_maker: Any, job_id: int, *, task_id: str | None = None
+) -> str | None:
     async with session_maker() as session:
-        result = await session.execute(
-            select(BookJob.status).where(BookJob.id == job_id)
-        )
-        return result.scalars().first()
+        job = await session.get(BookJob, job_id)
+        if job is None:
+            return None
+        if task_id is not None and job.celery_task_id != task_id:
+            return "superseded"
+        return job.status
 
 
 async def _update_progress(
@@ -80,10 +82,13 @@ async def _update_progress(
     current: int,
     total: int,
     message: str | None,
+    task_id: str | None = None,
 ) -> None:
     async with session_maker() as session:
         job = await session.get(BookJob, job_id)
         if job is None or job.status in TERMINAL_STATUSES:
+            return
+        if task_id is not None and job.celery_task_id != task_id:
             return
         job.progress_current = max(0, int(current))
         job.progress_total = max(0, int(total))
@@ -102,10 +107,13 @@ async def _finish_job(
     progress_current: int | None = None,
     progress_total: int | None = None,
     artifact_path: str | None = None,
+    task_id: str | None = None,
 ) -> None:
     async with session_maker() as session:
         job = await session.get(BookJob, job_id)
         if job is None:
+            return
+        if task_id is not None and job.celery_task_id != task_id:
             return
         # Never resurrect a job the author cancelled while it was running.
         if job.status == "cancelled" and status != "cancelled":
@@ -129,6 +137,8 @@ async def _finish_job(
 async def _execute_book_job(
     job_id: int,
     session_maker: Any | None = None,
+    *,
+    task_id: str | None = None,
 ) -> bool:
     """Run one book job to completion, cancellation or failure."""
     maker = session_maker or make_task_session_maker()
@@ -136,6 +146,9 @@ async def _execute_book_job(
     async with maker() as session:
         job = await session.get(BookJob, job_id)
         if job is None:
+            return False
+        if task_id is not None and job.celery_task_id != task_id:
+            logger.warning("Rejected book job %s for stale execution ID", job_id)
             return False
         if job.status == "cancelled":
             return True
@@ -146,6 +159,7 @@ async def _execute_book_job(
                 job_id,
                 "failed",
                 error_message=f"Book {job.book_id} no longer exists",
+                task_id=task_id,
             )
             return False
         job.status = "running"
@@ -164,13 +178,18 @@ async def _execute_book_job(
             if chapter is not None and int(chapter.book_id) != int(book.id):
                 chapter = None
 
+    async def finish(*args, **kwargs):
+        return await _finish_job(*args, task_id=task_id, **kwargs)
+
     async def progress_callback(
         current: int, total: int, message: str | None = None
     ) -> None:
-        await _update_progress(maker, job_id, current, total, message)
+        await _update_progress(
+            maker, job_id, current, total, message, task_id=task_id
+        )
 
     async def is_cancelled() -> bool:
-        return await _job_status(maker, job_id) == "cancelled"
+        return await _job_status(maker, job_id, task_id=task_id) == "cancelled"
 
     try:
         async with maker() as session:
@@ -187,10 +206,10 @@ async def _execute_book_job(
                     is_cancelled=is_cancelled,
                 )
                 if proposal is None:
-                    await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+                    await finish(maker, job_id, "cancelled", message="任务已取消")
                     return True
                 payload = {"proposal_id": int(proposal.id)}
-                await _finish_job(
+                await finish(
                     maker,
                     job_id,
                     "completed",
@@ -217,9 +236,9 @@ async def _execute_book_job(
                     is_cancelled=is_cancelled,
                 )
                 if report is None:
-                    await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+                    await finish(maker, job_id, "cancelled", message="任务已取消")
                     return True
-                await _finish_job(
+                await finish(
                     maker,
                     job_id,
                     "completed",
@@ -243,9 +262,9 @@ async def _execute_book_job(
                     is_cancelled=is_cancelled,
                 )
                 if await is_cancelled():
-                    await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+                    await finish(maker, job_id, "cancelled", message="任务已取消")
                     return True
-                await _finish_job(
+                await finish(
                     maker,
                     job_id,
                     "completed",
@@ -273,7 +292,7 @@ async def _execute_book_job(
                     progress_callback=progress_callback,
                     is_cancelled=is_cancelled,
                 )
-                await _finish_job(
+                await finish(
                     maker,
                     job_id,
                     "completed",
@@ -290,7 +309,7 @@ async def _execute_book_job(
                 )
                 return True
 
-            await _finish_job(
+            await finish(
                 maker,
                 job_id,
                 "failed",
@@ -298,16 +317,16 @@ async def _execute_book_job(
             )
             return False
     except ChapterDraftCancelledError:
-        await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+        await finish(maker, job_id, "cancelled", message="任务已取消")
         return True
     except ExportCancelledError:
-        await _finish_job(maker, job_id, "cancelled", message="任务已取消")
+        await finish(maker, job_id, "cancelled", message="任务已取消")
         return True
     except Exception as exc:
         logger.exception("Book job %s failed", job_id)
-        if await _job_status(maker, job_id) == "cancelled":
+        if await _job_status(maker, job_id, task_id=task_id) == "cancelled":
             return True
-        await _finish_job(
+        await finish(
             maker,
             job_id,
             "failed",
@@ -322,16 +341,22 @@ def run_book_job_task(self, job_id: int) -> bool:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
-        return loop.run_until_complete(_run_book_job_with_owned_engine(job_id))
+        request_id = getattr(self.request, "id", None)
+        task_id = str(request_id) if request_id else None
+        return loop.run_until_complete(
+            _run_book_job_with_owned_engine(job_id, task_id=task_id)
+        )
     finally:
         loop.close()
 
 
-async def _run_book_job_with_owned_engine(job_id: int) -> bool:
+async def _run_book_job_with_owned_engine(
+    job_id: int, *, task_id: str | None = None
+) -> bool:
     """任务入口自建引擎，并保证退出时释放。"""
     maker = make_task_session_maker()
     try:
-        return await _execute_book_job(job_id, session_maker=maker)
+        return await _execute_book_job(job_id, session_maker=maker, task_id=task_id)
     finally:
         await dispose_session_maker(maker)
 

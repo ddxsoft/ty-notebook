@@ -13,6 +13,10 @@ from sqlalchemy import select
 from app.celery_app import celery_app
 from app.config import config
 from app.db import BookConsistencyReport, BookJob, get_async_session
+from app.infrastructure.tasks.dispatcher import (
+    DispatchUnavailable,
+    get_task_dispatcher,
+)
 from app.services.writing.chapter_draft_service import ChapterDraftCancelledError
 from app.tasks.celery_tasks.writing_tasks import _execute_book_job
 from app.users import current_active_user
@@ -48,13 +52,34 @@ def _flags(monkeypatch):
     monkeypatch.setattr(config, "WRITING_AI_ENABLED", True)
 
 
-def _app(session):
+class RecordingDispatcher:
+    def __init__(self, *, fail=False):
+        self.calls = []
+        self.revocations = []
+        self.fail = fail
+
+    async def submit(self, name, args, kwargs, *, task_id):
+        self.calls.append((name, args, dict(kwargs), task_id))
+        if self.fail:
+            raise DispatchUnavailable("Task execution service is unavailable")
+        return task_id
+
+    async def revoke(self, task_id, *, terminate=False):
+        self.revocations.append((task_id, terminate))
+
+    async def state(self, task_id):
+        raise AssertionError("not used")
+
+
+def _app(session, dispatcher=None):
     from app.routes.writing_jobs_routes import writing_jobs_router
 
     app = FastAPI()
     app.include_router(writing_jobs_router, prefix="/api/v1")
     app.dependency_overrides[get_async_session] = lambda: session
     app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(id=USER_ID)
+    if dispatcher is not None:
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
     return app
 
 
@@ -107,23 +132,25 @@ async def test_create_job_validates_type_chapter_and_writing_ai_switch(
         )
         assert foreign.status_code == 404
 
-        with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-            task.delay.return_value = SimpleNamespace(id="celery-123")
-            created = await _request(
-                app,
-                "POST",
-                "/api/v1/books/1/jobs",
-                json={
-                    "job_type": "draft_chapter",
-                    "chapter_id": 1,
-                    "params": {"note": "test"},
-                },
-            )
+        dispatcher = RecordingDispatcher()
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
+        created = await _request(
+            app,
+            "POST",
+            "/api/v1/books/1/jobs",
+            json={
+                "job_type": "draft_chapter",
+                "chapter_id": 1,
+                "params": {"note": "test"},
+            },
+        )
         assert created.status_code == 201, created.text
         body = created.json()
         assert body["status"] == "queued"
-        assert body["celery_task_id"] == "celery-123"
-        task.delay.assert_called_once_with(body["id"])
+        assert len(dispatcher.calls) == 1
+        assert dispatcher.calls[0][0] == "writing.run_book_job"
+        assert dispatcher.calls[0][1] == (body["id"],)
+        assert body["celery_task_id"] == dispatcher.calls[0][3]
 
         job = await session.get(BookJob, body["id"])
         assert job is not None
@@ -234,21 +261,21 @@ async def test_cancel_job_sets_cancelled_and_stops_worker_gracefully(session_mak
         await session.commit()
         running_id, done_id, cancelled_id = running.id, done.id, cancelled.id
 
-    with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-        async with session_maker() as session:
-            app = _app(session)
-            response = await _request(
-                app, "POST", f"/api/v1/books/1/jobs/{running_id}/cancel"
-            )
+    dispatcher = RecordingDispatcher()
+    async with session_maker() as session:
+        app = _app(session, dispatcher)
+        response = await _request(
+            app, "POST", f"/api/v1/books/1/jobs/{running_id}/cancel"
+        )
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "cancelled"
-        task.AsyncResult.return_value.revoke.assert_called_once()
+        assert dispatcher.revocations == [("celery-9", True)]
 
-        async with session_maker() as session:
-            app = _app(session)
-            conflict = await _request(
-                app, "POST", f"/api/v1/books/1/jobs/{done_id}/cancel"
-            )
+    async with session_maker() as session:
+        app = _app(session, dispatcher)
+        conflict = await _request(
+            app, "POST", f"/api/v1/books/1/jobs/{done_id}/cancel"
+        )
         assert conflict.status_code == 409
 
     async with session_maker() as session:
@@ -371,13 +398,13 @@ async def test_jobs_and_reports_enforce_space_rbac_isolation(
             assert response.status_code == 403, f"{method} {url}"
 
         check_permission_mock.side_effect = None
-        with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-            task.delay.side_effect = RuntimeError("broker down")
-            created = await _request(
-                app,
-                "POST",
-                "/api/v1/books/1/jobs",
-                json={"job_type": "consistency_check", "chapter_id": 1},
-            )
+        dispatcher = RecordingDispatcher(fail=True)
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
+        created = await _request(
+            app,
+            "POST",
+            "/api/v1/books/1/jobs",
+            json={"job_type": "consistency_check", "chapter_id": 1},
+        )
         # A failed enqueue degrades to 503 instead of a 500.
         assert created.status_code == 503

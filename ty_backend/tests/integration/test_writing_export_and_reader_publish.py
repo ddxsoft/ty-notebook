@@ -21,6 +21,7 @@ from app.db import (
     ReaderItem,
     get_async_session,
 )
+from app.infrastructure.tasks.dispatcher import get_task_dispatcher
 from app.tasks.celery_tasks.writing_tasks import _execute_book_job
 from app.users import current_active_user
 from tests.writing_m3_support import (
@@ -59,7 +60,22 @@ def check_permission_mock():
         yield check
 
 
-def _app(session) -> FastAPI:
+class RecordingDispatcher:
+    def __init__(self):
+        self.calls = []
+
+    async def submit(self, name, args, kwargs, *, task_id):
+        self.calls.append((name, args, dict(kwargs), task_id))
+        return task_id
+
+    async def revoke(self, task_id, *, terminate=False):
+        return None
+
+    async def state(self, task_id):
+        raise AssertionError("not used")
+
+
+def _app(session, dispatcher=None) -> FastAPI:
     from app.routes.writing_jobs_routes import writing_jobs_router
     from app.routes.writing_routes import writing_router
 
@@ -68,6 +84,8 @@ def _app(session) -> FastAPI:
     app.include_router(writing_jobs_router, prefix="/api/v1")
     app.dependency_overrides[get_async_session] = lambda: session
     app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(id=USER_ID)
+    if dispatcher is not None:
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
     return app
 
 
@@ -105,9 +123,14 @@ async def test_export_job_respects_writing_export_enabled_independently_of_ai_en
 ):
     async with session_maker() as session:
         await _seed(session)
-        app = _app(session)
-        with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-            task.delay.return_value = SimpleNamespace(id="celery-export-1")
+        dispatcher = RecordingDispatcher()
+        app = _app(session, dispatcher)
+        with (
+            patch(
+                "app.routes.writing_jobs_routes.check_permission",
+                AsyncMock(),
+            ),
+        ):
 
             monkeypatch.setattr(config, "WRITING_AI_ENABLED", False)
             monkeypatch.setattr(config, "WRITING_EXPORT_ENABLED", True)
@@ -435,24 +458,23 @@ async def test_publish_to_reader_returns_503_when_reader_disabled(
 async def test_create_export_job_validates_format_before_enqueuing(session_maker):
     async with session_maker() as session:
         await _seed(session)
-        app = _app(session)
+        dispatcher = RecordingDispatcher()
+        app = _app(session, dispatcher)
 
-        with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-            unknown = await _request(
-                app,
-                "POST",
-                "/api/v1/books/1/jobs",
-                json={"job_type": "export_book", "params": {"format": "mobi"}},
-            )
-            assert unknown.status_code == 400, unknown.text
-            task.delay.assert_not_called()
+        unknown = await _request(
+            app,
+            "POST",
+            "/api/v1/books/1/jobs",
+            json={"job_type": "export_book", "params": {"format": "mobi"}},
+        )
+        assert unknown.status_code == 400, unknown.text
+        assert dispatcher.calls == []
 
         with (
             patch(
                 "app.routes.writing_jobs_routes.list_available_export_formats",
                 return_value=["markdown_zip", "epub"],
             ),
-            patch("app.routes.writing_jobs_routes.run_book_job_task") as task,
         ):
             unavailable = await _request(
                 app,
@@ -461,4 +483,4 @@ async def test_create_export_job_validates_format_before_enqueuing(session_maker
                 json={"job_type": "export_book", "params": {"format": "docx"}},
             )
             assert unavailable.status_code == 503, unavailable.text
-            task.delay.assert_not_called()
+            assert dispatcher.calls == []

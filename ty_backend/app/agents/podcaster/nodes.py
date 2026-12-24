@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.config import config as app_config, ensure_ffmpeg
+from app.infrastructure.tasks.namespace import runtime_task_namespace
 from app.services.kokoro_tts_service import get_kokoro_tts_service
 from app.services.llm_service import get_document_summary_llm
 
@@ -133,14 +134,16 @@ async def create_merged_podcast_audio(
     )
     merged_transcript = [starting_transcript, *transcript_entries]
 
-    # Create a temporary directory for audio files
-    temp_dir = Path("temp_audio")
-    temp_dir.mkdir(exist_ok=True)
+    # Keep temporary segments and finished audio under the instance file root.
+    file_root = runtime_task_namespace().file_root
+    temp_dir = Path(file_root) / "temp_audio"
+    temp_dir.mkdir(parents=True, exist_ok=True)
 
     # Generate a unique session ID for this podcast
     session_id = str(uuid.uuid4())
-    output_path = f"podcasts/{session_id}_podcast.mp3"
-    os.makedirs("podcasts", exist_ok=True)
+    podcast_dir = Path(file_root) / "podcasts"
+    podcast_dir.mkdir(parents=True, exist_ok=True)
+    output_path = str(podcast_dir / f"{session_id}_podcast.mp3")
 
     if app_config.TTS_SERVICE != "local/kokoro":
         raise RuntimeError(
@@ -167,7 +170,7 @@ async def create_merged_podcast_audio(
         voice = get_voice_for_provider(
             app_config.TTS_SERVICE, speaker_id, lang_code=lang_code
         )
-        filename = f"{temp_dir}/{session_id}_{index}.wav"
+        filename = str(temp_dir / f"{session_id}_{index}.wav")
 
         try:
             audio_path = await kokoro_service.generate_speech(

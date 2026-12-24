@@ -1,79 +1,25 @@
-"""
-Podcast generation tool for the Taiyi agent.
+"""Podcast generation tool backed by the shared dispatcher and occupancy service."""
 
-This module provides a factory function for creating the generate_podcast tool
-that submits a Celery task for background podcast generation. The frontend
-polls for completion and auto-updates when the podcast is ready.
+from __future__ import annotations
 
-Duplicate request prevention:
-- Only one podcast can be generated at a time per search space
-- Uses Redis to track active podcast tasks
-- Returns a friendly message if a podcast is already being generated
-"""
-
-import os
+import logging
+from contextlib import suppress
 from typing import Any
+from uuid import uuid4
 
-import redis
 from langchain.tools import ToolRuntime, tool
 
 from app.agents.new_chat.context import TaiyiContext
+from app.infrastructure.tasks import namespace as task_namespace
+from app.infrastructure.tasks.dispatcher import get_task_dispatcher
+from app.services import podcast_activity
 
-# Redis connection for tracking active podcast tasks
-# Uses the same Redis instance as Celery
-REDIS_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
-_redis_client: redis.Redis | None = None
-
-
-def get_redis_client() -> redis.Redis:
-    """Get or create Redis client for podcast task tracking."""
-    global _redis_client
-    if _redis_client is None:
-        _redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-    return _redis_client
-
-
-def get_active_podcast_key(search_space_id: int) -> str:
-    """Generate Redis key for tracking active podcast task."""
-    return f"podcast:active:{search_space_id}"
-
-
-def get_active_podcast_task(search_space_id: int) -> str | None:
-    """Check if there's an active podcast task for this search space."""
-    try:
-        client = get_redis_client()
-        return client.get(get_active_podcast_key(search_space_id))
-    except Exception:
-        # If Redis is unavailable, allow the request (fail open)
-        return None
-
-
-def set_active_podcast_task(search_space_id: int, task_id: str) -> None:
-    """Mark a podcast task as active for this search space."""
-    try:
-        client = get_redis_client()
-        # Set with 30-minute expiry as safety net (podcast should complete before this)
-        client.setex(get_active_podcast_key(search_space_id), 1800, task_id)
-    except Exception as e:
-        print(f"[generate_podcast] Warning: Could not set active task in Redis: {e}")
-
-
-def clear_active_podcast_task(search_space_id: int) -> None:
-    """Clear the active podcast task for this search space."""
-    try:
-        client = get_redis_client()
-        client.delete(get_active_podcast_key(search_space_id))
-    except Exception as e:
-        print(f"[generate_podcast] Warning: Could not clear active task in Redis: {e}")
+logger = logging.getLogger(__name__)
+_QUEUE_ERROR = "Podcast generation could not be queued"
 
 
 def create_generate_podcast_tool():
-    """
-    Factory function to create the runtime-injected generate_podcast tool.
-
-    Returns:
-        A configured tool function for generating podcasts
-    """
+    """Create the runtime-injected generate_podcast tool."""
 
     @tool
     async def generate_podcast(
@@ -82,92 +28,104 @@ def create_generate_podcast_tool():
         podcast_title: str = "Taiyi Podcast",
         user_prompt: str | None = None,
     ) -> dict[str, Any]:
-        """
-        Generate a podcast from the provided content.
+        """Generate a podcast from the provided content.
 
         Use this tool when the user asks to create, generate, or make a podcast.
-        Common triggers include phrases like:
-        - "Give me a podcast about this"
-        - "Create a podcast from this conversation"
-        - "Generate a podcast summary"
-        - "Make a podcast about..."
-        - "Turn this into a podcast"
-
-        The tool will start generating a podcast in the background.
-        The podcast will be available once generation completes.
-
-        IMPORTANT: Only one podcast can be generated at a time. If a podcast
-        is already being generated, this tool will return a message asking
-        the user to wait.
+        Only one podcast can be generated at a time per instance and search space.
 
         Args:
             source_content: The text content to convert into a podcast.
-                           This can be a summary, research findings, or any text
-                           the user wants transformed into an audio podcast.
-            podcast_title: Title for the podcast (default: "Taiyi Podcast")
+            podcast_title: Title for the podcast (default: "Taiyi Podcast").
             user_prompt: Optional instructions for podcast style, tone, or format.
-                        For example: "Make it casual and fun" or "Focus on the key insights"
 
         Returns:
-            A dictionary containing:
-            - status: "processing" (task submitted), "already_generating", or "error"
-            - task_id: The Celery task ID for polling status (if processing)
-            - title: The podcast title
-            - message: Status message for the user
+            A dictionary with processing, already_generating, or error status.
         """
         try:
-            search_space_id = runtime.context.search_space_id
-
-            # Check if a podcast is already being generated for this search space
-            active_task_id = get_active_podcast_task(search_space_id)
-            if active_task_id:
-                print(
-                    f"[generate_podcast] Blocked duplicate request. Active task: {active_task_id}"
+            search_space_id = int(runtime.context.search_space_id)
+            namespace = task_namespace.runtime_task_namespace()
+            instance_id = namespace.instance_id
+            task_id = str(uuid4())
+            try:
+                occupied = podcast_activity.acquire_active_podcast(
+                    instance_id, search_space_id, task_id
                 )
+            except Exception as exc:
+                logger.warning(
+                    "Podcast occupancy unavailable (%s)", type(exc).__name__
+                )
+                return {"status": "error", "error": _QUEUE_ERROR, "task_id": None}
+            if not occupied:
+                with suppress(Exception):
+                    task_id = (
+                        podcast_activity.get_active_podcast_task(
+                            instance_id, search_space_id
+                        )
+                        or task_id
+                    )
                 return {
                     "status": "already_generating",
-                    "task_id": active_task_id,
+                    "task_id": task_id,
                     "title": podcast_title,
-                    "message": "A podcast is already being generated. Please wait for it to complete before requesting another one.",
+                    "message": "A podcast is already being generated. Please wait.",
                 }
 
-            # Import Celery task here to avoid circular imports
-            from app.tasks.celery_tasks.podcast_tasks import (
-                generate_content_podcast_task,
-            )
+            submitted = False
+            try:
+                dispatcher = get_task_dispatcher()
+                execution_id = await dispatcher.submit(
+                    "generate_content_podcast",
+                    (),
+                    {
+                        "source_content": source_content,
+                        "search_space_id": search_space_id,
+                        "podcast_title": podcast_title,
+                        "user_prompt": user_prompt,
+                    },
+                    task_id=task_id,
+                )
+                if (
+                    not isinstance(execution_id, str)
+                    or not execution_id.strip()
+                    or execution_id != task_id
+                ):
+                    raise RuntimeError("task adapter changed execution ID")
+                submitted = True
+                podcast_activity.record_podcast_task_owner(
+                    instance_id, task_id, search_space_id
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Podcast dispatch failed for task %s (%s)",
+                    task_id,
+                    type(exc).__name__,
+                )
+                if submitted:
+                    with suppress(Exception):
+                        podcast_activity.clear_podcast_task_owner(
+                            instance_id, task_id
+                        )
+                with suppress(Exception):
+                    podcast_activity.release_active_podcast(
+                        instance_id, search_space_id, task_id
+                    )
+                return {"status": "error", "error": _QUEUE_ERROR, "task_id": None}
 
-            # Submit Celery task for background processing
-            task = generate_content_podcast_task.delay(
-                source_content=source_content,
-                search_space_id=search_space_id,
-                podcast_title=podcast_title,
-                user_prompt=user_prompt,
-            )
-
-            # Mark this task as active
-            set_active_podcast_task(search_space_id, task.id)
-
-            print(f"[generate_podcast] Submitted Celery task: {task.id}")
-
-            # Return immediately with task_id for polling
+            logger.info("Submitted podcast task %s", task_id)
             return {
                 "status": "processing",
-                "task_id": task.id,
+                "task_id": task_id,
                 "title": podcast_title,
                 "message": "Podcast generation started. This may take a few minutes.",
             }
-
-        except Exception as e:
-            error_message = str(e)
-            print(f"[generate_podcast] Error submitting task: {error_message}")
-            return {
-                "status": "error",
-                "error": error_message,
-                "title": podcast_title,
-                "task_id": None,
-            }
+        except Exception as exc:
+            logger.warning("Podcast tool failed (%s)", type(exc).__name__)
+            return {"status": "error", "error": _QUEUE_ERROR, "task_id": None}
 
     # LangChain 1.7 keeps injected runtime args on ``args_schema``; expose only
     # model-facing fields so Pydantic can serialize the tool schema.
     generate_podcast.args_schema = generate_podcast.tool_call_schema
     return generate_podcast
+
+
+__all__ = ["create_generate_podcast_tool"]

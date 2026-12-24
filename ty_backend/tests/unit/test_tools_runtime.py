@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -91,19 +91,35 @@ async def test_generate_podcast_reads_search_space_from_runtime():
     fake_runtime = SimpleNamespace(context=ctx)
     podcast_tool = create_generate_podcast_tool()
 
-    fake_task = MagicMock(id="celery-task-456")
+    fake_namespace = SimpleNamespace(instance_id="instance-123")
+
+    async def submit(name, args, kwargs, *, task_id):
+        return task_id
+
+    dispatcher = SimpleNamespace(
+        submit=AsyncMock(side_effect=submit), revoke=AsyncMock()
+    )
+    from app.agents.new_chat.tools import podcast as podcast_tool_module
 
     with (
-        patch(
-            "app.agents.new_chat.tools.podcast.get_active_podcast_task",
-            return_value=None,
+        patch.object(
+            podcast_tool_module.task_namespace,
+            "runtime_task_namespace",
+            return_value=fake_namespace,
         ),
-        patch("app.agents.new_chat.tools.podcast.set_active_podcast_task") as mock_set,
-        patch(
-            "app.tasks.celery_tasks.podcast_tasks.generate_content_podcast_task"
-        ) as mock_celery_task,
+        patch.object(
+            podcast_tool_module.podcast_activity,
+            "acquire_active_podcast",
+            return_value=True,
+        ) as mock_acquire,
+        patch.object(
+            podcast_tool_module.podcast_activity,
+            "record_podcast_task_owner",
+        ) as mock_record,
+        patch.object(
+            podcast_tool_module, "get_task_dispatcher", return_value=dispatcher
+        ),
     ):
-        mock_celery_task.delay.return_value = fake_task
         result = await podcast_tool.coroutine(
             source_content="Detailed notes content",
             podcast_title="Weekly Review",
@@ -111,11 +127,17 @@ async def test_generate_podcast_reads_search_space_from_runtime():
         )
 
     assert result["status"] == "processing"
-    assert result["task_id"] == "celery-task-456"
-    mock_celery_task.delay.assert_called_once_with(
-        source_content="Detailed notes content",
-        search_space_id=123,
-        podcast_title="Weekly Review",
-        user_prompt=None,
+    task_id = result["task_id"]
+    mock_acquire.assert_called_once_with("instance-123", 123, task_id)
+    dispatcher.submit.assert_awaited_once_with(
+        "generate_content_podcast",
+        (),
+        {
+            "source_content": "Detailed notes content",
+            "search_space_id": 123,
+            "podcast_title": "Weekly Review",
+            "user_prompt": None,
+        },
+        task_id=task_id,
     )
-    mock_set.assert_called_once_with(123, "celery-task-456")
+    mock_record.assert_called_once_with("instance-123", task_id, 123)

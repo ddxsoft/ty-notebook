@@ -34,6 +34,7 @@ from app.db import (
     ReaderItem,
     get_async_session,
 )
+from app.infrastructure.tasks.dispatcher import get_task_dispatcher
 from app.tasks.celery_tasks.writing_tasks import _execute_book_job
 from app.users import current_active_user
 from tests.writing_m3_support import USER_ID
@@ -95,6 +96,17 @@ def check_permission_mock():
         yield check
 
 
+class RecordingDispatcher:
+    async def submit(self, name, args, kwargs, *, task_id):
+        return task_id
+
+    async def revoke(self, task_id, *, terminate=False):
+        return None
+
+    async def state(self, task_id):
+        raise AssertionError("not used")
+
+
 def _app(session) -> FastAPI:
     from app.routes.writing_ai_routes import writing_ai_router
     from app.routes.writing_jobs_routes import writing_jobs_router
@@ -153,11 +165,17 @@ async def _create_chapter(app: FastAPI, book_id: int, title: str, content: str) 
 
 
 async def _start_job(app: FastAPI, book_id: int, payload: dict) -> dict:
-    with patch("app.routes.writing_jobs_routes.run_book_job_task") as task:
-        task.delay.return_value = SimpleNamespace(id=f"celery-{payload['job_type']}")
+    previous = app.dependency_overrides.get(get_task_dispatcher)
+    app.dependency_overrides[get_task_dispatcher] = lambda: RecordingDispatcher()
+    try:
         response = await _request(
             app, "POST", f"/api/v1/books/{book_id}/jobs", json=payload
         )
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_task_dispatcher, None)
+        else:
+            app.dependency_overrides[get_task_dispatcher] = previous
     assert response.status_code == 201, response.text
     return response.json()
 

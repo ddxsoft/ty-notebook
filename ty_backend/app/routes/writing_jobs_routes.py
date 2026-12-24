@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+import logging
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -21,6 +22,11 @@ from app.db import (
     User,
     get_async_session,
 )
+from app.infrastructure.tasks.dispatcher import (
+    DispatchUnavailable,
+    TaskDispatcher,
+    get_task_dispatcher,
+)
 from app.schemas.writing import (
     BookJobCreate,
     BookJobRead,
@@ -32,12 +38,12 @@ from app.services.writing.exporter.export_service import (
     resolve_safe_export_path,
 )
 from app.services.writing.exporter.models import EXPORT_FORMATS
-from app.tasks.celery_tasks.writing_tasks import run_book_job_task
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
 _READ_MESSAGE = "You don't have permission to read this book"
 _UPDATE_MESSAGE = "You don't have permission to edit this book"
+logger = logging.getLogger(__name__)
 
 JOB_TYPES = frozenset(
     {"draft_chapter", "consistency_check", "bible_sync", "export_book"}
@@ -147,6 +153,7 @@ async def create_book_job(
     payload: BookJobCreate,
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     job_type = payload.job_type
     if job_type not in JOB_TYPES:
@@ -183,6 +190,7 @@ async def create_book_job(
     if chapter_id is not None:
         await _load_chapter(session, book, chapter_id)
 
+    execution_id = str(uuid4())
     job = BookJob(
         search_space_id=book.search_space_id,
         book_id=book.id,
@@ -194,22 +202,31 @@ async def create_book_job(
         progress_total=0,
         progress_message="等待后台执行",
         created_by_id=user.id,
+        celery_task_id=execution_id,
     )
     session.add(job)
-    await session.flush()
+    # Persist the queued row and its execution ID before any broker I/O.
+    await session.commit()
+    await session.refresh(job)
 
     try:
-        async_result = run_book_job_task.delay(job.id)
+        submitted_id = await dispatcher.submit(
+            "writing.run_book_job", (job.id,), {}, task_id=execution_id
+        )
+        if not isinstance(submitted_id, str) or not submitted_id.strip():
+            raise DispatchUnavailable("Task execution ID was not returned")
     except Exception as exc:
+        logger.warning(
+            "Could not enqueue book job %s (%s)", job.id, type(exc).__name__
+        )
         job.status = "failed"
-        job.error_message = f"Failed to enqueue job: {exc}"[:4000]
+        job.error_message = "Failed to enqueue job"
         await session.commit()
-        raise HTTPException(status_code=503, detail="后台任务队列不可用") from exc
+        raise HTTPException(status_code=503, detail="后台任务队列不可用") from None
 
-    task_id = getattr(async_result, "id", None)
-    if task_id:
-        job.celery_task_id = str(task_id)
-    await session.commit()
+    if submitted_id != execution_id:
+        job.celery_task_id = submitted_id
+        await session.commit()
     return BookJobRead.model_validate(job)
 
 
@@ -307,6 +324,7 @@ async def cancel_book_job(
     job_id: int,
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     book = await _load_book_with_permission(
         session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
@@ -322,9 +340,13 @@ async def cancel_book_job(
     await session.commit()
 
     if job.celery_task_id:
-        with suppress(Exception):
+        try:
             # The worker may already be gone; the DB status is authoritative.
-            run_book_job_task.AsyncResult(job.celery_task_id).revoke(terminate=True)
+            await dispatcher.revoke(job.celery_task_id, terminate=True)
+        except DispatchUnavailable:
+            logger.warning(
+                "Book job %s cancelled; execution service unavailable", job.id
+            )
     return BookJobRead.model_validate(job)
 
 

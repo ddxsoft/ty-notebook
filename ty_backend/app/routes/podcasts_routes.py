@@ -8,14 +8,12 @@ Note: The old Chat-based podcast generation has been removed.
 import os
 from pathlib import Path
 
-from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.celery_app import celery_app
 from app.db import (
     Permission,
     Podcast,
@@ -24,7 +22,14 @@ from app.db import (
     User,
     get_async_session,
 )
+from app.infrastructure.tasks.dispatcher import (
+    DispatchUnavailable,
+    TaskDispatcher,
+    get_task_dispatcher,
+)
+from app.infrastructure.tasks.namespace import runtime_task_namespace
 from app.schemas import PodcastRead
+from app.services.podcast_activity import get_podcast_task_owner
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
@@ -215,7 +220,9 @@ async def stream_podcast(
 @router.get("/podcasts/task/{task_id}/status")
 async def get_podcast_task_status(
     task_id: str,
+    session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     """
     Get the status of a podcast generation task.
@@ -227,45 +234,53 @@ async def get_podcast_task_status(
     - title: (only if status == "success")
     - error: (only if status == "error")
     """
+    namespace = runtime_task_namespace()
     try:
-        result = AsyncResult(task_id, app=celery_app)
-
-        if result.ready():
-            # Task completed
-            if result.successful():
-                task_result = result.result
-                if isinstance(task_result, dict):
-                    if task_result.get("status") == "success":
-                        return {
-                            "status": "success",
-                            "podcast_id": task_result.get("podcast_id"),
-                            "title": task_result.get("title"),
-                            "transcript_entries": task_result.get("transcript_entries"),
-                        }
-                    else:
-                        return {
-                            "status": "error",
-                            "error": task_result.get("error", "Unknown error"),
-                        }
-                else:
-                    return {
-                        "status": "error",
-                        "error": "Unexpected task result format",
-                    }
-            else:
-                # Task failed
-                return {
-                    "status": "error",
-                    "error": str(result.result) if result.result else "Task failed",
-                }
-        else:
-            # Task still processing
-            return {
-                "status": "processing",
-                "state": result.state,
-            }
-
-    except Exception as e:
+        owner = get_podcast_task_owner(namespace.instance_id, task_id)
+    except Exception:
         raise HTTPException(
-            status_code=500, detail=f"Error checking task status: {e!s}"
-        ) from e
+            status_code=503, detail="Podcast task ownership is unavailable"
+        ) from None
+    if owner is None or owner.get("instance_id") != namespace.instance_id:
+        raise HTTPException(status_code=404, detail="Podcast task not found")
+    search_space_id = int(owner["search_space_id"])
+    await check_permission(
+        session,
+        user,
+        search_space_id,
+        Permission.PODCASTS_READ.value,
+        "You don't have permission to read podcasts in this search space",
+    )
+    try:
+        snapshot = await dispatcher.state(task_id)
+    except DispatchUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Podcast task status is temporarily unavailable"
+        ) from None
+
+    if snapshot.state == "SUCCESS":
+        payload = snapshot.result
+        if not isinstance(payload, dict) or payload.get("status") != "success":
+            return {"status": "error", "error": "Podcast generation failed"}
+        try:
+            podcast_id = int(payload.get("podcast_id"))
+        except (TypeError, ValueError):
+            return {"status": "error", "error": "Podcast generation failed"}
+        result = await session.execute(
+            select(Podcast).where(
+                Podcast.id == podcast_id,
+                Podcast.search_space_id == search_space_id,
+            )
+        )
+        podcast = result.scalars().first()
+        if podcast is None:
+            return {"status": "error", "error": "Podcast generation failed"}
+        return {
+            "status": "success",
+            "podcast_id": int(podcast.id),
+            "title": podcast.title,
+            "transcript_entries": len(podcast.podcast_transcript or []),
+        }
+    if snapshot.state == "FAILURE":
+        return {"status": "error", "error": "Podcast generation failed"}
+    return {"status": "processing", "state": snapshot.state}
