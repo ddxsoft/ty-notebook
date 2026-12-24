@@ -204,6 +204,7 @@ async def search_knowledge_base_async(
     top_k: int = 10,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
+    user_id: Any | None = None,
 ) -> str:
     """
     Search the user's knowledge base for relevant documents.
@@ -222,6 +223,23 @@ async def search_knowledge_base_async(
     Returns:
         Formatted string with search results
     """
+    if user_id is not None:
+        # Authorization happens before any retriever/LLM/tool work and outside
+        # the per-type catch below, so a denial never becomes an empty result.
+        from app.db import Permission, User
+        from app.utils.rbac import check_permission
+
+        user = await db_session.get(User, user_id)
+        if user is None or not user.is_active:
+            raise PermissionError("inactive user")
+        await check_permission(
+            db_session,
+            user,
+            search_space_id,
+            Permission.DOCUMENTS_READ.value,
+            "You don't have permission to read documents in this search space",
+        )
+
     all_documents = []
 
     # Resolve date range (default last 2 years)
@@ -247,24 +265,23 @@ async def search_knowledge_base_async(
             )
             all_documents.extend(documents)
         except Exception as e:
+            from fastapi import HTTPException
+
+            if isinstance(e, HTTPException) and e.status_code in (401, 403):
+                raise
             print(f"Error searching document type {doc_type}: {e}")
             continue
 
-    # Deduplicate by content hash
+    # Stable document ID is the only dedup key: equal text from different
+    # sources must retain both citations.
     seen_doc_ids: set[Any] = set()
-    seen_hashes: set[int] = set()
     deduplicated: list[dict[str, Any]] = []
     for doc in all_documents:
-        doc_id = (doc.get("document", {}) or {}).get("id")
-        content = (doc.get("content", "") or "").strip()
-        content_hash = hash(content)
-
-        if (doc_id and doc_id in seen_doc_ids) or content_hash in seen_hashes:
+        doc_id = doc.get("document_id") or (doc.get("document", {}) or {}).get("id")
+        if doc_id is not None and doc_id in seen_doc_ids:
             continue
-
-        if doc_id:
+        if doc_id is not None:
             seen_doc_ids.add(doc_id)
-        seen_hashes.add(content_hash)
         deduplicated.append(doc)
 
     return format_documents_for_context(deduplicated)
@@ -332,6 +349,7 @@ def create_search_knowledge_base_tool():
                 top_k=top_k,
                 start_date=parsed_start,
                 end_date=parsed_end,
+                user_id=ctx.user_id,
             )
 
     # LangChain 1.7 keeps injected runtime args on ``args_schema``; expose only
