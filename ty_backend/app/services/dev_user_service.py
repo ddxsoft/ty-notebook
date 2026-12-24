@@ -67,7 +67,7 @@ async def ensure_dev_user_token(session: AsyncSession) -> str:
         _update_env_file(env_path, "NEXT_PUBLIC_AUTH_TOKEN", token)
 
     logger.info("Dev user email: %s", config.DEV_AUTO_USER_EMAIL)
-    logger.info("Dev token: %s", token)
+    logger.info("Dev token issued for configured development user")
     logger.info(
         "Frontend token path: %s",
         config.DEV_FRONTEND_ENV_PATH

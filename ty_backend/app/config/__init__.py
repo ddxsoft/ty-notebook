@@ -104,7 +104,7 @@ class Config:
         str(BASE_DIR / ".dev-token"),
     )
     DEV_AUTO_WRITE_FRONTEND_ENV = (
-        os.getenv("DEV_AUTO_WRITE_FRONTEND_ENV", "TRUE").upper() == "TRUE"
+        os.getenv("DEV_AUTO_WRITE_FRONTEND_ENV", "FALSE").upper() == "TRUE"
     )
     DEV_FRONTEND_ENV_PATH = os.getenv(
         "DEV_FRONTEND_ENV_PATH",

@@ -7,7 +7,7 @@ export function getAuthToken(): string | null {
             return stored;
         }
     }
-    return process.env.NEXT_PUBLIC_AUTH_TOKEN || null;
+    return null;
 }
 
 export function getAuthHeaders(): HeadersInit {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { backendApiBase } from '@/lib/server/backend-url';
 
 export const runtime = 'edge';
 
@@ -48,16 +49,10 @@ export async function POST(req: NextRequest) {
             return new NextResponse('Invalid chat_id', { status: 400 });
         }
 
-        const backendUrl = process.env.BACKEND_URL || 'http://localhost:8000';
-        const apiBaseUrl = backendUrl.endsWith('/api/v1')
-            ? backendUrl
-            : `${backendUrl}/api/v1`;
+        const apiBaseUrl = backendApiBase().toString().replace(/\/$/, '');
 
         const cookie = req.headers.get('cookie');
-        const authHeader = req.headers.get('authorization')
-            || (process.env.NEXT_PUBLIC_AUTH_TOKEN
-                ? `Bearer ${process.env.NEXT_PUBLIC_AUTH_TOKEN}`
-                : undefined);
+        const authHeader = req.headers.get('authorization') || undefined;
 
         const response = await fetch(`${apiBaseUrl}/new_chat`, {
             method: 'POST',
