@@ -70,6 +70,8 @@ class _Session:
         self.rollbacks = 0
 
     async def execute(self, _statement):
+        if getattr(_statement, "is_update", False):
+            return SimpleNamespace(rowcount=1)
         if not self.results:
             return _Result()
         return self.results.popleft()

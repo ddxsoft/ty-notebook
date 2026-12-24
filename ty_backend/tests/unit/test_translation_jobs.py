@@ -72,6 +72,11 @@ class FakeSession:
 
     async def execute(self, statement):
         self.statements.append(statement)
+        if getattr(statement, "is_update", False):
+            for key, value in statement.compile().params.items():
+                if key in {"status", "celery_task_id", "error_message"}:
+                    setattr(self.job, key, value)
+            return SimpleNamespace(rowcount=1)
         if self.results:
             return self.results.popleft()
         return _Result()
@@ -404,6 +409,7 @@ def test_translate_reader_item_task_runs_with_concurrency_limits_and_skips(monke
             _Result(scalars=["running"]),  # final cancellation probe
         ]
     )
+    session.job = job
     provider = JobProvider(delay=0.01)
 
     def session_factory():

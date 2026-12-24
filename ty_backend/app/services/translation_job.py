@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 
 from app.config import config
 from app.db import (
@@ -272,11 +272,7 @@ async def _run_translation_job(
     if job is None:
         logger.warning("Translation job %s not found", job_id)
         return False
-    if (
-        task_id is not None
-        and job.celery_task_id
-        and job.celery_task_id != task_id
-    ):
+    if task_id is not None and job.celery_task_id and job.celery_task_id != task_id:
         logger.warning("Rejected stale translation execution for job %s", job_id)
         return False
     if job.status == "cancelled":
@@ -284,12 +280,31 @@ async def _run_translation_job(
     if job.status in {"completed", "failed"}:
         return True
 
+    async def transition(expected: str, status: str, **values) -> bool:
+        previous_id = job.celery_task_id if expected == "queued" else task_id
+        result = await session.execute(
+            update(TranslationJob)
+            .where(
+                TranslationJob.id == job_id,
+                TranslationJob.celery_task_id == previous_id,
+                TranslationJob.status == expected,
+            )
+            .values(status=status, celery_task_id=task_id, **values)
+            .execution_options(synchronize_session="fetch")
+        )
+        if result.rowcount != 1:
+            await session.rollback()
+            return False
+        return True
+
     owned_provider = provider is None
     try:
-        job.status = "running"
-        job.error_message = None
-        if task_id is not None and not job.celery_task_id:
-            job.celery_task_id = task_id
+        if task_id is not None:
+            if not await transition("queued", "running", error_message=None):
+                return False
+        else:
+            job.status = "running"
+            job.error_message = None
         await session.commit()
         if provider is None:
             provider = get_translation_provider()
@@ -316,12 +331,14 @@ async def _run_translation_job(
             skip_references,
             skip_user_edited,
         )
+        if task_id is not None and not await transition("running", "running"):
+            return False
         job.total_blocks = len(work.pending)
         job.skipped_blocks = work.skipped_blocks
-        await session.commit()
         if not work.pending:
             job.status = "completed"
-            await session.commit()
+        await session.commit()
+        if not work.pending:
             return True
 
         glossary_result = await session.execute(
@@ -373,12 +390,9 @@ async def _run_translation_job(
                 return_exceptions=True,
             )
             if task_id is not None:
-                # Another session may have cancelled or re-claimed this job
-                # while the provider was running outside the write transaction.
-                await session.refresh(job)
-                if job.status == "cancelled" or job.celery_task_id != task_id:
-                    cancelled = True
-                    break
+                # Lock the owned row only while storing this batch.
+                if not await transition("running", "running"):
+                    return False
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     logger.warning(
@@ -403,11 +417,10 @@ async def _run_translation_job(
             await session.commit()
 
         if task_id is not None:
-            await session.refresh(job)
-            if job.celery_task_id != task_id:
+            if not await transition("running", "completed"):
                 return False
-            if job.status == "cancelled":
-                cancelled = True
+            await session.commit()
+            return True
         if not cancelled and await _job_is_cancelled(session, job_id):
             cancelled = True
         if cancelled:
@@ -421,6 +434,14 @@ async def _run_translation_job(
         logger.exception("Translation job %s failed", job_id)
         try:
             await session.rollback()
+            if task_id is not None:
+                if await transition(
+                    "running",
+                    "failed",
+                    error_message=(str(exc) or type(exc).__name__)[:4000],
+                ):
+                    await session.commit()
+                return False
             refreshed_result = await session.execute(
                 select(TranslationJob).where(TranslationJob.id == job_id)
             )

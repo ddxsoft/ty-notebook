@@ -224,6 +224,8 @@ async def main():
 
     worker = asyncio.create_task(run_job())
     await asyncio.wait_for(started.wait(), timeout=5)
+    # A second delivery while the first model request is suspended must exit.
+    assert await asyncio.wait_for(run_job(), timeout=2) is False
     await asyncio.wait_for(foreground_save(), timeout=3)
     assert save_done.is_set() and not release.is_set()
     release.set()
