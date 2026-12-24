@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import subprocess
 from contextlib import closing
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -111,28 +110,11 @@ def test_save_and_retry_during_outage(live_stack):
         assert queued_without_receipt == 0
 
     # Restore Redis on the same port and retry; only the new job executes.
-    from tests.m4.live_stack import _redis_command, _stop, _wait_redis
+    from tests.m4.live_stack import _start_redis, _stop, _wait_redis
 
     port = urlsplit(live_stack.broker_url).port
     assert port is not None
-    log_handle = live_stack.redis_log.open("ab")
-    replacement = subprocess.Popen(
-        [
-            *_redis_command(),
-            "--port",
-            str(port),
-            "--bind",
-            "0.0.0.0",
-            "--protected-mode",
-            "no",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-        ],
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-    )
+    replacement = _start_redis(port, live_stack.redis_log)
     try:
         _wait_redis(port, replacement, live_stack.redis_log)
         client = redis.Redis(host="127.0.0.1", port=port)
@@ -155,7 +137,6 @@ def test_save_and_retry_during_outage(live_stack):
         client.shutdown(nosave=True)
     finally:
         _stop(replacement)
-        log_handle.close()
 
 
 def test_lost_ack_then_late_worker(live_stack):

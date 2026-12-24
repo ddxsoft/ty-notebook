@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -22,28 +21,11 @@ from app.schemas.writing import BookJobCreate
 
 @pytest.fixture
 def redis_url(tmp_path):
-    from tests.m4.live_stack import _redis_command, _stop, _wait_redis, free_port
+    from tests.m4.live_stack import _start_redis, _stop, _wait_redis, free_port
 
     port = free_port()
     log_path = tmp_path / "redis.log"
-    handle = log_path.open("wb")
-    process = subprocess.Popen(
-        [
-            *_redis_command(),
-            "--port",
-            str(port),
-            "--bind",
-            "0.0.0.0",
-            "--protected-mode",
-            "no",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-        ],
-        stdout=handle,
-        stderr=subprocess.STDOUT,
-    )
+    process = _start_redis(port, log_path)
     try:
         _wait_redis(port, process, log_path)
         url = f"redis://127.0.0.1:{port}/0"
@@ -53,7 +35,6 @@ def redis_url(tmp_path):
             client.shutdown(nosave=True)
     finally:
         _stop(process)
-        handle.close()
 
 
 class _ScalarResult:
@@ -390,11 +371,13 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     owner = podcast_activity.get_podcast_task_owner(
         "instance-a", "new-task", client=client
     )
-    assert owner == {
-        "instance_id": "instance-a",
-        "task_id": "new-task",
-        "search_space_id": 42,
-    }
+    assert owner["instance_id"] == "instance-a"
+    assert owner["task_id"] == "new-task"
+    assert owner["search_space_id"] == 42
+    # The record also carries the retry payload link; a bare record stays empty.
+    assert owner["podcast_id"] is None
+    assert owner["payload"] is None
+    assert owner["created_at"] > 0
     assert podcast_activity.get_podcast_task_owner(
         "instance-b", "new-task", client=client
     ) is None

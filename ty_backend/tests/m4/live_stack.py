@@ -21,8 +21,8 @@ from uuid import uuid4
 import httpx
 import pytest
 import redis
-from celery import Celery
 
+from celery import Celery
 from tests.m1.test_local import _env
 
 
@@ -33,6 +33,8 @@ def free_port() -> int:
 
 
 def _wsl_redis_command() -> list[str] | None:
+    if os.environ.get("M4_SKIP_WSL", "").strip().lower() in {"1", "true", "yes"}:
+        return None
     wsl = shutil.which("wsl.exe") or shutil.which("wsl")
     if not wsl:
         return None
@@ -43,26 +45,143 @@ def _wsl_redis_command() -> list[str] | None:
         "Ubuntu-24.04",
     ]
     for distro in dict.fromkeys(item for item in candidates if item):
-        probe = subprocess.run(
-            [wsl, "-d", distro, "--", "redis-server", "--version"],
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
+        try:
+            probe = subprocess.run(
+                [wsl, "-d", distro, "--", "redis-server", "--version"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            continue
         if probe.returncode == 0:
             return [wsl, "-d", distro, "--", "redis-server"]
     return None
 
 
-def _redis_command() -> list[str]:
+_REDIS_FLAGS = [
+    "--bind",
+    "0.0.0.0",
+    "--protected-mode",
+    "no",
+    "--save",
+    "",
+    "--appendonly",
+    "no",
+]
+
+
+class _DockerRedis:
+    """Popen-shaped handle for a detached Redis container on a host port."""
+
+    pid = -1
+
+    def __init__(self, docker: str, name: str) -> None:
+        self._docker = docker
+        self._name = name
+
+    def poll(self) -> int | None:
+        try:
+            probe = subprocess.run(
+                [
+                    self._docker,
+                    "inspect",
+                    "-f",
+                    "{{.State.Running}}",
+                    self._name,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        except subprocess.SubprocessError:
+            return 0
+        return None if probe.stdout.strip() == "true" else 0
+
+    def terminate(self) -> None:
+        subprocess.run(
+            [self._docker, "rm", "-f", self._name],
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+
+    kill = terminate
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.terminate()
+        return 0
+
+
+def _start_redis(
+    port: int, log_path: Path
+) -> subprocess.Popen | _DockerRedis:
+    """Start a throwaway Redis, preferring a native binary, WSL, then Docker."""
     native = shutil.which("redis-server")
     if native:
-        return [native]
+        handle = log_path.open("wb")
+        return subprocess.Popen(
+            [native, "--port", str(port), *_REDIS_FLAGS],
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+        )
     wsl = _wsl_redis_command()
     if wsl:
-        return wsl
+        handle = log_path.open("wb")
+        return subprocess.Popen(
+            [*wsl, "--port", str(port), *_REDIS_FLAGS],
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+        )
+    docker = shutil.which("docker")
+    image = os.environ.get("M4_REDIS_IMAGE") or "redis:7"
+    if docker and os.environ.get("M4_REDIS_DOCKER", "").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        name = f"m4-redis-{port}"
+        subprocess.run(
+            [docker, "rm", "-f", name],
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+        started = subprocess.run(
+            [
+                docker,
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                name,
+                "-p",
+                f"{port}:6379",
+                image,
+                "redis-server",
+                *_REDIS_FLAGS,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        if started.returncode != 0:
+            pytest.fail(
+                "Docker Redis failed to start: "
+                f"{(started.stderr or started.stdout).strip()[:500]}; "
+                f"pre-pull the image with `docker pull {image}`"
+            )
+        log_path.write_text(
+            f"docker container {name} ({image}) on port {port}\n",
+            encoding="utf-8",
+        )
+        return _DockerRedis(docker, name)
     pytest.fail(
-        "Real Redis is required for M4 worker tests; redis-server is unavailable"
+        "Real Redis is required for M4 worker tests; no redis-server, WSL Redis "
+        "or local Docker image is available"
     )
 
 
@@ -449,24 +568,7 @@ asyncio.run(seed_reader())
     log_handles = []
     redis_client = None
     try:
-        redis_log_handle = redis_log.open("wb")
-        log_handles.append(redis_log_handle)
-        redis_command = [
-            *_redis_command(),
-            "--port",
-            str(redis_port),
-            "--bind",
-            "0.0.0.0",
-            "--protected-mode",
-            "no",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-        ]
-        redis_process = subprocess.Popen(
-            redis_command, stdout=redis_log_handle, stderr=subprocess.STDOUT
-        )
+        redis_process = _start_redis(redis_port, redis_log)
         _wait_redis(redis_port, redis_process, redis_log)
         redis_client = redis.Redis(host="127.0.0.1", port=redis_port)
 
