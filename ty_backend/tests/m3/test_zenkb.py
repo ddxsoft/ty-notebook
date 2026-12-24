@@ -19,6 +19,7 @@ def test_zenkb_scope_and_history(sandbox, tmp_path) -> None:
         "test_zenkb_routes.py",
         "test_zenkb_middleware.py",
         "test_zenkb_stream_events.py",
+        "test_zenkb_subagent.py",
         "test_m2_zenkb_e2e.py",
     ]
     paths = []
@@ -57,3 +58,4 @@ def test_zenkb_scope_and_history(sandbox, tmp_path) -> None:
         timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert " passed" in result.stdout and " failed" not in result.stdout

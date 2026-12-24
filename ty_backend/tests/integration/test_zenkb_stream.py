@@ -17,6 +17,8 @@ from langchain_core.outputs import ChatGenerationChunk
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.agents.new_chat.chat_deepagent import clear_agent_cache
+from app.agents.new_chat.streams import stream_lifetime
+from app.agents.new_chat.thread_identity import ThreadIdentity
 from app.db import get_async_session
 from app.routes.zenkb_routes import router as zenkb_router
 from app.services.zenkb_client import ZenKBClient
@@ -145,6 +147,9 @@ class _PersistSession:
     def add(self, obj):
         self.added.append(obj)
 
+    def add_all(self, objects):
+        self.added.extend(objects)
+
     async def commit(self):
         self.committed += 1
 
@@ -243,6 +248,9 @@ async def test_stream_new_chat_emits_full_sse_evidence_sequence():
         )
 
     client = ZenKBClient(base_url=ZENKB_URL, api_token="tok_m3_e2e_reader")
+    identity = ThreadIdentity(
+        chat_id=42, search_space_id=5, user_id="u1", instance_id=None, session_uuid=None
+    )
     try:
         with respx.mock(base_url=ZENKB_URL) as mock:
             _register_readiness_routes(mock)
@@ -267,17 +275,26 @@ async def test_stream_new_chat_emits_full_sse_evidence_sequence():
                     side_effect=capture_persist,
                 ),
                 patch("app.tasks.chat.stream_new_chat.config.ZENKB_ENABLED", True),
+                patch(
+                    "app.tasks.chat.stream_new_chat.async_session_maker",
+                    _PersistSessionMaker(persist_session),
+                ),
+                patch.object(ThreadIdentity, "authorize", new=AsyncMock()),
+                patch.object(ThreadIdentity, "claim", new=AsyncMock()),
+                patch(
+                    "app.tasks.chat.stream_new_chat.reconcile_turn",
+                    new=AsyncMock(return_value=[]),
+                ),
             ):
-                chunks = [
-                    chunk
-                    async for chunk in stream_new_chat(
-                        user_query="How does ZenKB index text?",
-                        search_space_id=5,
-                        chat_id=42,
-                        session=_space_session(),
-                        user_id="u1",
-                    )
-                ]
+                async with stream_lifetime():
+                    chunks = [
+                        chunk
+                        async for chunk in stream_new_chat(
+                            identity=identity,
+                            user_query="How does ZenKB index text?",
+                            session=_space_session(),
+                        )
+                    ]
     finally:
         await client.aclose()
 
@@ -422,6 +439,9 @@ async def test_persisted_citation_can_be_resolved_and_feedback_submitted():
         )
 
     client = ZenKBClient(base_url=ZENKB_URL, api_token="tok_m3_e2e_reader")
+    identity = ThreadIdentity(
+        chat_id=42, search_space_id=5, user_id="u1", instance_id=None, session_uuid=None
+    )
     try:
         with respx.mock(base_url=ZENKB_URL) as mock:
             _register_readiness_routes(mock)
@@ -454,17 +474,26 @@ async def test_persisted_citation_can_be_resolved_and_feedback_submitted():
                     side_effect=capture_persist,
                 ),
                 patch("app.tasks.chat.stream_new_chat.config.ZENKB_ENABLED", True),
+                patch(
+                    "app.tasks.chat.stream_new_chat.async_session_maker",
+                    _PersistSessionMaker(persist_session),
+                ),
+                patch.object(ThreadIdentity, "authorize", new=AsyncMock()),
+                patch.object(ThreadIdentity, "claim", new=AsyncMock()),
+                patch(
+                    "app.tasks.chat.stream_new_chat.reconcile_turn",
+                    new=AsyncMock(return_value=[]),
+                ),
             ):
-                _ = [
-                    chunk
-                    async for chunk in stream_new_chat(
-                        user_query="How does ZenKB index text?",
-                        search_space_id=5,
-                        chat_id=42,
-                        session=_space_session(),
-                        user_id="u1",
-                    )
-                ]
+                async with stream_lifetime():
+                    _ = [
+                        chunk
+                        async for chunk in stream_new_chat(
+                            identity=identity,
+                            user_query="How does ZenKB index text?",
+                            session=_space_session(),
+                        )
+                    ]
 
             assert search_route.call_count == 1
             assert len(persist_session.added) == 2
