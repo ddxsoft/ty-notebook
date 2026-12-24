@@ -18,6 +18,7 @@ from tests.m4.live_stack import (
     postgres_container,
     prepare_local_instance,
     prepare_server_instance,
+    restart_worker,
     start_stack,
     start_web,
 )
@@ -194,3 +195,110 @@ def test_two_web_entries_serve_their_own_instance(sandbox, tmp_path):
         assert streamed.status_code == 200, streamed.text
         assert "text/event-stream" in streamed.headers.get("content-type", "")
         assert "data:" in streamed.text
+
+
+def test_same_ids_on_two_instances_keep_their_own_content(sandbox, tmp_path):
+    env_a, identity_a = prepare_local_instance(
+        sandbox, tmp_path / "a", name="a", content="青竹与松风的摘录", title="书 A"
+    )
+    env_b, identity_b = prepare_local_instance(
+        sandbox, tmp_path / "b", name="b", content="古琴谱与汤剂的摘录", title="书 B"
+    )
+
+    with ExitStack() as lifetime:
+        first = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="a", env=env_a, identity=identity_a
+            )
+        )
+        second = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="b", env=env_b, identity=identity_b
+            )
+        )
+
+        # Fresh databases hand out the same business IDs on both instances.
+        assert (first.item_id, first.chapter_id) == (
+            second.item_id,
+            second.chapter_id,
+        )
+
+        def blocks(stack) -> str:
+            response = httpx.get(
+                f"{stack.api_url}/api/v1/reader/items/{stack.item_id}"
+                f"/chapters/{stack.chapter_id}/blocks",
+                headers=stack.headers(),
+                timeout=20,
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["blocks"][0]["source_text"]
+
+        assert blocks(first) == "青竹与松风的摘录"
+        assert blocks(second) == "古琴谱与汤剂的摘录"
+
+        job_a = first.submit_translation().json()
+        job_b = second.submit_translation().json()
+        first.wait_job(job_a["id"], timeout=90)
+        second.wait_job(job_b["id"], timeout=90)
+        assert first.translation_count() == 1
+        assert second.translation_count() == 1
+        # Neither job list leaks the other instance's row despite equal IDs.
+        assert [job["id"] for job in first.list_jobs()] == [job_a["id"]]
+        assert [job["id"] for job in second.list_jobs()] == [job_b["id"]]
+
+
+def test_old_queue_is_drained_only_by_its_own_instance(sandbox, tmp_path):
+    env_a, identity_a = prepare_local_instance(sandbox, tmp_path / "a", name="a")
+    env_b, identity_b = prepare_local_instance(sandbox, tmp_path / "b", name="b")
+
+    with ExitStack() as lifetime:
+        first = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="a", env=env_a, identity=identity_a
+            )
+        )
+        second = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="b", env=env_b, identity=identity_b
+            )
+        )
+
+        _stop(first.worker_process)
+        time.sleep(1)
+        stranded = first.submit_translation().json()
+        time.sleep(1.5)
+
+        assert first.job_row(stranded["id"])["status"] == "queued"
+        assert first.redis_client.llen(first.namespace["queue"]) >= 1
+        # The surviving instance neither sees the row nor consumes the message.
+        assert second.redis_client.llen(second.namespace["queue"]) == 0
+        assert [job["id"] for job in second.list_jobs()] == []
+
+        restart_worker(first)
+        drained = first.wait_job(stranded["id"], timeout=90)
+        assert drained["status"] == "completed"
+        assert first.redis_client.llen(first.namespace["queue"]) == 0
+        assert second.translation_count() == 0
+
+
+def test_foreign_instance_token_is_rejected(sandbox, tmp_path):
+    env_a, identity_a = prepare_local_instance(sandbox, tmp_path / "a", name="a")
+    env_b, identity_b = prepare_local_instance(sandbox, tmp_path / "b", name="b")
+
+    with ExitStack() as lifetime:
+        first = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="a", env=env_a, identity=identity_a
+            )
+        )
+        second = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="b", env=env_b, identity=identity_b
+            )
+        )
+
+        path = f"{second.api_url}/api/v1/reader/items/{second.item_id}/translate-jobs"
+        foreign = httpx.get(path, headers=first.headers(), timeout=20)
+        assert foreign.status_code == 401, foreign.text
+        own = httpx.get(path, headers=second.headers(), timeout=20)
+        assert own.status_code == 200, own.text

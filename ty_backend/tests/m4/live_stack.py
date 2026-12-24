@@ -303,6 +303,55 @@ def _stop(process: subprocess.Popen | None) -> None:
         process.wait(timeout=12)
 
 
+def _worker_command(env: dict[str, str], target: dict[str, Any]) -> list[str]:
+    profile = str(env.get("APP_PROFILE", "local"))
+    args = [
+        "-A",
+        "app.celery_app",
+        "worker",
+        "--loglevel=INFO",
+        "--queues",
+        target["queue"],
+        "--hostname",
+        target["worker_node"],
+        "--without-gossip",
+        "--without-mingle",
+        "--without-heartbeat",
+    ]
+    if sys.platform.startswith("win"):
+        args.extend(["--pool=solo", "--concurrency=1"])
+    if profile == "server" and sys.platform.startswith("win"):
+        return [
+            sys.executable,
+            "-c",
+            "import asyncio, sys\n"
+            "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
+            "from celery.bin.celery import main\n"
+            f"sys.argv = ['celery', *{args!r}]\n"
+            "main()\n",
+        ]
+    return [sys.executable, "-m", "celery", *args]
+
+
+def _spawn_worker(
+    sandbox: Path,
+    env: dict[str, str],
+    target: dict[str, Any],
+    log_path: Path,
+    *,
+    append: bool = False,
+) -> tuple[subprocess.Popen, Any]:
+    handle = log_path.open("ab" if append else "wb")
+    process = subprocess.Popen(
+        _worker_command(env, target),
+        cwd=sandbox,
+        env=env,
+        stdout=handle,
+        stderr=subprocess.STDOUT,
+    )
+    return process, handle
+
+
 class _ProviderHandler(BaseHTTPRequestHandler):
     requests: list[dict[str, Any]] = []
 
@@ -490,8 +539,13 @@ class LiveStack:
 
 _SEED_SCRIPT = r"""
 import json
+import hashlib
+import os
 from app import db
 from app.users import get_jwt_strategy
+
+CONTENT = os.environ.get("M4_SEED_CONTENT", "Hello live worker")
+TITLE = os.environ.get("M4_SEED_TITLE", "Live Worker Book")
 
 async def seed_reader():
     async with db.async_session_maker() as session:
@@ -513,7 +567,7 @@ async def seed_reader():
             search_space_id=space.id,
             source_type="upload",
             source_id="m4-live-reader",
-            title="Live Worker Book",
+            title=TITLE,
             kind="book",
             format="txt",
             source_lang="en",
@@ -531,7 +585,7 @@ async def seed_reader():
             title="Chapter",
             locator={},
             block_count=1,
-            char_count=len("Hello live worker"),
+            char_count=len(CONTENT),
         )
         session.add(chapter)
         await session.flush()
@@ -540,8 +594,8 @@ async def seed_reader():
             chapter_id=chapter.id,
             order_index=0,
             block_type="paragraph",
-            source_text="Hello live worker",
-            content_hash="live-hash",
+            source_text=CONTENT,
+            content_hash=hashlib.sha256(CONTENT.encode("utf-8")).hexdigest()[:16],
             locator={},
             translatable=True,
         )
@@ -710,44 +764,12 @@ def _live_stack(
         api_url = f"http://127.0.0.1:{api_port}"
         _wait_http(api_process, f"{api_url}/openapi.json", api_log)
 
-        worker_args = [
-            "-A",
-            "app.celery_app",
-            "worker",
-            "--loglevel=INFO",
-            "--queues",
-            target["queue"],
-            "--hostname",
-            target["worker_node"],
-            "--without-gossip",
-            "--without-mingle",
-            "--without-heartbeat",
-        ]
-        if sys.platform.startswith("win"):
-            worker_args.extend(["--pool=solo", "--concurrency=1"])
-        if profile == "server" and sys.platform.startswith("win"):
-            worker_command = [
-                sys.executable,
-                "-c",
-                "import asyncio, sys\n"
-                "asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n"
-                "from celery.bin.celery import main\n"
-                f"sys.argv = ['celery', *{worker_args!r}]\n"
-                "main()\n",
-            ]
-        else:
-            worker_command = [sys.executable, "-m", "celery", *worker_args]
         worker_process = None
         for attempt in range(2):
-            worker_log_handle = worker_log.open("ab" if attempt else "wb")
-            log_handles.append(worker_log_handle)
-            worker_process = subprocess.Popen(
-                worker_command,
-                cwd=sandbox,
-                env=env,
-                stdout=worker_log_handle,
-                stderr=subprocess.STDOUT,
+            worker_process, worker_log_handle = _spawn_worker(
+                sandbox, env, target, worker_log, append=bool(attempt)
             )
+            log_handles.append(worker_log_handle)
             try:
                 _wait_worker(
                     worker_process,
@@ -844,6 +866,23 @@ def live_stack(probe, sandbox: Path, tmp_path: Path):
 # Public names for tests that start more than one instance in a single test.
 start_stack = _live_stack
 
+
+def restart_worker(stack) -> subprocess.Popen:
+    """Bring a stopped instance worker back on its own queue and wait for it."""
+    process, handle = _spawn_worker(
+        stack.sandbox, stack.env, stack.namespace, stack.worker_log, append=True
+    )
+    try:
+        _wait_worker(process, stack.broker_url, stack.worker_log, timeout=180)
+    except Exception:
+        _stop(process)
+        handle.close()
+        raise
+    stack.worker_process = process
+    stack.worker_log_handle = handle
+    return process
+
+
 _WEB_ROOT = Path(__file__).resolve().parents[3] / "ty_web"
 
 
@@ -892,16 +931,24 @@ def start_web(
 
 
 def prepare_local_instance(
-    sandbox: Path, root: Path, *, name: str
+    sandbox: Path,
+    root: Path,
+    *,
+    name: str,
+    content: str = "Hello live worker",
+    title: str | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Migrate and seed one isolated Local instance rooted at ``root``."""
     env = _env(root)
     env.pop("EMBEDDING_MODEL", None)
     env.update(
+        SECRET_KEY=f"m4-{name}-secret",
         LONG_TERM_MEMORY_ENABLED="FALSE",
         ZENKB_ENABLED="FALSE",
         ZENKB_BASE_URL="http://127.0.0.1:1",
         ZENKB_API_TOKEN="synthetic",
+        M4_SEED_CONTENT=content,
+        M4_SEED_TITLE=title or f"M4 Live {name}",
         PYTHONUNBUFFERED="1",
     )
     migrated = subprocess.run(
@@ -1012,7 +1059,13 @@ def postgres_container(tmp_path: Path, *, image: str | None = None):
 
 
 def prepare_server_instance(
-    sandbox: Path, root: Path, *, name: str, database_url: str
+    sandbox: Path,
+    root: Path,
+    *,
+    name: str,
+    database_url: str,
+    content: str = "Hello live worker",
+    title: str | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Migrate and seed one isolated Server instance against PostgreSQL."""
     env = _env(root)
@@ -1020,12 +1073,15 @@ def prepare_server_instance(
     env.update(
         APP_PROFILE="server",
         DATABASE_URL=database_url,
+        SECRET_KEY=f"m4-{name}-secret",
         DEV_AUTO_USER="FALSE",
         LONG_TERM_MEMORY_ENABLED="FALSE",
         ZENKB_ENABLED="FALSE",
         ZENKB_BASE_URL="http://127.0.0.1:1",
         ZENKB_API_TOKEN="synthetic",
         OPENAI_EMBEDDING_DIMENSION="768",
+        M4_SEED_CONTENT=content,
+        M4_SEED_TITLE=title or f"M4 Live {name}",
         PYTHONUNBUFFERED="1",
     )
     migrated = subprocess.run(
