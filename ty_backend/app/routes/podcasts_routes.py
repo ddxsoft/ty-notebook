@@ -6,7 +6,10 @@ Note: The old Chat-based podcast generation has been removed.
 """
 
 import os
+import time
+from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -29,11 +32,20 @@ from app.infrastructure.tasks.dispatcher import (
 )
 from app.infrastructure.tasks.namespace import runtime_task_namespace
 from app.schemas import PodcastRead
-from app.services.podcast_activity import get_podcast_task_owner
+from app.services.podcast_activity import (
+    acquire_active_podcast,
+    get_podcast_task_owner,
+    record_podcast_task_owner,
+    release_active_podcast,
+)
+from app.services.task_recovery import classify_podcast_receipt
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
 router = APIRouter()
+
+_FAILED_TEXT = "Podcast generation failed"
+_NOT_READABLE_TEXT = "Podcast task status is temporarily unavailable"
 
 
 @router.get("/podcasts", response_model=list[PodcastRead])
@@ -251,36 +263,189 @@ async def get_podcast_task_status(
         Permission.PODCASTS_READ.value,
         "You don't have permission to read podcasts in this search space",
     )
+    podcast = await _load_linked_podcast(session, owner)
+    business_complete = podcast is not None and bool(podcast.file_location)
     try:
         snapshot = await dispatcher.state(task_id)
     except DispatchUnavailable:
-        raise HTTPException(
-            status_code=503, detail="Podcast task status is temporarily unavailable"
-        ) from None
+        # The broker/result backend can fail while the business record survives.
+        if business_complete:
+            return _business_success_payload(podcast)
+        if podcast is not None:
+            return {"status": "processing", "state": "unconfirmed"}
+        raise HTTPException(status_code=503, detail=_NOT_READABLE_TEXT) from None
 
     if snapshot.state == "SUCCESS":
         payload = snapshot.result
         if not isinstance(payload, dict) or payload.get("status") != "success":
-            return {"status": "error", "error": "Podcast generation failed"}
+            return {"status": "error", "error": _FAILED_TEXT}
         try:
             podcast_id = int(payload.get("podcast_id"))
         except (TypeError, ValueError):
-            return {"status": "error", "error": "Podcast generation failed"}
+            return {"status": "error", "error": _FAILED_TEXT}
         result = await session.execute(
             select(Podcast).where(
                 Podcast.id == podcast_id,
                 Podcast.search_space_id == search_space_id,
             )
         )
-        podcast = result.scalars().first()
-        if podcast is None:
-            return {"status": "error", "error": "Podcast generation failed"}
+        stored = result.scalars().first()
+        if stored is None:
+            return {"status": "error", "error": _FAILED_TEXT}
         return {
             "status": "success",
-            "podcast_id": int(podcast.id),
-            "title": podcast.title,
-            "transcript_entries": len(podcast.podcast_transcript or []),
+            "podcast_id": int(stored.id),
+            "title": stored.title,
+            "transcript_entries": len(stored.podcast_transcript or []),
         }
-    if snapshot.state == "FAILURE":
-        return {"status": "error", "error": "Podcast generation failed"}
+
+    decision = classify_podcast_receipt(
+        snapshot.state,
+        has_business_record=podcast is not None,
+        business_complete=business_complete,
+        age_seconds=_owner_age(owner),
+    )
+    if decision.state == "completed":
+        return _business_success_payload(podcast)
+    if decision.state == "cancelled":
+        return {"status": "cancelled"}
+    if decision.state == "failed":
+        return {"status": "error", "error": _FAILED_TEXT}
+    if decision.state in {"pending_reconcile", "retryable"}:
+        return {"status": "pending_reconcile", "retryable": True}
     return {"status": "processing", "state": snapshot.state}
+
+
+@router.post("/podcasts/task/{task_id}/retry")
+async def retry_podcast_task(
+    task_id: str,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+):
+    """Re-deliver an unsettled podcast task with a fresh execution ID.
+
+    The original dispatch payload is kept in the owner record, so a lost
+    delivery can be retried without asking the user to regenerate the script.
+    A task that is still processing or already completed is refused, and the
+    linked placeholder row is reused so the podcast list stays duplicate-free.
+    """
+    namespace = runtime_task_namespace()
+    try:
+        owner = get_podcast_task_owner(namespace.instance_id, task_id)
+    except Exception:
+        raise HTTPException(
+            status_code=503, detail="Podcast task ownership is unavailable"
+        ) from None
+    if owner is None or owner.get("instance_id") != namespace.instance_id:
+        raise HTTPException(status_code=404, detail="Podcast task not found")
+    search_space_id = int(owner["search_space_id"])
+    await check_permission(
+        session,
+        user,
+        search_space_id,
+        Permission.PODCASTS_CREATE.value,
+        "You don't have permission to create podcasts in this search space",
+    )
+    payload = owner.get("payload")
+    if not isinstance(payload, dict) or not payload.get("source_content"):
+        raise HTTPException(
+            status_code=409, detail="Podcast task cannot be retried automatically"
+        )
+
+    podcast = await _load_linked_podcast(session, owner)
+    snapshot = None
+    try:
+        snapshot = await dispatcher.state(task_id)
+    except DispatchUnavailable:
+        snapshot = None
+    if snapshot is not None:
+        decision = classify_podcast_receipt(
+            snapshot.state,
+            has_business_record=podcast is not None,
+            business_complete=bool(podcast is not None and podcast.file_location),
+            age_seconds=_owner_age(owner),
+        )
+        if decision.state == "processing":
+            raise HTTPException(
+                status_code=409, detail="Podcast task is still processing"
+            )
+        if decision.state == "completed":
+            raise HTTPException(
+                status_code=409, detail="Podcast task already completed"
+            )
+
+    new_task_id = str(uuid4())
+    try:
+        acquired = acquire_active_podcast(
+            namespace.instance_id, search_space_id, new_task_id
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=503, detail="Podcast task occupancy is unavailable"
+        ) from None
+    if not acquired:
+        raise HTTPException(
+            status_code=409, detail="Another podcast is still being generated"
+        )
+
+    podcast_id = owner.get("podcast_id")
+    try:
+        execution_id = await dispatcher.submit(
+            "generate_content_podcast",
+            (),
+            {
+                "source_content": payload["source_content"],
+                "search_space_id": search_space_id,
+                "podcast_title": payload.get("podcast_title") or "Taiyi Podcast",
+                "user_prompt": payload.get("user_prompt"),
+                "podcast_id": podcast_id,
+            },
+            task_id=new_task_id,
+        )
+        if execution_id != new_task_id:
+            raise RuntimeError("task adapter changed execution ID")
+        record_podcast_task_owner(
+            namespace.instance_id,
+            new_task_id,
+            search_space_id,
+            payload=payload,
+            podcast_id=podcast_id,
+        )
+    except Exception:
+        with suppress(Exception):
+            release_active_podcast(namespace.instance_id, search_space_id, new_task_id)
+        raise HTTPException(status_code=503, detail=_NOT_READABLE_TEXT) from None
+
+    return {"status": "processing", "task_id": new_task_id}
+
+
+def _owner_age(owner: dict) -> float:
+    created_at = float(owner.get("created_at") or 0)
+    if created_at <= 0:
+        return 0.0
+    return max(0.0, time.time() - created_at)
+
+
+async def _load_linked_podcast(session: AsyncSession, owner: dict) -> Podcast | None:
+    podcast_id = owner.get("podcast_id")
+    if not podcast_id:
+        return None
+    result = await session.execute(
+        select(Podcast).where(
+            Podcast.id == int(podcast_id),
+            Podcast.search_space_id == int(owner["search_space_id"]),
+        )
+    )
+    return result.scalars().first()
+
+
+def _business_success_payload(podcast: Podcast | None) -> dict:
+    if podcast is None:
+        return {"status": "error", "error": _FAILED_TEXT}
+    return {
+        "status": "success",
+        "podcast_id": int(podcast.id),
+        "title": podcast.title,
+        "transcript_entries": len(podcast.podcast_transcript or []),
+    }

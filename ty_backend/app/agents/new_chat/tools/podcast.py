@@ -51,9 +51,7 @@ def create_generate_podcast_tool():
                     instance_id, search_space_id, task_id
                 )
             except Exception as exc:
-                logger.warning(
-                    "Podcast occupancy unavailable (%s)", type(exc).__name__
-                )
+                logger.warning("Podcast occupancy unavailable (%s)", type(exc).__name__)
                 return {"status": "error", "error": _QUEUE_ERROR, "task_id": None}
             if not occupied:
                 with suppress(Exception):
@@ -92,7 +90,14 @@ def create_generate_podcast_tool():
                     raise RuntimeError("task adapter changed execution ID")
                 submitted = True
                 podcast_activity.record_podcast_task_owner(
-                    instance_id, task_id, search_space_id
+                    instance_id,
+                    task_id,
+                    search_space_id,
+                    payload={
+                        "source_content": source_content,
+                        "podcast_title": podcast_title,
+                        "user_prompt": user_prompt,
+                    },
                 )
             except Exception as exc:
                 logger.warning(
@@ -102,9 +107,7 @@ def create_generate_podcast_tool():
                 )
                 if submitted:
                     with suppress(Exception):
-                        podcast_activity.clear_podcast_task_owner(
-                            instance_id, task_id
-                        )
+                        podcast_activity.clear_podcast_task_owner(instance_id, task_id)
                 with suppress(Exception):
                     podcast_activity.release_active_podcast(
                         instance_id, search_space_id, task_id

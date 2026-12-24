@@ -19,6 +19,45 @@ logger = logging.getLogger(__name__)
 _GENERIC_ERROR = "Podcast generation failed"
 
 
+async def _placeholder_podcast(
+    session,
+    *,
+    search_space_id: int,
+    title: str,
+    podcast_id: int | None,
+) -> Podcast:
+    """Reuse a linked placeholder on retry, otherwise create a fresh one."""
+    if podcast_id is not None:
+        linked = await session.get(Podcast, int(podcast_id))
+        if linked is not None and int(linked.search_space_id) == int(search_space_id):
+            return linked
+    podcast = Podcast(
+        title=title,
+        podcast_transcript=[],
+        file_location="",
+        search_space_id=search_space_id,
+    )
+    session.add(podcast)
+    await session.commit()
+    await session.refresh(podcast)
+    return podcast
+
+
+def _link_owner_podcast(
+    instance_id: str, task_id: str, search_space_id: int, podcast_id: int
+) -> None:
+    """Attach the row to the owner record without losing the retry payload."""
+    with suppress(Exception):
+        existing = podcast_activity.get_podcast_task_owner(instance_id, task_id) or {}
+        podcast_activity.record_podcast_task_owner(
+            instance_id,
+            task_id,
+            search_space_id,
+            payload=existing.get("payload"),
+            podcast_id=podcast_id,
+        )
+
+
 @celery_app.task(
     name="generate_content_podcast",
     bind=True,
@@ -31,6 +70,7 @@ def generate_content_podcast_task(
     search_space_id: int,
     podcast_title: str = "Taiyi Podcast",
     user_prompt: str | None = None,
+    podcast_id: int | None = None,
 ) -> dict:
     """Generate a podcast while comparing cleanup against this request ID."""
     loop = (
@@ -54,6 +94,7 @@ def generate_content_podcast_task(
                 search_space_id,
                 podcast_title,
                 user_prompt,
+                podcast_id=podcast_id,
                 instance_id=instance_id,
                 task_id=task_id,
             )
@@ -61,9 +102,7 @@ def generate_content_podcast_task(
         loop.run_until_complete(loop.shutdown_asyncgens())
         return result
     except Exception as exc:
-        logger.error(
-            "Podcast task failed (%s)", type(exc).__name__
-        )
+        logger.error("Podcast task failed (%s)", type(exc).__name__)
         return {"status": "error", "error": _GENERIC_ERROR}
     finally:
         if instance_id is not None and task_id is not None:
@@ -81,6 +120,7 @@ async def _generate_content_podcast(
     podcast_title: str = "Taiyi Podcast",
     user_prompt: str | None = None,
     *,
+    podcast_id: int | None = None,
     instance_id: str | None = None,
     task_id: str | None = None,
 ) -> dict:
@@ -107,16 +147,15 @@ async def _generate_content_podcast(
 
     async with task_session() as session:
         # Insert placeholder record immediately so the Podcasts page shows it
-        # under "处理中" while generation is running in the background.
-        podcast = Podcast(
-            title=podcast_title,
-            podcast_transcript=[],
-            file_location="",
+        # under "处理中" while generation is running in the background. A retry
+        # reuses the row it linked earlier instead of duplicating the list entry.
+        podcast = await _placeholder_podcast(
+            session,
             search_space_id=search_space_id,
+            title=podcast_title,
+            podcast_id=podcast_id,
         )
-        session.add(podcast)
-        await session.commit()
-        await session.refresh(podcast)
+        _link_owner_podcast(instance_id, task_id, search_space_id, int(podcast.id))
 
         try:
             graph_config = {
@@ -173,7 +212,9 @@ async def _generate_content_podcast(
             podcast.file_location = file_path
             await session.commit()
             await session.refresh(podcast)
-            logger.info("Successfully generated podcast %s for task %s", podcast.id, task_id)
+            logger.info(
+                "Successfully generated podcast %s for task %s", podcast.id, task_id
+            )
             return {
                 "status": "success",
                 "podcast_id": podcast.id,

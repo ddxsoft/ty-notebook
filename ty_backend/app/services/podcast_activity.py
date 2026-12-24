@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import redis
@@ -122,27 +123,101 @@ def release_active_podcast(
     return bool(int(result))
 
 
+def encode_podcast_task_owner(
+    *,
+    instance_id: str,
+    task_id: str,
+    space_id: int,
+    payload: dict[str, Any] | None = None,
+    podcast_id: int | None = None,
+    created_at: float | None = None,
+) -> str:
+    """Serialize the owner record, keeping the dispatch payload for manual retry."""
+    record: dict[str, Any] = {
+        "instance_id": instance_id,
+        "task_id": task_id,
+        "search_space_id": int(space_id),
+        "created_at": float(time.time() if created_at is None else created_at),
+    }
+    if podcast_id is not None:
+        record["podcast_id"] = int(podcast_id)
+    if payload is not None:
+        record["payload"] = {
+            "source_content": str(payload.get("source_content") or ""),
+            "podcast_title": str(payload.get("podcast_title") or "Taiyi Podcast"),
+            "user_prompt": payload.get("user_prompt"),
+        }
+    return json.dumps(record, separators=(",", ":"), sort_keys=True)
+
+
+def decode_podcast_task_owner(
+    raw: str | bytes | None, *, instance_id: str, task_id: str
+) -> dict[str, Any] | None:
+    """Rebuild the owner record only when it belongs to this instance and task."""
+    if not raw:
+        return None
+    try:
+        record = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    try:
+        space_id = int(record["search_space_id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        record.get("instance_id") != instance_id
+        or record.get("task_id") != task_id
+        or space_id <= 0
+    ):
+        return None
+    try:
+        created_at = float(record.get("created_at") or 0)
+    except (TypeError, ValueError):
+        created_at = 0.0
+    podcast_id = record.get("podcast_id")
+    try:
+        podcast_id = int(podcast_id) if podcast_id is not None else None
+    except (TypeError, ValueError):
+        podcast_id = None
+    payload = record.get("payload")
+    return {
+        "instance_id": instance_id,
+        "task_id": task_id,
+        "search_space_id": space_id,
+        "created_at": created_at,
+        "podcast_id": podcast_id,
+        "payload": payload if isinstance(payload, dict) else None,
+    }
+
+
 def record_podcast_task_owner(
     instance_id: str,
     task_id: str,
     space_id: int,
     *,
+    payload: dict[str, Any] | None = None,
+    podcast_id: int | None = None,
+    created_at: float | None = None,
     ttl: int = PODCAST_TASK_TTL_SECONDS,
     client: redis.Redis | None = None,
     namespace: Any | None = None,
 ) -> None:
-    """Keep the minimal instance/space mapping for as long as Celery results."""
+    """Keep the instance/space mapping plus retry payload for as long as results."""
     if ttl <= 0:
         raise ValueError("podcast task ownership TTL must be positive")
-    payload = {
-        "instance_id": instance_id,
-        "task_id": task_id,
-        "search_space_id": int(space_id),
-    }
     _client(namespace, client=client).setex(
         podcast_task_owner_key(instance_id, task_id),
         int(ttl),
-        json.dumps(payload, separators=(",", ":"), sort_keys=True),
+        encode_podcast_task_owner(
+            instance_id=instance_id,
+            task_id=task_id,
+            space_id=space_id,
+            payload=payload,
+            podcast_id=podcast_id,
+            created_at=created_at,
+        ),
     )
 
 
@@ -156,29 +231,7 @@ def get_podcast_task_owner(
     raw = _client(namespace, client=client).get(
         podcast_task_owner_key(instance_id, task_id)
     )
-    if not raw:
-        return None
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    try:
-        space_id = int(payload["search_space_id"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if (
-        payload.get("instance_id") != instance_id
-        or payload.get("task_id") != task_id
-        or space_id <= 0
-    ):
-        return None
-    return {
-        "instance_id": instance_id,
-        "task_id": task_id,
-        "search_space_id": space_id,
-    }
+    return decode_podcast_task_owner(raw, instance_id=instance_id, task_id=task_id)
 
 
 def clear_podcast_task_owner(
@@ -199,6 +252,8 @@ __all__ = [
     "acquire_active_podcast",
     "active_key",
     "clear_podcast_task_owner",
+    "decode_podcast_task_owner",
+    "encode_podcast_task_owner",
     "get_active_podcast_task",
     "get_podcast_task_owner",
     "podcast_task_owner_key",
