@@ -1,5 +1,7 @@
 # Force asyncio to use standard event loop before unstructured imports
 
+import os
+
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -24,8 +26,6 @@ from app.schemas import (
 )
 from app.users import current_active_user
 from app.utils.rbac import check_permission
-
-import os
 
 os.environ["UNSTRUCTURED_HAS_PATCHED_LOOP"] = "1"
 
@@ -292,9 +292,18 @@ async def search_documents(
                 .filter(SearchSpaceMembership.user_id == user.id)
             )
 
-        # Only search by title (case-insensitive)
-        query = query.filter(Document.title.ilike(f"%{title}%"))
-        count_query = count_query.filter(Document.title.ilike(f"%{title}%"))
+        # Only search by title (case-insensitive). Local treats % and _ literally.
+        from app.config import config
+
+        if config.is_local:
+            escaped = (
+                title.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            title_condition = Document.title.ilike(f"%{escaped}%", escape="\\")
+        else:
+            title_condition = Document.title.ilike(f"%{title}%")
+        query = query.filter(title_condition)
+        count_query = count_query.filter(title_condition)
 
         # Filter by document_types if provided
         if document_types is not None and document_types.strip():
@@ -498,7 +507,9 @@ async def read_document(
     """
     try:
         result = await session.execute(
-            select(Document).filter(Document.id == document_id)
+            select(Document)
+            .options(selectinload(Document.chunks))
+            .filter(Document.id == document_id)
         )
         document = result.scalars().first()
 
@@ -674,6 +685,24 @@ async def update_document(
         update_data = document_update.model_dump(exclude_unset=True)
         for key, value in update_data.items():
             setattr(db_document, key, value)
+        from app.config import config
+
+        if config.is_local:
+            from app.services.local_document_write import (
+                mark_local_content,
+                save_local_text,
+            )
+
+            if "content" in update_data:
+                body = update_data["content"] or ""
+                # The generic content edit supersedes any generated BlockNote copy.
+                db_document.blocknote_document = None
+                mark_local_content(db_document, "generated")
+            else:
+                from app.services.local_document_text import projection_text
+
+                body = await projection_text(db_document, list(db_document.chunks))
+            await save_local_text(session, db_document, body)
         await session.commit()
         await session.refresh(db_document)
 
@@ -739,6 +768,12 @@ async def delete_document(
         for reader_item in reader_result.scalars().all():
             await session.delete(reader_item)
 
+        from app.config import config
+
+        if config.is_local:
+            from app.infrastructure.database.local_search import remove_projection
+
+            await remove_projection(session, document.id)
         await session.delete(document)
         await session.commit()
         return {"message": "Document deleted successfully"}

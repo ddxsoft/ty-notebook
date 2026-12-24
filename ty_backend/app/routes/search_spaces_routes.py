@@ -291,15 +291,16 @@ async def delete_search_space(
             raise HTTPException(status_code=404, detail="Search space not found")
 
         from contextlib import AsyncExitStack
+
+        from app.agents.new_chat.memory_store import (
+            cleanup_space_memory,
+            guard_space_memory,
+        )
         from app.agents.new_chat.thread_identity import (
             ThreadIdentity,
-            hold_thread,
-            deleting_space,
             cleanup_thread,
-        )
-        from app.agents.new_chat.memory_store import (
-            guard_space_memory,
-            cleanup_space_memory,
+            deleting_space,
+            hold_thread,
         )
         from app.db import NewChatThread
 
@@ -319,6 +320,25 @@ async def delete_search_space(
                 session, owner, search_space_id, Permission.SETTINGS_DELETE.value
             )
             await guard_space_memory(search_space_id, deleting=True)
+            from app.config import config
+
+            if config.is_local:
+                from app.db import Document
+                from app.infrastructure.database.local_search import (
+                    remove_projection,
+                )
+
+                document_ids = list(
+                    (
+                        await session.scalars(
+                            select(Document.id).where(
+                                Document.search_space_id == search_space_id
+                            )
+                        )
+                    ).all()
+                )
+                for document_id in document_ids:
+                    await remove_projection(session, document_id)
             target = await session.get(SearchSpace, search_space_id)
             await session.delete(target)
             await session.commit()

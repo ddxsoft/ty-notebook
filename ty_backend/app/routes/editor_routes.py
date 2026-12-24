@@ -55,7 +55,7 @@ async def get_editor_content(
         raise HTTPException(status_code=404, detail="Document not found")
 
     # If blocknote_document exists, return it
-    if document.blocknote_document:
+    if document.blocknote_document is not None:
         return {
             "document_id": document.id,
             "title": document.title,
@@ -67,7 +67,11 @@ async def get_editor_content(
         }
 
     # For NOTE type documents, return empty BlockNote structure if no content exists
-    if document.document_type == DocumentType.NOTE:
+    if (
+        document.document_type == DocumentType.NOTE
+        and not document.chunks
+        and not (document.content or "").strip()
+    ):
         # Return empty BlockNote structure
         empty_blocknote = [
             {
@@ -77,7 +81,30 @@ async def get_editor_content(
             }
         ]
         # Save empty structure if not already saved
-        if not document.blocknote_document:
+        if document.blocknote_document is None:
+            from app.config import config
+
+            if config.is_local:
+                from app.services.local_document_text import projection_text
+                from app.services.local_document_write import (
+                    mark_local_content,
+                    save_local_text,
+                )
+
+                body = await projection_text(document, list(document.chunks))
+                mark_local_content(document, "generated")
+                document.blocknote_document = empty_blocknote
+                await save_local_text(session, document, body)
+                await session.commit()
+                return {
+                    "document_id": document.id,
+                    "title": document.title,
+                    "document_type": document.document_type.value,
+                    "blocknote_document": empty_blocknote,
+                    "updated_at": document.updated_at.isoformat()
+                    if document.updated_at
+                    else None,
+                }
             document.blocknote_document = empty_blocknote
             await session.commit()
         return {
@@ -90,19 +117,26 @@ async def get_editor_content(
             else None,
         }
 
-    # Lazy migration: Try to generate blocknote_document from chunks (for other document types)
+    # Lazy migration: generate BlockNote from chunks (or a NOTE's recoverable excerpt).
     from app.utils.blocknote_converter import convert_markdown_to_blocknote
 
     chunks = sorted(document.chunks, key=lambda c: c.id)
 
-    if not chunks:
+    if (
+        not chunks
+        and document.document_type == DocumentType.NOTE
+        and (document.content or "").strip()
+    ):
+        markdown_content = document.content
+    elif not chunks:
         raise HTTPException(
             status_code=400,
             detail="This document has no chunks and cannot be edited. Please re-upload to enable editing.",
         )
 
-    # Reconstruct markdown from chunks
-    markdown_content = "\n\n".join(chunk.content for chunk in chunks)
+    else:
+        # Reconstruct markdown from chunks
+        markdown_content = "\n\n".join(chunk.content for chunk in chunks)
 
     if not markdown_content.strip():
         raise HTTPException(
@@ -120,6 +154,33 @@ async def get_editor_content(
         )
 
     # Save the generated blocknote_document (lazy migration)
+    from app.config import config
+
+    if config.is_local:
+        from app.services.local_document_write import (
+            mark_local_content,
+            save_local_text,
+        )
+
+        body = (
+            "".join(chunk.content or "" for chunk in chunks)
+            if chunks
+            else markdown_content
+        )
+        mark_local_content(document, "generated")
+        document.blocknote_document = blocknote_json
+        await save_local_text(session, document, body)
+        await session.commit()
+        return {
+            "document_id": document.id,
+            "title": document.title,
+            "document_type": document.document_type.value,
+            "blocknote_document": blocknote_json,
+            "updated_at": document.updated_at.isoformat()
+            if document.updated_at
+            else None,
+        }
+
     document.blocknote_document = blocknote_json
     document.content_needs_reindexing = False
     await session.commit()
@@ -147,8 +208,6 @@ async def save_document(
 
     Requires DOCUMENTS_UPDATE permission.
     """
-    from app.tasks.celery_tasks.document_reindex_tasks import reindex_document_task
-
     # Check RBAC permission
     await check_permission(
         session,
@@ -159,7 +218,9 @@ async def save_document(
     )
 
     result = await session.execute(
-        select(Document).filter(
+        select(Document)
+        .options(selectinload(Document.chunks))
+        .filter(
             Document.id == document_id,
             Document.search_space_id == search_space_id,
         )
@@ -170,12 +231,16 @@ async def save_document(
         raise HTTPException(status_code=404, detail="Document not found")
 
     blocknote_document = data.get("blocknote_document")
-    if not blocknote_document:
+    if blocknote_document is None:
         raise HTTPException(status_code=400, detail="blocknote_document is required")
 
     # Add type validation
     if not isinstance(blocknote_document, list):
         raise HTTPException(status_code=400, detail="blocknote_document must be a list")
+    from app.config import config
+
+    if not config.is_local and not blocknote_document:
+        raise HTTPException(status_code=400, detail="blocknote_document is required")
 
     # For NOTE type documents, extract title from first block (heading)
     if (
@@ -210,6 +275,25 @@ async def save_document(
                 # Only set to "Untitled" if content exists but is empty
                 document.title = "Untitled"
 
+    if config.is_local:
+        from app.services.local_document_write import (
+            mark_local_content,
+            save_local_text,
+        )
+        from app.utils.blocknote_converter import convert_blocknote_to_markdown
+
+        document.blocknote_document = blocknote_document
+        mark_local_content(document, "editor")
+        body = await convert_blocknote_to_markdown(blocknote_document) or ""
+        await save_local_text(session, document, body)
+        await session.commit()
+        return {
+            "status": "saved",
+            "document_id": document_id,
+            "message": "Document saved and available for search immediately",
+            "updated_at": document.updated_at.isoformat(),
+        }
+
     # Save BlockNote document
     document.blocknote_document = blocknote_document
     document.updated_at = datetime.now(UTC)
@@ -217,7 +301,9 @@ async def save_document(
 
     await session.commit()
 
-    # Queue reindex task
+    # Queue reindex task (PostgreSQL path only)
+    from app.tasks.celery_tasks.document_reindex_tasks import reindex_document_task
+
     reindex_document_task.delay(document_id, str(user.id))
 
     return {

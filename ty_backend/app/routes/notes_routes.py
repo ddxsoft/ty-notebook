@@ -88,7 +88,23 @@ async def create_note(
         updated_at=datetime.now(UTC),
     )
 
+    from app.config import config
+
     session.add(document)
+    if config.is_local:
+        from app.services.local_document_text import projection_text
+        from app.services.local_document_write import (
+            mark_local_content,
+            save_local_text,
+        )
+
+        mark_local_content(
+            document,
+            "editor" if request.blocknote_document is not None else "generated",
+        )
+        await session.flush()
+        body = await projection_text(document, [])
+        await save_local_text(session, document, body)
     await session.commit()
     await session.refresh(document)
 
@@ -248,6 +264,12 @@ async def delete_note(
     for reader_item in reader_result.scalars().all():
         await session.delete(reader_item)
 
+    from app.config import config
+
+    if config.is_local:
+        from app.infrastructure.database.local_search import remove_projection
+
+        await remove_projection(session, document.id)
     # Delete document (chunks will be cascade deleted)
     await session.delete(document)
     await session.commit()

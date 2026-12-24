@@ -5,7 +5,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.agents.new_chat.streams import stream_lifetime
 from app.agents.new_chat.chat_deepagent import clear_agent_cache
 from app.agents.new_chat.checkpointer import (
     close_checkpointer,
@@ -15,9 +14,10 @@ from app.agents.new_chat.memory_store import (
     close_memory_store,
     setup_memory_store_tables,
 )
+from app.agents.new_chat.streams import stream_lifetime
 from app.bootstrap import bootstrap, current_settings
 from app.config import config
-from app.db import engine, User, get_async_session
+from app.db import User, async_session_maker, engine, get_async_session
 from app.routes import router as crud_router
 from app.schemas import UserCreate, UserRead, UserUpdate
 from app.services.zenkb_client import close_zenkb_client, init_zenkb_client
@@ -31,6 +31,11 @@ async def verify_database_startup():
         from app.infrastructure.database.local import verify_local_startup
 
         await verify_local_startup(settings)
+        from app.infrastructure.database.local_search import probe_search
+
+        async with async_session_maker() as session:
+            # Read-only startup probe; degradation is logged, never repaired here.
+            await probe_search(session)
     else:
         from app.infrastructure.database.postgres import check_server
 
