@@ -5,13 +5,27 @@ def test_check_is_read_only_and_rebuild_is_scoped(probe) -> None:
     probe(
         r"""
 import asyncio
-from types import SimpleNamespace
-from sqlalchemy import text
+import os
+import sqlite3
+import sys
+from contextlib import closing
+from sqlalchemy import select, text
 from app import db
 from app.bootstrap import bootstrap
 from app.infrastructure.database import local_search, search_index
+from app.infrastructure.database.local import LocalDatabaseError
 from app.infrastructure.database.local_search import sync_projection
+from app.services.knowledge_base_service import KnowledgeBaseService
 from app.services.local_document_write import save_local_text
+
+async def cli(*args, env=None):
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "app.infrastructure.database.search_index", *args,
+        cwd=os.getcwd(), env=env or os.environ.copy(),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    return process.returncode, stdout.decode("utf8", "replace"), stderr.decode("utf8", "replace")
 
 async def run():
     settings = bootstrap()
@@ -57,28 +71,151 @@ async def run():
     assert code == 1 and report["stale"] >= 1 and report["dirty"] == 1, report
     report, code = await search_index.rebuild_local_index(settings, aid)
     assert code == 0 and report["dirty"] == 0 and report["stale"] == 0, report
+    async with db.async_session_maker() as session:
+        gen_fixed = await session.scalar(text("SELECT generation FROM documents_fts_content_map WHERE document_id=:id"), {"id": adoc})
+        chunks_fixed = (await session.execute(text("SELECT id, content FROM chunks WHERE document_id=:id ORDER BY id"), {"id": adoc})).all()
+        business_fixed = (await session.execute(text("SELECT title, content, updated_at FROM documents WHERE id=:id"), {"id": adoc})).one()
+    # Repeating a healthy rebuild is idempotent for business rows, chunks and generation.
+    report, code = await search_index.rebuild_local_index(settings, aid)
+    assert code == 0, report
+    async with db.async_session_maker() as session:
+        assert await session.scalar(text("SELECT generation FROM documents_fts_content_map WHERE document_id=:id"), {"id": adoc}) == gen_fixed
+        assert (await session.execute(text("SELECT id, content FROM chunks WHERE document_id=:id ORDER BY id"), {"id": adoc})).all() == chunks_fixed
+        assert (await session.execute(text("SELECT title, content, updated_at FROM documents WHERE id=:id"), {"id": adoc})).one() == business_fixed
 
     real = local_search._trigram_capability
-    original_check = search_index._trigram_capability
     local_search._trigram_capability = lambda: "缺少 trigram"
-    search_index._trigram_capability = lambda: "缺少 trigram"
     try:
         report, code = await search_index.rebuild_local_index(settings, aid)
         assert code == 1 and report["mode"] == "literal" and "trigram" in report["reason"], report
     finally:
         local_search._trigram_capability = real
-        search_index._trigram_capability = original_check
     report, code = await search_index.rebuild_local_index(settings, aid)
     assert code == 0 and report["mode"] == "fts" and report["dirty"] == 0, report
 
-    bad_space = SimpleNamespace()
-    assert await search_index.check_local_index(settings, 9999) == ({"space_id": 9999, "total": 0, "missing": 0, "stale": 0, "orphan": 0, "dirty": 0, "pending_delete": 0, "mode": "fts", "reason": None, "pending_repairs": 0}, 0)
+    # A pending deletion belonging to another space keeps the ID-protection
+    # degraded until the explicit full rebuild.
+    async with db.async_session_maker() as session:
+        extra = db.Document(search_space_id=aid, title="跨空间复用目标", document_type=db.DocumentType.FILE, content="", content_hash="maint-extra", embedding=None)
+        session.add(extra)
+        await session.flush()
+        await save_local_text(session, extra, "跨空间复用正文")
+        extra_id = extra.id
+        await session.execute(text("INSERT INTO documents_fts_pending_delete(document_id, space_id) VALUES (:id, :space)"), {"id": extra_id, "space": bid})
+        await session.execute(text("UPDATE documents_fts_content_map SET dirty=1 WHERE document_id=:id"), {"id": extra_id})
+        await session.commit()
+    report, code = await search_index.check_local_index(settings, aid)
+    assert code == 1 and report["mode"] == "literal", report
+    report, code = await search_index.rebuild_local_index(settings, aid)
+    assert code == 1 and "--all" in (report["reason"] or ""), report
+    async with db.async_session_maker() as session:
+        assert (await session.execute(text("SELECT count(*) FROM documents_fts_pending_delete WHERE document_id=:id"), {"id": extra_id})).scalar_one() == 1
+    report, code = await search_index.rebuild_local_index(settings, None)
+    assert code == 0 and report["mode"] == "fts" and report["pending_delete"] == 0, report
+    async with db.async_session_maker() as session:
+        assert (await session.execute(text("SELECT count(*) FROM documents_fts_pending_delete"))).scalar_one() == 0
+        assert (await session.execute(text("SELECT count(*) FROM documents_fts"))).scalar_one() == 3
+
+    # Missing global FTS cannot be repaired by one space; only --all recreates it.
+    async with db.async_session_maker() as session:
+        await session.execute(text("DROP TABLE documents_fts"))
+        await session.commit()
+    report, code = await search_index.check_local_index(settings, aid)
+    assert code == 1 and report["mode"] == "literal" and "缺失" in report["reason"], report
+    report, code = await search_index.rebuild_local_index(settings, aid)
+    assert code == 1 and report["mode"] == "literal", report
+    async with db.async_session_maker() as session:
+        assert await session.scalar(text("SELECT count(*) FROM sqlite_master WHERE name='documents_fts'")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM documents_fts_content_map WHERE dirty<>0")) >= 1
+    report, code = await search_index.rebuild_local_index(settings, None)
+    assert code == 0 and report["mode"] == "fts" and report["dirty"] == 0 and report["stale"] == 0, report
+    async with db.async_session_maker() as session:
+        assert (await session.execute(text("SELECT count(*) FROM documents_fts"))).scalar_one() == 3
+        assert [h["document_id"] for h in await KnowledgeBaseService(session).search_documents("重建词", aid)] == [adoc]
+
+    # An in-progress maintenance lock is refused before any rebuild work.
+    with closing(sqlite3.connect(str(settings.checkpoint_path) + ".lock")) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        try:
+            await search_index.rebuild_local_index(settings, aid)
+        except LocalDatabaseError as exc:
+            assert "维护锁" in str(exc)
+        else:
+            raise AssertionError("concurrent rebuild ignored maintenance lock")
+    assert (await search_index.check_local_index(settings, aid))[1] == 0
+
+    # Failure midway rolls the whole rebuild back while authorized literal reads remain usable.
+    async with db.async_session_maker() as session:
+        last = db.Document(search_space_id=aid, title="回滚保留", document_type=db.DocumentType.FILE, content="", content_hash="maint-last", embedding=None)
+        session.add(last)
+        await session.flush()
+        await save_local_text(session, last, "回滚前仍可读正文")
+        await session.commit()
+        last_id = last.id
+    original_sync = local_search.sync_projection
+    calls = 0
+    async def fail_second(session, document, body):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("synthetic-mid-rebuild-failure")
+        return await original_sync(session, document, body)
+    local_search.sync_projection = fail_second
     try:
-        await search_index.rebuild_local_index(settings, 9999)
-    except Exception as exc:
-        assert "未知空间" in str(exc)
-    else:
-        raise AssertionError("unknown space accepted")
+        try:
+            await search_index.rebuild_local_index(settings, aid)
+        except RuntimeError as exc:
+            assert "synthetic-mid-rebuild-failure" in str(exc)
+        else:
+            raise AssertionError("mid-rebuild failure was hidden")
+    finally:
+        local_search.sync_projection = original_sync
+    report, code = await search_index.check_local_index(settings, aid)
+    assert code == 0, report
+    async with db.async_session_maker() as session:
+        hits = await KnowledgeBaseService(session).search_documents("回滚前仍可读", aid)
+        assert [hit["document_id"] for hit in hits] == [last_id]
+
+    for unknown in (9999, 0, -1):
+        for function in (lambda: search_index.check_local_index(settings, unknown), lambda: search_index.rebuild_local_index(settings, unknown)):
+            try:
+                await function()
+            except LocalDatabaseError:
+                pass
+            else:
+                raise AssertionError(f"unknown space {unknown} accepted")
+
+    # CLI exit codes: 0 consistent, 1 inconsistent, 2 argument/runtime/profile/file error.
+    code, out, err = await cli("check", "--space-id", str(aid))
+    assert code == 0 and '"mode": "fts"' in out, (code, out, err)
+    async with db.async_session_maker() as session:
+        await session.execute(text("UPDATE documents_fts_content_map SET dirty=1 WHERE document_id=:id"), {"id": adoc})
+        await session.commit()
+    code, out, err = await cli("check", "--space-id", str(aid))
+    assert code == 1 and '"dirty": 1' in out, (code, out, err)
+    code, out, err = await cli("rebuild", "--space-id", str(aid))
+    assert code == 0 and '"mode": "fts"' in out, (code, out, err)
+    code, out, err = await cli("check")
+    assert code == 2, (code, out, err)
+    code, out, err = await cli("check", "--space-id", "0")
+    assert code == 2, (code, out, err)
+    code, out, err = await cli("check", "--space-id", "9999")
+    assert code == 2 and "未知空间" in err, (code, out, err)
+    bad_env = os.environ.copy()
+    bad_env["APP_PROFILE"] = "server"
+    bad_env["DATABASE_URL"] = "postgresql+asyncpg://u:p@127.0.0.1:1/nope"
+    code, out, err = await cli("check", "--space-id", str(aid), env=bad_env)
+    assert code == 2 and "local" in err, (code, out, err)
+    checkpoint = settings.checkpoint_path
+    moved = checkpoint.with_name(checkpoint.name + ".temporarily-missing")
+    os.replace(checkpoint, moved)
+    try:
+        code, out, err = await cli("check", "--space-id", str(aid))
+        assert code == 2 and "检查点" in err, (code, out, err)
+    finally:
+        os.replace(moved, checkpoint)
+    code, out, err = await cli("check", "--space-id", str(aid))
+    assert code == 0, (code, out, err)
 
 asyncio.run(run())
 """

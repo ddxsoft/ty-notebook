@@ -10,10 +10,8 @@ import sys
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from sqlalchemy.orm import selectinload
 
 from app.bootstrap import bootstrap
-from app.db import Document
 from app.infrastructure.database.local import (
     LocalDatabaseError,
     _maintenance_lock,
@@ -21,17 +19,15 @@ from app.infrastructure.database.local import (
     make_engine,
     verified_instance_id,
 )
-from app.infrastructure.database.local_search import (
-    _trigram_capability,
-    search_status,
-    sync_projection,
-)
-from app.services.local_document_text import projection_text
 
 logger = logging.getLogger(__name__)
 
 
 async def _documents(session, space_id: int | None):
+    from sqlalchemy.orm import selectinload
+
+    from app.db import Document
+
     statement = (
         select(Document).options(selectinload(Document.chunks)).order_by(Document.id)
     )
@@ -44,8 +40,15 @@ async def check_local_index(settings, space_id: int | None) -> tuple[dict, int]:
     """Return a text-free report and 0=consistent, 1=degraded/inconsistent."""
     engine = make_engine(settings)
     try:
+        from app.infrastructure.database.local_search import search_status
+        from app.services.local_document_text import projection_text
+
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session:
+            if space_id is not None and not await session.scalar(
+                text("SELECT 1 FROM searchspaces WHERE id=:id"), {"id": space_id}
+            ):
+                raise LocalDatabaseError(f"未知空间 {space_id}")
             status = await search_status(session)
             docs = await _documents(session, space_id)
             maps = {
@@ -135,10 +138,13 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
     settings = _require_local()
     with _maintenance_lock(settings):
         await verified_instance_id(settings)
+        from app.infrastructure.database.local_search import (
+            _trigram_capability,
+            sync_projection,
+        )
+        from app.services.local_document_text import projection_text
+
         capability = _trigram_capability()
-        if space_id is None and capability is None:
-            # Explicit full rebuild may recreate a damaged virtual table.
-            pass
         engine = make_engine(settings)
         try:
             maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -150,7 +156,7 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                     )
                     if not exists:
                         raise LocalDatabaseError(f"未知空间 {space_id}")
-                if space_id is None and capability is None:
+                if space_id is None and capability is not None:
                     await session.execute(
                         text("DELETE FROM documents_fts_pending_delete")
                     )
@@ -176,6 +182,14 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                 else:
                     docs = await _documents(session, space_id)
 
+                fts_ready = capability is None and bool(
+                    await session.scalar(
+                        text(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='documents_fts'"
+                        )
+                    )
+                )
                 if space_id is not None:
                     # Deleted IDs with no surviving document are safe to forget;
                     # a reused ID always belongs to the owning document rebuild.
@@ -193,7 +207,7 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                             {"id": row},
                         )
                         if owner is None:
-                            if capability is None:
+                            if not fts_ready:
                                 continue
                             await session.execute(
                                 text("DELETE FROM documents_fts WHERE rowid=:id"),
@@ -224,28 +238,33 @@ async def rebuild_local_index(settings, space_id: int | None) -> tuple[dict, int
                     if cross:
                         unrepairable = True
                     await sync_projection(session, document, body)
-                    if capability is not None or cross:
+                    if not fts_ready or cross:
                         continue
                     verified_candidates.append((document.id, document.search_space_id))
                 await session.commit()
                 for document_id, owner_space in verified_candidates:
-                    mapped_row = (
-                        await session.execute(
-                            text(
-                                "SELECT title, body FROM documents_fts_content_map "
-                                "WHERE document_id=:id"
-                            ),
-                            {"id": document_id},
-                        )
-                    ).first()
-                    fts_row = (
-                        await session.execute(
-                            text(
-                                "SELECT title, body FROM documents_fts WHERE rowid=:id"
-                            ),
-                            {"id": document_id},
-                        )
-                    ).first()
+                    try:
+                        mapped_row = (
+                            await session.execute(
+                                text(
+                                    "SELECT title, body FROM documents_fts_content_map "
+                                    "WHERE document_id=:id"
+                                ),
+                                {"id": document_id},
+                            )
+                        ).first()
+                        fts_row = (
+                            await session.execute(
+                                text(
+                                    "SELECT title, body FROM documents_fts "
+                                    "WHERE rowid=:id"
+                                ),
+                                {"id": document_id},
+                            )
+                        ).first()
+                    except Exception:
+                        await session.rollback()
+                        break
                     if (
                         mapped_row is not None
                         and fts_row is not None
@@ -308,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return code
-    except (LocalDatabaseError, Exception) as exc:
+    except Exception as exc:
         print(f"search index error: {exc}", file=sys.stderr)
         return 2
 
