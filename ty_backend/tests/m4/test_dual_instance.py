@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import time
 from contextlib import ExitStack
+from pathlib import Path
+
+import httpx
 
 from tests.m4.live_stack import (
     _stop,
@@ -16,6 +19,7 @@ from tests.m4.live_stack import (
     prepare_local_instance,
     prepare_server_instance,
     start_stack,
+    start_web,
 )
 
 
@@ -132,3 +136,61 @@ def test_local_and_server_instances_stay_separate(sandbox, tmp_path):
             # The Server item carries only the Server job, never the Local one.
             assert [job["id"] for job in server.list_jobs()] == [server_job["id"]]
             assert server.task_state(local_job["celery_task_id"]) == "PENDING"
+
+
+def test_two_web_entries_serve_their_own_instance(sandbox, tmp_path):
+    env_a, identity_a = prepare_local_instance(sandbox, tmp_path / "a", name="a")
+    env_b, identity_b = prepare_local_instance(sandbox, tmp_path / "b", name="b")
+
+    with ExitStack() as lifetime:
+        first = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="a", env=env_a, identity=identity_a
+            )
+        )
+        second = lifetime.enter_context(
+            start_stack(
+                None, sandbox, tmp_path, name="b", env=env_b, identity=identity_b
+            )
+        )
+        web_a = lifetime.enter_context(start_web(first, root=tmp_path, name="a"))
+        web_b = lifetime.enter_context(start_web(second, root=tmp_path, name="b"))
+
+        # Each instance runs its own Beat against its own schedule file.
+        assert first.beat_process.poll() is None
+        assert second.beat_process.poll() is None
+        assert Path(first.namespace["beat_schedule_file"]) != Path(
+            second.namespace["beat_schedule_file"]
+        )
+
+        job_a = first.submit_translation().json()
+        job_b = second.submit_translation().json()
+        first.wait_job(job_a["id"], timeout=90)
+        second.wait_job(job_b["id"], timeout=90)
+
+        jobs_a = httpx.get(
+            f"{web_a}/api/backend/reader/items/{first.item_id}/translate-jobs",
+            headers=first.headers(),
+            timeout=30,
+        )
+        assert jobs_a.status_code == 200, jobs_a.text
+        assert [row["id"] for row in jobs_a.json()] == [job_a["id"]]
+        jobs_b = httpx.get(
+            f"{web_b}/api/backend/reader/items/{second.item_id}/translate-jobs",
+            headers=second.headers(),
+            timeout=30,
+        )
+        assert jobs_b.status_code == 200, jobs_b.text
+        assert [row["id"] for row in jobs_b.json()] == [job_b["id"]]
+
+        # The same Web entry streams SSE from its own backend only.
+        streamed = httpx.post(
+            f"{web_a}/api/backend/reader/items/{first.item_id}"
+            f"/chapters/{first.chapter_id}/translate-stream",
+            headers={**first.headers(), "Accept": "text/event-stream"},
+            json={"block_ids": [first.block_id]},
+            timeout=60,
+        )
+        assert streamed.status_code == 200, streamed.text
+        assert "text/event-stream" in streamed.headers.get("content-type", "")
+        assert "data:" in streamed.text

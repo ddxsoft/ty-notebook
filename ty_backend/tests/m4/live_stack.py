@@ -535,7 +535,7 @@ async def seed_reader():
         )
         session.add(chapter)
         await session.flush()
-        session.add(db.ReaderBlock(
+        block = db.ReaderBlock(
             reader_item_id=item.id,
             chapter_id=chapter.id,
             order_index=0,
@@ -544,13 +544,17 @@ async def seed_reader():
             content_hash="live-hash",
             locator={},
             translatable=True,
-        ))
+        )
+        session.add(block)
+        await session.flush()
         await session.commit()
         token = await get_jwt_strategy().write_token(user)
-    print(json.dumps({
+        print(json.dumps({
         "token": token,
         "item_id": int(item.id),
         "search_space_id": int(space.id),
+        "chapter_id": int(chapter.id),
+        "block_id": int(block.id),
     }))
 
 asyncio.run(seed_reader())
@@ -654,7 +658,10 @@ def _live_stack(
                 "import json; from app.bootstrap import bootstrap; "
                 "from app.infrastructure.tasks.namespace import resolve_task_namespace; "
                 "n=resolve_task_namespace(bootstrap()); "
-                "print(json.dumps({'queue':n.queue,'worker_node':n.worker_node,'fingerprint':n.fingerprint}))",
+                "print(json.dumps({'queue':n.queue,'worker_node':n.worker_node,"
+                "'fingerprint':n.fingerprint,"
+                "'beat_schedule_file':str(n.beat_schedule_file),"
+                "'beat_lock_file':str(n.beat_lock_file)}))",
             ],
             cwd=sandbox,
             env=env,
@@ -753,6 +760,38 @@ def _live_stack(
                 _stop(worker_process)
                 if attempt:
                     raise
+
+        beat_log = log_dir / "beat.log"
+        beat_log_handle = beat_log.open("wb")
+        log_handles.append(beat_log_handle)
+        beat_process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "celery",
+                "-A",
+                "app.celery_app",
+                "beat",
+                "--loglevel=INFO",
+            ],
+            cwd=sandbox,
+            env=env,
+            stdout=beat_log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        beat_deadline = time.monotonic() + 30
+        while time.monotonic() < beat_deadline:
+            if beat_process.poll() is not None:
+                break
+            if Path(target["beat_schedule_file"]).exists():
+                break
+            time.sleep(0.25)
+        if beat_process.poll() is not None:
+            pytest.fail(
+                f"Celery beat exited early ({beat_process.returncode}): "
+                f"{_tail(beat_log)}"
+            )
+
         stack = LiveStack(
             sandbox=sandbox,
             tmp_path=tmp_path,
@@ -762,21 +801,27 @@ def _live_stack(
             redis_process=redis_process,
             api_process=api_process,
             worker_process=worker_process,
+            beat_process=beat_process,
             api_url=api_url,
             broker_url=broker_url,
             result_backend=result_backend,
             token=identity["token"],
             item_id=identity["item_id"],
             search_space_id=identity["search_space_id"],
+            chapter_id=identity["chapter_id"],
+            block_id=identity["block_id"],
             provider_requests=ProviderHandler.requests,
             redis_client=redis_client,
             api_log=api_log,
             worker_log=worker_log,
+            beat_log=beat_log,
             redis_log=redis_log,
             foreign_job_id=None,
+            web_url=None,
         )
         yield stack
     finally:
+        _stop(beat_process)
         _stop(worker_process)
         _stop(api_process)
         if redis_client is not None:
@@ -798,6 +843,52 @@ def live_stack(probe, sandbox: Path, tmp_path: Path):
 
 # Public names for tests that start more than one instance in a single test.
 start_stack = _live_stack
+
+_WEB_ROOT = Path(__file__).resolve().parents[3] / "ty_web"
+
+
+@contextmanager
+def start_web(
+    stack,
+    *,
+    root: Path | None = None,
+    name: str | None = None,
+    port: int | None = None,
+):
+    """Serve the built Next.js app against one backend and yield its base URL."""
+    node = shutil.which("node")
+    if not node:
+        pytest.fail("Node.js is required for the M4 Web entry test")
+    next_bin = _WEB_ROOT / "node_modules" / "next" / "dist" / "bin" / "next"
+    if not (_WEB_ROOT / ".next" / "BUILD_ID").is_file():
+        pytest.fail("Build the Web app first: `npm run build` in ty_web")
+    web_port = port or free_port()
+    log = (root or stack.tmp_path) / f"{name or 'web'}-web.log"
+    env = dict(os.environ)
+    env.update(
+        BACKEND_URL=stack.api_url,
+        NEXT_TELEMETRY_DISABLED="1",
+        NODE_ENV="production",
+    )
+    handle = log.open("wb")
+    process = subprocess.Popen(
+        [node, str(next_bin), "start", "-p", str(web_port)],
+        cwd=_WEB_ROOT,
+        env=env,
+        stdout=handle,
+        stderr=subprocess.STDOUT,
+    )
+    url = f"http://127.0.0.1:{web_port}"
+    try:
+        _wait_http(process, f"{url}/", log)
+        stack.web_url = url
+        stack.web_process = process
+        yield url
+    finally:
+        _stop(process)
+        handle.close()
+        stack.web_url = None
+        stack.web_process = None
 
 
 def prepare_local_instance(
