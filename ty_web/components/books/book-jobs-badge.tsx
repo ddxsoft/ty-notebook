@@ -9,6 +9,7 @@ import {
     getBookJobs,
     type BookJobRead,
 } from "@/lib/api";
+import { classifyTaskRecovery } from "@/lib/task-recovery";
 
 export interface BookJobsBadgeProps {
     bookId: number;
@@ -17,7 +18,6 @@ export interface BookJobsBadgeProps {
     onError?: (message: string) => void;
 }
 
-const ACTIVE_STATUSES = new Set(["queued", "running"]);
 const POLL_INTERVAL_MS = 3000;
 
 function jobLabel(job: BookJobRead): string {
@@ -45,7 +45,14 @@ export function BookJobsBadge({
     const [busyId, setBusyId] = React.useState<number | null>(null);
     const settledRef = React.useRef(false);
 
-    const active = jobs.filter((job) => ACTIVE_STATUSES.has(job.status));
+    const jobView = (job: BookJobRead) =>
+        classifyTaskRecovery({
+            status: job.status,
+            executionId: job.celery_task_id,
+            errorMessage: job.error_message,
+        });
+    const visible = jobs.filter((job) => jobView(job).visible);
+    const active = jobs.filter((job) => jobView(job).shouldPoll);
 
     const reload = React.useCallback(
         async (notifySettled: boolean) => {
@@ -53,7 +60,11 @@ export function BookJobsBadge({
                 const items = await getBookJobs(bookId, { limit: 20 });
                 setJobs(items);
                 const stillActive = items.some((job) =>
-                    ACTIVE_STATUSES.has(job.status),
+                    classifyTaskRecovery({
+                        status: job.status,
+                        executionId: job.celery_task_id,
+                        errorMessage: job.error_message,
+                    }).shouldPoll,
                 );
                 if (!stillActive && notifySettled && !settledRef.current) {
                     settledRef.current = true;
@@ -101,9 +112,11 @@ export function BookJobsBadge({
         }
     };
 
-    if (active.length === 0) {
+    if (visible.length === 0) {
         return null;
     }
+    const shown = active[0] ?? visible[0];
+    const shownView = jobView(shown);
 
     return (
         <div
@@ -111,28 +124,30 @@ export function BookJobsBadge({
             aria-label="后台写作任务"
             className="flex max-w-[22rem] items-center gap-1.5 rounded-full border border-primary/25 bg-primary/[0.07] px-2 py-1 text-[10px] text-primary"
         >
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            {shownView.shouldPoll ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            ) : null}
             <span className="min-w-0 truncate">
-                {jobLabel(active[0])}
-                {active[0].progress_message
-                    ? ` · ${active[0].progress_message}`
+                {shownView.shouldPoll ? jobLabel(shown) : shownView.label}
+                {shown.progress_message
+                    ? ` · ${shown.progress_message}`
                     : ""}
-                {active[0].progress_total > 0
-                    ? ` (${active[0].progress_current}/${active[0].progress_total})`
+                {shown.progress_total > 0
+                    ? ` (${shown.progress_current}/${shown.progress_total})`
                     : ""}
             </span>
-            <Button
+            {shownView.shouldPoll ? <Button
                 type="button"
                 size="sm"
                 variant="ghost"
                 className="h-5 shrink-0 rounded-full px-1.5 text-[9px] text-primary hover:bg-primary/10"
                 aria-label="取消任务"
-                disabled={busyId === active[0].id}
-                onClick={() => void cancel(active[0])}
+                disabled={busyId === shown.id}
+                onClick={() => void cancel(shown)}
             >
                 <X className="h-2.5 w-2.5" />
                 取消
-            </Button>
+            </Button> : null}
         </div>
     );
 }

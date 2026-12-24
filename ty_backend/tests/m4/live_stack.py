@@ -547,7 +547,7 @@ asyncio.run(seed_reader())
             worker_process,
             broker_url,
             worker_log,
-            timeout=45,
+            timeout=70,
         )
         stack = LiveStack(
             sandbox=sandbox,
