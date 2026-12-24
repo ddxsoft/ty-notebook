@@ -131,6 +131,7 @@ class _Recorder:
     state_reads: int = 0
     observer: object | None = None
     observed: list = field(default_factory=list)
+    state_error: Exception | None = None
 
     async def submit(self, name, args, kwargs, *, task_id):
         self.calls.append(_Call(name, args, dict(kwargs), task_id))
@@ -145,6 +146,8 @@ class _Recorder:
 
     async def state(self, task_id):
         self.state_reads += 1
+        if self.state_error is not None:
+            raise self.state_error
         return self.states.get(
             task_id, TaskSnapshot("PENDING", None, None)
         )
@@ -554,6 +557,20 @@ async def test_podcast_status_verifies_record_and_sanitizes_failures(monkeypatch
         )
     assert missing_owner.value.status_code == 404
     assert dispatcher.state_reads == reads
+
+    # An unreadable result backend is a transient query failure, not a task error.
+    dispatcher.state_error = DispatchUnavailable(
+        "Task execution service is unavailable"
+    )
+    with pytest.raises(HTTPException) as backend_down:
+        await podcasts_routes.get_podcast_task_status(
+            "pod-task",
+            user=SimpleNamespace(id=uuid4()),
+            session=_Session(),
+            dispatcher=dispatcher,
+        )
+    assert backend_down.value.status_code == 503
+    assert "unavailable" in str(backend_down.value.detail).lower()
 
 
 @pytest.mark.asyncio
