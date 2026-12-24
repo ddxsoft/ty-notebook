@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -23,6 +24,11 @@ from app.db import (
     TranslationJob,
     User,
     get_async_session,
+)
+from app.infrastructure.tasks.dispatcher import (
+    DispatchUnavailable,
+    TaskDispatcher,
+    get_task_dispatcher,
 )
 from app.schemas.translation import (
     BlockTranslationRead,
@@ -44,10 +50,7 @@ from app.services.translation.service import (
     stream_translate_blocks,
     upsert_block_translation,
 )
-from app.tasks.celery_tasks.translation_tasks import (
-    _collect_pending_work,
-    translate_reader_item_task,
-)
+from app.services.translation_job import _collect_pending_work
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
@@ -262,6 +265,7 @@ async def create_translation_job(
     payload: TranslationJobCreateRequest,
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     """Estimate or enqueue a background chapter/book pre-translation job."""
     await _require_translation_enabled()
@@ -326,6 +330,7 @@ async def create_translation_job(
             estimated_chars=work.estimated_chars,
         )
 
+    task_id = str(uuid4())
     job = TranslationJob(
         search_space_id=item.search_space_id,
         reader_item_id=item_id,
@@ -338,29 +343,39 @@ async def create_translation_job(
         skipped_blocks=work.skipped_blocks,
         failed_blocks=0,
         created_by_id=getattr(user, "id", None),
+        celery_task_id=task_id,
     )
     session.add(job)
     await session.commit()
+    dispatch_kwargs = {}
+    if not (payload.skip_references and payload.skip_user_edited):
+        dispatch_kwargs = {
+            "skip_references": payload.skip_references,
+            "skip_user_edited": payload.skip_user_edited,
+        }
     try:
-        if payload.skip_references and payload.skip_user_edited:
-            async_result = translate_reader_item_task.delay(job.id)
-        else:
-            async_result = translate_reader_item_task.delay(
-                job.id,
-                skip_references=payload.skip_references,
-                skip_user_edited=payload.skip_user_edited,
-            )
+        execution_id = await dispatcher.submit(
+            "translate_reader_item_task",
+            (job.id,),
+            dispatch_kwargs,
+            task_id=task_id,
+        )
+        if not isinstance(execution_id, str) or not execution_id.strip():
+            raise DispatchUnavailable("Task execution ID was not returned")
     except Exception as exc:
-        logger.exception("Could not enqueue translation job %s", job.id)
+        logger.warning(
+            "Could not enqueue translation job %s (%s)",
+            job.id,
+            type(exc).__name__,
+        )
         job.status = "failed"
-        job.error_message = f"Could not enqueue Celery task: {exc}"[:4000]
+        job.error_message = "Could not enqueue translation job"
         await session.commit()
         raise HTTPException(
             status_code=503, detail="Could not enqueue translation job"
-        ) from exc
-    task_id = getattr(async_result, "id", None)
-    if isinstance(task_id, str) and task_id:
-        job.celery_task_id = task_id
+        ) from None
+    if execution_id != task_id:
+        job.celery_task_id = execution_id
         await session.commit()
     response = TranslationJobRead.model_validate(job)
     response.estimated_chars = work.estimated_chars
@@ -397,6 +412,7 @@ async def cancel_translation_job(
     job_id: int,
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
 ):
     await _require_translation_enabled()
     result = await session.execute(
@@ -415,6 +431,14 @@ async def cancel_translation_job(
     if job.status in {"queued", "running", "paused"}:
         job.status = "cancelled"
         await session.commit()
+        if job.celery_task_id:
+            try:
+                await dispatcher.revoke(job.celery_task_id, terminate=True)
+            except DispatchUnavailable:
+                logger.warning(
+                    "Translation job %s cancelled; execution service unavailable",
+                    job.id,
+                )
     elif job.status != "cancelled":
         raise HTTPException(
             status_code=409,

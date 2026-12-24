@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
@@ -223,13 +223,16 @@ def _job(job_id=501, **overrides):
     return TranslationJob(**values)
 
 
-def _app(session):
+def _app(session, dispatcher=None):
+    from app.infrastructure.tasks.dispatcher import get_task_dispatcher
     from app.routes.translation_routes import router as translation_router
 
     app = FastAPI()
     app.include_router(translation_router, prefix="/api/v1")
     app.dependency_overrides[get_async_session] = lambda: session
     app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(id=USER_1)
+    if dispatcher is not None:
+        app.dependency_overrides[get_task_dispatcher] = lambda: dispatcher
     return app
 
 
@@ -318,14 +321,15 @@ async def test_create_translation_job_dry_run_dispatch_and_duplicate_guard(monke
             _Result(scalars=translations),
         ]
     )
-    delay = MagicMock(return_value=SimpleNamespace(id="celery-task-1"))
-    with patch("app.routes.translation_routes.translate_reader_item_task.delay", delay):
-        created = await _request(
-            _app(session),
-            "POST",
-            "/api/v1/reader/items/10/translate-jobs",
-            json={"target_lang": "zh-CN", "style": "standard"},
-        )
+    dispatcher = SimpleNamespace(
+        submit=AsyncMock(return_value="celery-task-1"), revoke=AsyncMock()
+    )
+    created = await _request(
+        _app(session, dispatcher),
+        "POST",
+        "/api/v1/reader/items/10/translate-jobs",
+        json={"target_lang": "zh-CN", "style": "standard"},
+    )
     assert created.status_code == 200, created.text
     body = created.json()
     assert body["status"] == "queued"
@@ -337,7 +341,13 @@ async def test_create_translation_job_dry_run_dispatch_and_duplicate_guard(monke
     assert job.chapter_id is None
     assert job.status == "queued"
     assert job.total_blocks == 1
-    delay.assert_called_once_with(job.id)
+    dispatcher.submit.assert_awaited_once()
+    name, args, kwargs = dispatcher.submit.await_args.args
+    task_id = dispatcher.submit.await_args.kwargs["task_id"]
+    assert name == "translate_reader_item_task"
+    assert args == (job.id,)
+    assert kwargs == {}
+    assert UUID(task_id).version == 4
 
     duplicate = await _request(
         _app(
@@ -354,11 +364,11 @@ async def test_create_translation_job_dry_run_dispatch_and_duplicate_guard(monke
         json={"target_lang": "zh-CN", "style": "standard"},
     )
     assert duplicate.status_code == 409
-    assert delay.call_count == 1
+    assert dispatcher.submit.await_count == 1
 
 
 def test_translate_reader_item_task_runs_with_concurrency_limits_and_skips(monkeypatch):
-    from app.tasks.celery_tasks import translation_tasks
+    from app.services import translation_job
 
     monkeypatch.setattr(config, "TRANSLATION_MAX_CONCURRENCY", 3)
     ch_intro = _chapter(20, order_index=0, title="Introduction")
@@ -397,9 +407,11 @@ def test_translate_reader_item_task_runs_with_concurrency_limits_and_skips(monke
         return _SessionContext(session)
 
     monkeypatch.setattr(
-        translation_tasks, "get_celery_session_maker", lambda: session_factory
+        translation_job, "get_celery_session_maker", lambda: session_factory
     )
-    monkeypatch.setattr(translation_tasks, "get_translation_provider", lambda: provider)
+    monkeypatch.setattr(translation_job, "get_translation_provider", lambda: provider)
+    from app.tasks.celery_tasks import translation_tasks
+
     result = translation_tasks.translate_reader_item_task.run(job.id)
 
     assert result is True
@@ -447,7 +459,7 @@ async def test_cancel_translation_job_endpoint_sets_cancelled_with_update_permis
 async def test_background_task_stops_before_next_batch_when_status_cancelled(
     monkeypatch,
 ):
-    from app.tasks.celery_tasks import translation_tasks
+    from app.services import translation_job
 
     pending_blocks = [
         _block(301 + index, f"Long paragraph {index + 1}.", order_index=index)
@@ -468,7 +480,7 @@ async def test_background_task_stops_before_next_batch_when_status_cancelled(
         ]
     )
     provider = JobProvider()
-    await translation_tasks._run_translation_job(session, job.id, provider=provider)
+    await translation_job._run_translation_job(session, job.id, provider=provider)
 
     assert provider.calls == [f"Long paragraph {index + 1}." for index in range(5)]
     assert job.completed_blocks == 5
@@ -482,7 +494,7 @@ async def test_background_task_stops_before_next_batch_when_status_cancelled(
 async def test_background_rate_limit_retries_twice_and_records_partial_failure(
     monkeypatch,
 ):
-    from app.tasks.celery_tasks import translation_tasks
+    from app.services import translation_job
 
     blocks = [
         _block(401, "Good one.", order_index=0),
@@ -507,8 +519,8 @@ async def test_background_rate_limit_retries_twice_and_records_partial_failure(
     provider = JobProvider(fail_texts={"Rate limited block."})
     sleep_mock = AsyncMock()
     monkeypatch.setattr(config, "TRANSLATION_MAX_CONCURRENCY", 2)
-    monkeypatch.setattr(translation_tasks, "_sleep_before_retry", sleep_mock)
-    await translation_tasks._run_translation_job(session, job.id, provider=provider)
+    monkeypatch.setattr(translation_job, "_sleep_before_retry", sleep_mock)
+    await translation_job._run_translation_job(session, job.id, provider=provider)
 
     assert job.status == "completed"
     assert job.completed_blocks == 2
