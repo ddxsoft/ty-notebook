@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -93,6 +94,47 @@ async def validate_local_import_actor(
     )
 
 
+@asynccontextmanager
+async def claim_local_import(session: AsyncSession, request_id: str, instance_id: str):
+    """Fence retries with the exact processing timestamp assigned by this worker."""
+    owner = {
+        "request": request_id,
+        "instance": instance_id,
+        "lease": datetime.now(UTC).isoformat(timespec="microseconds"),
+    }
+    claimed = await session.execute(
+        text(
+            "UPDATE local_import_jobs SET status='processing', updated_at=:lease "
+            "WHERE request_id=:request AND instance_id=:instance "
+            "AND status IN ('pending','dispatched')"
+        ),
+        owner,
+    )
+    await session.commit()
+    if not claimed.rowcount:
+        yield False
+        return
+    session.info["local_import_owner"] = owner
+    try:
+        yield True
+    except BaseException:
+        await session.rollback()
+        await session.execute(
+            text("UPDATE local_import_jobs SET status='failed' WHERE " + _OWNED_JOB),
+            owner,
+        )
+        await session.commit()
+        raise
+    finally:
+        session.info.pop("local_import_owner", None)
+
+
+_OWNED_JOB = (
+    "request_id=:request AND instance_id=:instance "
+    "AND status='processing' AND updated_at=:lease"
+)
+
+
 async def revalidate_local_import(
     session: AsyncSession,
     user_id: str,
@@ -102,6 +144,17 @@ async def revalidate_local_import(
     """Recheck instance, actor and ownership immediately before parsed data lands."""
     if instance_id is None:
         return
+    owner = session.info.get("local_import_owner")
+    if owner:
+        # Hold the SQLite write lock through the business transaction.
+        locked = await session.execute(
+            text(
+                "UPDATE local_import_jobs SET status='processing' WHERE " + _OWNED_JOB
+            ),
+            owner,
+        )
+        if not locked.rowcount:
+            raise StaleLocalImportError("Local import lease expired")
     if await current_instance_id(session) != instance_id:
         raise RuntimeError("Local import instance changed while parsing")
     await validate_local_import_actor(
@@ -115,23 +168,20 @@ async def finish_local_import_job(
     """Remove compensation state and staged bytes only after successful commit."""
     from app.bootstrap import bootstrap, current_settings
 
+    owner = session.info["local_import_owner"]
+    if owner["request"] != request_id or owner["instance"] != instance_id:
+        raise StaleLocalImportError("Local import owner changed")
     stored = await session.scalar(
         text(
-            "SELECT staged_path FROM local_import_jobs "
-            "WHERE request_id=:request AND instance_id=:instance"
+            "DELETE FROM local_import_jobs WHERE "
+            + _OWNED_JOB
+            + " RETURNING staged_path"
         ),
-        {"request": request_id, "instance": instance_id},
-    )
-    if stored is None:
-        return False
-    await session.execute(
-        text(
-            "DELETE FROM local_import_jobs "
-            "WHERE request_id=:request AND instance_id=:instance"
-        ),
-        {"request": request_id, "instance": instance_id},
+        owner,
     )
     await session.commit()
+    if stored is None:
+        return False
     settings = current_settings() or bootstrap()
     if settings.database_path is not None:
         root = (settings.database_path.parent / "imports").resolve()

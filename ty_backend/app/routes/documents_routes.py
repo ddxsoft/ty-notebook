@@ -93,7 +93,7 @@ async def _queue_local_upload(
                     "SELECT request_id, staged_path, expected_generation, status "
                     "FROM local_import_jobs WHERE instance_id=:instance "
                     "AND search_space_id=:space AND user_id=:user "
-                    "AND source_key=:key AND status IN ('pending','dispatched') "
+                    "AND source_key=:key AND status IN ('pending','dispatched','processing','failed') "
                     "ORDER BY created_at LIMIT 1"
                 ),
                 {
@@ -117,12 +117,28 @@ async def _queue_local_upload(
         )
         await session.commit()
         job = None
-    if job is not None and job["status"] == "dispatched":
-        return {
-            "filename": filename,
-            "status": "already_processing",
-            "request_id": job["request_id"],
-        }
+    if job is not None and job["status"] != "pending":
+        # A crashed worker or lost delivery can be reclaimed on re-upload.
+        reclaimed = await session.execute(
+            text(
+                "UPDATE local_import_jobs SET status='pending', updated_at=:now "
+                "WHERE request_id=:request AND status=:status AND "
+                "(status='failed' OR julianday(coalesce(updated_at, created_at)) "
+                "<= julianday('now', '-1 hour'))"
+            ),
+            {
+                "request": job["request_id"],
+                "status": job["status"],
+                "now": datetime.now(UTC).isoformat(),
+            },
+        )
+        await session.commit()
+        if not reclaimed.rowcount:
+            return {
+                "filename": filename,
+                "status": "already_processing",
+                "request_id": job["request_id"],
+            }
 
     created_job = False
     if job is None:
@@ -194,7 +210,7 @@ async def _queue_local_upload(
         await session.execute(
             text(
                 "UPDATE local_import_jobs SET status='dispatched', updated_at=:now "
-                "WHERE request_id=:request AND instance_id=:instance"
+                "WHERE request_id=:request AND instance_id=:instance AND status='pending'"
             ),
             {
                 "now": datetime.now(UTC).isoformat(),

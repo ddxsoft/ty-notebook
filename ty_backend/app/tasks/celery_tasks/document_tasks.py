@@ -1,6 +1,7 @@
 """Celery tasks for document processing."""
 
 import logging
+from contextlib import AsyncExitStack
 
 from app.celery_app import celery_app
 from app.infrastructure.database.engine import task_session
@@ -67,11 +68,12 @@ async def _process_file_upload(
     from app.config import config
     from app.tasks.document_processors.file_processors import process_file_in_background
 
-    async with task_session() as session:
+    async with task_session() as session, AsyncExitStack() as stack:
         if config.is_local:
             from app.bootstrap import bootstrap, current_settings
             from app.db import Permission
             from app.services.local_document_write import (
+                claim_local_import,
                 current_instance_id,
                 finish_local_import_job,
                 validate_local_import_actor,
@@ -101,7 +103,7 @@ async def _process_file_upload(
                 .first()
             )
             if job is None or job["status"] not in ("pending", "dispatched"):
-                raise RuntimeError("Local import compensation record is unavailable")
+                return  # Duplicate delivery after claim or completion.
             if (
                 int(job["search_space_id"]) != search_space_id
                 or str(job["user_id"]) != str(user_id)
@@ -114,6 +116,10 @@ async def _process_file_upload(
             staged = (settings.database_path.parent / job["staged_path"]).resolve()
             if Path(file_path).resolve() != staged:
                 raise RuntimeError("Local import path does not match its staged record")
+            if not await stack.enter_async_context(
+                claim_local_import(session, request_id, instance_id)
+            ):
+                return
 
         task_logger = TaskLoggingService(session, search_space_id)
 

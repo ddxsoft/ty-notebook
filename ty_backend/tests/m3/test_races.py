@@ -265,6 +265,29 @@ async def main():
                         assert ids == previous_ids
                     previous_ids = ids
 
+            # A failed worker must release the same staged request for retry.
+            import pytest
+            item=(await upload("worker.md", b"worker content")).json()["files"][0]
+            args, kwargs = dispatch_calls[-1]
+            with patch("app.tasks.document_processors.file_processors.process_file_in_background",
+                       side_effect=RuntimeError("parser unavailable")):
+                with pytest.raises(RuntimeError, match="parser unavailable"):
+                    await _process_file_upload(*args, **kwargs)
+            assert Path(args[0]).exists()
+            retried=(await upload("worker.md", b"worker content")).json()["files"][0]
+            assert retried["status"]=="accepted" and retried["request_id"]==item["request_id"], retried
+            async with db.async_session_maker() as session:
+                await session.execute(text("UPDATE local_import_jobs SET status='processing', updated_at='2000-01-01' WHERE request_id=:id"), {"id":item["request_id"]})
+                await session.commit()
+            reclaimed=(await upload("worker.md", b"worker content")).json()["files"][0]
+            assert reclaimed["status"]=="accepted" and reclaimed["request_id"]==item["request_id"]
+            args, kwargs=dispatch_calls[-1]
+            await asyncio.gather(_process_file_upload(*args, **kwargs),_process_file_upload(*args, **kwargs))
+            assert not Path(args[0]).exists()
+            async with db.async_session_maker() as session:
+                assert await session.scalar(text("SELECT count(*) FROM documents WHERE title='worker.md'"))==1
+                assert await session.scalar(text("SELECT count(*) FROM local_import_jobs WHERE request_id=:id"),{"id":item["request_id"]})==0
+
             # Batch result is per item: one queued, one retryable, neither aborts the other.
             fail_names.add("失败项.md")
             batch = await client.post(
