@@ -441,8 +441,19 @@ async def delete_thread(
             "You don't have permission to delete chats in this search space",
         )
 
-        await session.delete(db_thread)
-        await session.commit()
+        from app.agents.new_chat.thread_identity import (
+            ThreadIdentity,
+            hold_chat,
+            cleanup_thread,
+        )
+
+        identity = ThreadIdentity.capture(db_thread, user)
+        await session.rollback()
+        async with hold_chat(identity):
+            target = await identity.authorize(session, Permission.CHATS_DELETE)
+            await session.delete(target)
+            await session.commit()
+            await cleanup_thread(identity.saver_key)
         return {"message": "Thread deleted successfully"}
 
     except HTTPException:
@@ -533,7 +544,7 @@ async def append_message(
                 detail=f"Invalid role: {message.role}. Must be 'user', 'assistant', or 'system'.",
             ) from None
 
-        from app.agents.new_chat.thread_identity import ThreadIdentity, hold_thread
+        from app.agents.new_chat.thread_identity import ThreadIdentity, hold_chat
 
         identity = ThreadIdentity.capture(thread, user)
         await session.rollback()
@@ -552,7 +563,7 @@ async def append_message(
                     ),
                     "",
                 )
-        async with hold_thread(identity.saver_key):
+        async with hold_chat(identity):
             await identity.claim(session, title, Permission.CHATS_UPDATE)
             db_message = NewChatMessage(
                 thread_id=thread_id, role=message_role, content=message.content

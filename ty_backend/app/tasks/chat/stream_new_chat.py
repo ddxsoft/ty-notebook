@@ -521,7 +521,7 @@ async def persist_chat_turn(
 async def stream_new_chat(*, identity=None, **kwargs):
     from contextlib import aclosing
     from app.agents.new_chat.streams import active_stream
-    from app.agents.new_chat.thread_identity import hold_thread
+    from app.agents.new_chat.thread_identity import hold_chat
 
     if identity is None:
         if config.is_local:
@@ -531,7 +531,7 @@ async def stream_new_chat(*, identity=None, **kwargs):
                 yield frame
         return
     try:
-        async with active_stream(), hold_thread(identity.saver_key):
+        async with active_stream(), hold_chat(identity):
             async with async_session_maker() as db:
                 await identity.authorize(db)
             async with aclosing(

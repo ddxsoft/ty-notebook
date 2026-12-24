@@ -118,3 +118,45 @@ async def hold_thread(key: str):
         entry.users -= 1
         if not entry.users:
             del _locks[key]
+
+
+_deleting_spaces = set()
+
+
+@asynccontextmanager
+async def hold_chat(identity):
+    if identity.search_space_id in _deleting_spaces:
+        raise RuntimeError("Space deletion in progress")
+    async with hold_thread(identity.saver_key):
+        if identity.search_space_id in _deleting_spaces:
+            raise RuntimeError("Space deletion in progress")
+        yield
+
+
+@asynccontextmanager
+async def deleting_space(space_id):
+    if space_id in _deleting_spaces:
+        raise RuntimeError("Space deletion in progress")
+    _deleting_spaces.add(space_id)
+    try:
+        yield
+    finally:
+        _deleting_spaces.discard(space_id)
+
+
+async def cleanup_thread(key):
+    import logging
+    from app.agents.new_chat.chat_deepagent import clear_agent_cache
+    from app.agents.new_chat.checkpointer import get_checkpointer
+
+    clear_agent_cache()
+    try:
+        saver = await get_checkpointer()
+        await saver.adelete_thread(key)
+        if await saver.aget_tuple({"configurable": {"thread_id": key}}):
+            raise RuntimeError("Checkpoint still exists")
+    except Exception:
+        logging.getLogger(__name__).error(
+            "Retry checkpoint removal for captured key %s", key
+        )
+        raise RuntimeError("Checkpoint cleanup failed") from None

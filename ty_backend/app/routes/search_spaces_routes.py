@@ -86,6 +86,9 @@ async def create_search_space(
         session.add(db_search_space)
         await session.flush()  # Get the search space ID
 
+        from app.agents.new_chat.memory_store import guard_space_memory
+
+        await guard_space_memory(db_search_space.id)
         # Create default roles and owner membership
         await create_default_roles_and_membership(session, db_search_space.id, user.id)
 
@@ -287,8 +290,41 @@ async def delete_search_space(
         if not db_search_space:
             raise HTTPException(status_code=404, detail="Search space not found")
 
-        await session.delete(db_search_space)
-        await session.commit()
+        from contextlib import AsyncExitStack
+        from app.agents.new_chat.thread_identity import (
+            ThreadIdentity,
+            hold_thread,
+            deleting_space,
+            cleanup_thread,
+        )
+        from app.agents.new_chat.memory_store import (
+            guard_space_memory,
+            cleanup_space_memory,
+        )
+        from app.db import NewChatThread
+
+        async with deleting_space(search_space_id), AsyncExitStack() as locks:
+            threads = await session.scalars(
+                select(NewChatThread).where(
+                    NewChatThread.search_space_id == search_space_id
+                )
+            )
+            keys = sorted(ThreadIdentity.capture(t, user).saver_key for t in threads)
+            user_id = user.id
+            await session.rollback()
+            for key in keys:
+                await locks.enter_async_context(hold_thread(key))
+            owner = await session.get(User, user_id)
+            await check_permission(
+                session, owner, search_space_id, Permission.SETTINGS_DELETE.value
+            )
+            await guard_space_memory(search_space_id, deleting=True)
+            target = await session.get(SearchSpace, search_space_id)
+            await session.delete(target)
+            await session.commit()
+            await cleanup_space_memory(search_space_id)
+            for key in keys:
+                await cleanup_thread(key)
         return {"message": "Search space deleted successfully"}
     except HTTPException:
         raise

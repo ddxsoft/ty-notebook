@@ -116,3 +116,64 @@ async def close_memory_store() -> None:
     if pool is not None:
         await pool.close()
         print("[MemoryStore] PostgreSQL connection pool closed")
+
+
+async def guard_space_memory(space_id: int, *, deleting=False):
+    """Fail closed on namespace reuse, including when the Store is disabled."""
+    from fastapi import HTTPException
+    from app.agents.new_chat.checkpointer import get_checkpointer
+
+    prefix = ("spaces", str(space_id))
+    store = await get_memory_store()
+    if store is not None:
+        if deleting:
+            return
+        exists = bool(await store.asearch(prefix, limit=1))
+    elif config.is_local:
+        conn = (await get_checkpointer()).conn
+        tables = await conn.execute_fetchall(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='store'"
+        )
+        if not tables:
+            return
+        path = ".".join(prefix)
+        exists = bool(
+            await conn.execute_fetchall(
+                "SELECT 1 FROM store WHERE prefix=? OR prefix LIKE ? LIMIT 1",
+                (path, path + ".%"),
+            )
+        )
+    else:
+        from app.db import async_session_maker
+        from sqlalchemy import text
+
+        async with async_session_maker() as session:
+            if not await session.scalar(text("SELECT to_regclass('store')")):
+                return
+            path = ".".join(prefix)
+            exists = await session.scalar(
+                text(
+                    "SELECT 1 FROM store WHERE prefix=:path OR prefix LIKE :child LIMIT 1"
+                ),
+                {"path": path, "child": path + ".%"},
+            )
+    if exists:
+        raise HTTPException(409, "Stored memories require cleanup before space reuse")
+
+
+async def cleanup_space_memory(space_id: int):
+    store = await get_memory_store()
+    if store is None:
+        return
+    prefix = ("spaces", str(space_id))
+    try:
+        while items := await store.asearch(prefix, limit=100):
+            for item in items:
+                if item.namespace[:2] != prefix:
+                    raise RuntimeError("Unexpected namespace")
+                await store.adelete(item.namespace, item.key)
+            if await store.aget(items[0].namespace, items[0].key):
+                raise RuntimeError("Deletion incomplete")
+    except Exception:
+        logger.error("Memory cleanup failed for space %s", space_id)
+        raise RuntimeError("Memory cleanup failed") from None
