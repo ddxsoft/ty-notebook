@@ -1,10 +1,11 @@
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from app.agents.new_chat.streams import stream_lifetime
 from app.agents.new_chat.chat_deepagent import clear_agent_cache
 from app.agents.new_chat.checkpointer import (
     close_checkpointer,
@@ -16,7 +17,7 @@ from app.agents.new_chat.memory_store import (
 )
 from app.bootstrap import bootstrap, current_settings
 from app.config import config
-from app.db import User, get_async_session
+from app.db import engine, User, get_async_session
 from app.routes import router as crud_router
 from app.schemas import UserCreate, UserRead, UserUpdate
 from app.services.zenkb_client import close_zenkb_client, init_zenkb_client
@@ -38,25 +39,24 @@ async def verify_database_startup():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await verify_database_startup()
-    # Setup LangGraph checkpointer tables for conversation persistence
-    await setup_checkpointer_tables()
-    # Setup optional long-term memory tables when the feature is enabled
-    await setup_memory_store_tables()
-    # Initialize the optional ZenKB client; an offline ZenKB must not block startup
-    await init_zenkb_client()
-    if config.DEV_AUTO_USER:
-        from app.services.dev_user_service import ensure_dev_user_token
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(engine.dispose)
+        await verify_database_startup()
+        stack.push_async_callback(close_checkpointer)
+        await setup_checkpointer_tables()
+        stack.push_async_callback(close_memory_store)
+        stack.push_async_callback(close_zenkb_client)
+        stack.callback(clear_agent_cache)
+        await setup_memory_store_tables()
+        await init_zenkb_client()
+        if config.DEV_AUTO_USER:
+            from app.services.dev_user_service import ensure_dev_user_token
 
-        async for session in get_async_session():
-            await ensure_dev_user_token(session)
-            break
-    yield
-    # Cleanup: drop cached compiled agents, then close the checkpointer pool
-    clear_agent_cache()
-    await close_zenkb_client()
-    await close_memory_store()
-    await close_checkpointer()
+            async for session in get_async_session():
+                await ensure_dev_user_token(session)
+                break
+        async with stream_lifetime():
+            yield
 
 
 def registration_allowed():

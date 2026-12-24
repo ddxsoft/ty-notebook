@@ -266,6 +266,10 @@ async def _upgrade_locked(
 
 
 async def check_local(settings: DatabaseSettings) -> None:
+    await verified_instance_id(settings)
+
+
+async def verified_instance_id(settings: DatabaseSettings) -> str:
     """只读校验版本、绑定、认证结构与业务表结构。"""
     settings = _as_local(settings)
     db_path, checkpoint_path = _paths(settings)
@@ -307,6 +311,7 @@ async def check_local(settings: DatabaseSettings) -> None:
             raise LocalDatabaseError(f"结构差异 {len(differences)} 项：{preview}")
     finally:
         await engine.dispose()
+    return binding
 
 
 async def verify_local_startup(settings: DatabaseSettings) -> None:

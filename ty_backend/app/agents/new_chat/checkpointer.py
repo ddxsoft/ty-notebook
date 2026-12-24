@@ -1,10 +1,11 @@
-"""
-PostgreSQL-based checkpointer for LangGraph agents.
+"""Profile-specific LangGraph checkpoint lifecycle."""
 
-Uses `psycopg_pool.AsyncConnectionPool` so concurrent SSE streams safely share
-pooled connections instead of contending on a single psycopg connection.
-"""
-
+from contextlib import AsyncExitStack, asynccontextmanager
+import aiosqlite
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from app.bootstrap import bootstrap
+from app.infrastructure.database.local import verified_instance_id, LocalDatabaseError
 import asyncio
 import os
 
@@ -14,7 +15,8 @@ from psycopg_pool import AsyncConnectionPool
 from app.config import config
 
 _pool: AsyncConnectionPool | None = None
-_checkpointer: AsyncPostgresSaver | None = None
+_resources = AsyncExitStack()
+_checkpointer: BaseCheckpointSaver | None = None
 _checkpointer_initialized: bool = False
 _init_lock = asyncio.Lock()
 
@@ -34,50 +36,59 @@ def get_postgres_connection_string() -> str:
     return db_url
 
 
-async def get_checkpointer() -> AsyncPostgresSaver:
-    """Get or lazily initialize the pooled AsyncPostgresSaver singleton."""
-    global _pool, _checkpointer, _checkpointer_initialized
+@asynccontextmanager
+async def checkpoint_connection():
+    settings = bootstrap("local")
+    expected = await verified_instance_id(settings)
+    async with aiosqlite.connect(
+        settings.checkpoint_path.as_uri() + "?mode=rw", uri=True
+    ) as conn:
+        rows = await conn.execute_fetchall("SELECT instance_id FROM local_instance")
+        if rows != [(expected,)]:
+            raise LocalDatabaseError("checkpoint binding changed")
+        for pragma in ("foreign_keys=ON", "busy_timeout=5000", "synchronous=NORMAL"):
+            await conn.execute("PRAGMA " + pragma)
+        if await conn.execute_fetchall("PRAGMA journal_mode") != [("wal",)]:
+            raise LocalDatabaseError("checkpoint requires WAL")
+        yield conn
 
-    if _checkpointer is not None and _checkpointer_initialized:
-        return _checkpointer
 
+async def get_checkpointer() -> BaseCheckpointSaver:
+    global _pool, _checkpointer, _checkpointer_initialized, _resources
     async with _init_lock:
-        if _pool is None:
-            conn_string = get_postgres_connection_string()
-            _pool = AsyncConnectionPool(
-                conninfo=conn_string,
-                max_size=DEFAULT_POOL_MAX_SIZE,
-                open=False,
-                kwargs={
-                    "autocommit": True,
-                    "prepare_threshold": 0,
-                },
-            )
-            await _pool.open()
-
-        if _checkpointer is None:
-            _checkpointer = AsyncPostgresSaver(_pool)
-
-        if not _checkpointer_initialized:
-            await _checkpointer.setup()
+        if _checkpointer_initialized:
+            return _checkpointer
+        async with AsyncExitStack() as stack:
+            pool = None
+            if config.is_local:
+                saver = AsyncSqliteSaver(
+                    await stack.enter_async_context(checkpoint_connection())
+                )
+            else:
+                pool = AsyncConnectionPool(
+                    conninfo=get_postgres_connection_string(),
+                    max_size=DEFAULT_POOL_MAX_SIZE,
+                    open=False,
+                    kwargs={"autocommit": True, "prepare_threshold": 0},
+                )
+                stack.push_async_callback(pool.close)
+                await pool.open()
+                saver = AsyncPostgresSaver(pool)
+            await saver.setup()
+            _resources = stack.pop_all()
+            _pool = pool
+            _checkpointer = saver
             _checkpointer_initialized = True
-
-    return _checkpointer
+            return saver
 
 
 async def setup_checkpointer_tables() -> None:
-    """Ensure checkpoint tables exist during FastAPI lifespan startup."""
     await get_checkpointer()
-    print("[Checkpointer] PostgreSQL pooled checkpoint tables ready")
 
 
 async def close_checkpointer() -> None:
-    """Close the PostgreSQL checkpointer connection pool on shutdown."""
-    global _pool, _checkpointer, _checkpointer_initialized
-
-    if _pool is not None:
-        await _pool.close()
-        _pool = None
-        _checkpointer = None
-        _checkpointer_initialized = False
-        print("[Checkpointer] PostgreSQL connection pool closed")
+    global _pool, _checkpointer, _checkpointer_initialized, _init_lock
+    _pool = _checkpointer = None
+    _checkpointer_initialized = False
+    _init_lock = asyncio.Lock()
+    await _resources.aclose()
