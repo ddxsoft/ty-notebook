@@ -83,3 +83,79 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv @job -- tests/m3/test_server.py -q -ra
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  m4-local:
+    name: M4 Local real Redis worker and outage contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      M1_TEST_PROFILE: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install temporary Redis server
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Install locked backend dependencies
+        run: uv sync --locked --group dev
+      - name: Run M4 real Redis and SQLite checks
+        run: |
+          uv run --locked pytest -q tests/m4/test_dispatcher.py tests/m4/test_namespace.py tests/m4/test_worker.py tests/m4/test_outage.py tests/m4/test_local_flow.py -ra
+
+  m4-postgres:
+    name: M4 isolated PostgreSQL business flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: taiyi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d taiyi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install locked backend dependencies
+        run: uv sync --locked --group dev
+      - name: Enable pgvector in the disposable service database
+        env:
+          PGPASSWORD: postgres
+        run: psql -h 127.0.0.1 -U postgres -d taiyi -c 'CREATE EXTENSION IF NOT EXISTS vector'
+      - name: Run M4 Server shared flow
+        env:
+          M4_TEST_PG_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/taiyi
+        run: uv run --locked pytest -q tests/m4/test_server_flow.py -ra
+
+  m4-web:
+    name: M4 Web runtime routing and task recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ty_web/package-lock.json
+      - name: Install locked Web dependencies
+        working-directory: ty_web
+        run: npm ci --no-audit --no-fund
+      - name: Run Web routing and recovery tests
+        working-directory: ty_web
+        run: npm test -- tests/task-recovery.test.tsx tests/backend-routing.test.ts tests/books-proposals-and-review.test.tsx
+      - name: Build one shared Web artifact
+        working-directory: ty_web
+        run: npm run build
