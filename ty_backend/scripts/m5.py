@@ -152,10 +152,8 @@ def _source_files() -> Path:
 
 def _source_export(files: Path) -> Path:
     raw = os.environ.get("M5_SOURCE_EXPORT_DIR", "").strip()
-    path = Path(raw).resolve() if raw else files / EXPORT_DIR
-    if not path.is_dir():
-        raise _usage_error("M5_SOURCE_EXPORT_DIR 不是目录")
-    return path
+    # 目录可以不存在：只有 book_jobs.artifact_path 引用导出产物时才需要它。
+    return Path(raw).resolve() if raw else files / EXPORT_DIR
 
 
 class _UsageError(Exception):

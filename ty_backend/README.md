@@ -176,13 +176,16 @@ python -m scripts.m5 restore --source D:\m5\backup --target E:\m5\restored --rep
 ### 两套启动入口
 
 ```powershell
+# 以下命令在仓库根目录执行（本文件的上一级）
+cd ..
+
 # Local：只起 Redis，再启动 API/Worker/Beat
 powershell -File deploy/local/start.ps1 -ApiPort 8101
 
 # Server：先校验 Compose，再启动
-docker compose -p m5-server --env-file ../ty_backend/.env.server `
+docker compose -p m5-server --env-file ty_backend/.env.server `
   -f deploy/server/compose.yml config --quiet
-docker compose -p m5-server --env-file ../ty_backend/.env.server `
+docker compose -p m5-server --env-file ty_backend/.env.server `
   -f deploy/server/compose.yml up -d --build
 ```
 

@@ -160,6 +160,20 @@ def test_preflight_warns_missing_transient_file(m5_source, tmp_path):
     assert transient[0]["table"] == "reader_items"
 
 
+def test_preflight_uses_default_export_dir(m5_source, tmp_path):
+    env = copy_env(m5_source)
+    env.pop("M5_SOURCE_EXPORT_DIR", None)
+    target = tmp_path / "target"
+    report = tmp_path / "report.json"
+    result = run_m5(
+        ["copy", "--dry-run", "--target", str(target), "--report", str(report)],
+        env=env,
+        sandbox=m5_source["sandbox"],
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert report_of(report)["status"] == "ready"
+
+
 def _copy(source: dict, target: Path, report: Path, *, inject: str | None = None):
     return run_m5(
         ["copy", "--target", str(target), "--report", str(report)],
