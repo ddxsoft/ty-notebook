@@ -1128,7 +1128,10 @@ def verify(*, target: Path, report_path: Path) -> int:
     if not manifest_path.is_file():
         raise M5BlockedError("目标缺少 manifest.json，无法核验")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    verified = verify_layout(layout, manifest)
+    if manifest.get("kind") == "local-backup":
+        verified = verify_backup_snapshot(target)
+    else:
+        verified = verify_layout(layout, manifest)
     _report(
         report_path,
         {
@@ -1163,7 +1166,9 @@ def _file_manifest(root: Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         return entries
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if path.is_symlink() or path.is_junction():
+            raise M5BlockedError("备份文件树不能包含链接")
+        if not path.is_file() or path.name.lower() in {"local-secret.key", "local-settings.json"}:
             continue
         relative = path.relative_to(root)
         if relative.parts and relative.parts[0] in SKIPPED_FILE_DIRS:
@@ -1359,47 +1364,11 @@ def backup(*, source: Path, target: Path, report_path: Path) -> int:
             raise M5BlockedError("旧版业务库与检查点实例 ID 不一致，拒绝备份")
     else:
         raise M5BlockedError(f"未知数据库版本 {instance['schema_version']}，拒绝备份")
-    pending_tasks = _pending_tasks_summary(layout["database"])
     target = target.resolve()
     _assert_clean_target(target)
-    database_dir = target / "database"
-    database_dir.mkdir(parents=True)
-    from app.infrastructure.database.local import _backup_pair
-
-    _backup_pair(layout["database"], layout["checkpoint"], database_dir)
-    files_target = target / FILES_DIR
-    files_target.mkdir(parents=True)
-    files = _file_manifest(layout["files"])
-    for entry in files:
-        destination = files_target / entry["path"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(layout["files"] / entry["path"], destination)
-    manifest = {
-        "format": FORMAT_VERSION,
-        "kind": "local-backup",
-        "created_at": _now(),
-        "instance_id": instance["instance_id"],
-        "schema_version": instance["schema_version"],
-        "auth_branch": instance["auth_branch"],
-        "pending_tasks": pending_tasks,
-        "tables": _target_table_digests(layout["database"], business_tables()),
-        "databases": {
-            layout["database"].name: {
-                "sha256": _file_digest(database_dir / layout["database"].name),
-                "size": (database_dir / layout["database"].name).stat().st_size,
-            },
-            layout["checkpoint"].name: {
-                "sha256": _file_digest(database_dir / layout["checkpoint"].name),
-                "size": (database_dir / layout["checkpoint"].name).stat().st_size,
-            },
-        },
-        "files": files,
-        "references": {"podcasts": _podcast_references(layout)},
-    }
-    (target / MANIFEST_NAME).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
+    manifest = write_backup_snapshot(layout, target)
+    pending_tasks = manifest["pending_tasks"]
+    files = manifest["files"]
     _report(
         report_path,
         {
@@ -1418,6 +1387,63 @@ def backup(*, source: Path, target: Path, report_path: Path) -> int:
     return 0
 
 
+def write_backup_snapshot(layout: dict[str, Path], target: Path) -> dict[str, Any]:
+    """Caller holds the maintenance fence or has verified offline operation."""
+    database_dir = target / "database"
+    database_dir.mkdir(parents=True)
+    from app.infrastructure.database.local import _backup_pair
+
+    _backup_pair(layout["database"], layout["checkpoint"], database_dir)
+    snapshot = dict(
+        layout,
+        database=database_dir / DB_NAME,
+        checkpoint=database_dir / CHECKPOINT_NAME,
+    )
+    instance = _read_instance(snapshot["database"])
+    pending_tasks = _pending_tasks_summary(snapshot["database"])
+    files_target = target / FILES_DIR
+    files_target.mkdir(parents=True)
+    files = _file_manifest(layout["files"])
+    for entry in files:
+        destination = files_target / entry["path"]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(layout["files"] / entry["path"], destination)
+    manifest = {
+        "format": FORMAT_VERSION,
+        "kind": "local-backup",
+        "created_at": _now(),
+        "instance_id": instance["instance_id"],
+        "schema_version": instance["schema_version"],
+        "auth_branch": instance["auth_branch"],
+        "pending_tasks": pending_tasks,
+        "tables": _target_table_digests(snapshot["database"], business_tables()),
+        "databases": {
+            layout["database"].name: {
+                "sha256": _file_digest(database_dir / layout["database"].name),
+                "size": (database_dir / layout["database"].name).stat().st_size,
+            },
+            layout["checkpoint"].name: {
+                "sha256": _file_digest(database_dir / layout["checkpoint"].name),
+                "size": (database_dir / layout["checkpoint"].name).stat().st_size,
+            },
+        },
+        "files": files,
+        "references": {"podcasts": _podcast_references(snapshot)},
+    }
+    (target / MANIFEST_NAME).write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def verify_backup_snapshot(source: Path) -> dict[str, Any]:
+    manifest, payload = _check_backup(source)
+    layout = target_layout(payload["database_dir"])
+    layout["files"] = payload["files"]
+    return verify_layout(layout, {**manifest, "local": manifest})
+
+
 def _check_backup(source: Path) -> tuple[dict[str, Any], dict[str, Path]]:
     source = source.resolve()
     manifest_path = source / MANIFEST_NAME
@@ -1427,13 +1453,33 @@ def _check_backup(source: Path) -> tuple[dict[str, Any], dict[str, Path]]:
     if manifest.get("kind") != "local-backup":
         raise M5BlockedError("不是 Local 备份目录")
     database_dir = source / "database"
+    if set(manifest["databases"]) != {DB_NAME, CHECKPOINT_NAME}:
+        raise M5BlockedError("备份数据库清单不完整")
+    for child in (database_dir, source / FILES_DIR, manifest_path):
+        if child.is_symlink() or child.is_junction():
+            raise M5BlockedError("备份不允许使用目录链接")
     for name, expected in manifest["databases"].items():
         path = database_dir / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             raise M5BlockedError(f"备份缺少数据库文件 {name}")
         if _file_digest(path) != expected["sha256"]:
             raise M5BlockedError(f"备份数据库文件被篡改：{name}")
     files_root = source / FILES_DIR
+    for entry in [
+        *manifest["files"],
+        *(manifest.get("references") or {}).get("podcasts", []),
+    ]:
+        relative = Path(entry["path"])
+        if (
+            not relative.parts
+            or relative.anchor
+            or ".." in relative.parts
+            or ":" in str(relative)
+            or not (files_root / relative)
+            .resolve()
+            .is_relative_to(files_root.resolve())
+        ):
+            raise M5BlockedError("备份文件路径无效")
     for entry in manifest["files"]:
         path = files_root / entry["path"]
         if not path.is_file():

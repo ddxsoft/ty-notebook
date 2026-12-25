@@ -1,9 +1,15 @@
 """Coordinate the Local runner, in-flight API file writes and maintenance."""
 
+import json
+import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -140,3 +146,135 @@ def runtime_details(settings):
         "runner": probe_runner_health(settings),
         "storage": collect_storage_stats(settings),
     }
+
+
+_backup_lock = threading.Lock()
+_NAME = re.compile(r"backup-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?")
+
+
+def resolve_safe_backup_dir(backups_root, name):
+    if (
+        not _NAME.fullmatch(name)
+        or backups_root.is_symlink()
+        or backups_root.is_junction()
+    ):
+        raise HTTPException(400, "无效的备份目录")
+    folder = backups_root / name
+    if (
+        folder.is_symlink()
+        or folder.is_junction()
+        or folder.resolve().parent != backups_root.resolve()
+    ):
+        raise HTTPException(400, "无效的备份路径")
+    if not folder.is_dir():
+        raise HTTPException(404, "备份不存在")
+    return folder
+
+
+def _summary(folder, manifest):
+    name = folder.name
+    data_dir = str(folder.parent.parent).replace("'", "''")
+    return {
+        "name": name,
+        "created_at": manifest["created_at"],
+        "total_bytes": _size(folder),
+        "file_count": len(manifest["files"]),
+        "schema_version": manifest["schema_version"],
+        "pending_tasks": manifest.get("pending_tasks", {}),
+        "restore_command": f".\\deploy\\local\\restore.ps1 -DataDir '{data_dir}' -BackupDir '{data_dir}\\backups\\{name}'",
+    }
+
+
+def create_online_backup(settings):
+    from scripts import m5_transfer as m5
+
+    source = settings.database_path.parent
+    layout = m5.target_layout(source)
+    root = source / "backups"
+    with maintenance_guard(settings), _backup_lock:
+        if (
+            settings.database_path != layout["database"]
+            or settings.checkpoint_path != layout["checkpoint"]
+        ):
+            raise HTTPException(400, "数据目录与标准备份布局不一致")
+        if any(p.is_symlink() or p.is_junction() for p in (root, layout["files"])):
+            raise HTTPException(400, "备份路径不能使用链接")
+        root.mkdir(exist_ok=True)
+        prefix = datetime.now().strftime("backup-%Y%m%d-%H%M%S")
+        target = root / prefix
+        seq = 1
+        while target.exists() or target.is_symlink():
+            seq += 1
+            target = root / f"{prefix}-{seq}"
+        temp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=root))
+        try:
+            try:
+                manifest = m5.write_backup_snapshot(layout, temp)
+                m5.verify_backup_snapshot(temp)
+            except (m5.M5Error, sqlite3.Error):
+                raise HTTPException(
+                    409, "快照校验失败，请检查数据目录与数据库。"
+                ) from None
+            temp.rename(target)
+        finally:
+            if temp.exists():
+                shutil.rmtree(temp)
+        return {**_summary(target, manifest), "verified": True}
+
+
+def _manifest(folder):
+    path = folder / "manifest.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("kind") != "local-backup":
+        raise ValueError
+    return manifest
+
+
+def list_backups(settings):
+    root = settings.database_path.parent / "backups"
+    result = []
+    if root.is_symlink() or root.is_junction():
+        raise HTTPException(400, "无效的备份目录")
+    with _backup_lock:
+        for path in sorted(root.glob("backup-*"), reverse=True):
+            try:
+                folder = resolve_safe_backup_dir(root, path.name)
+                result.append(_summary(folder, _manifest(folder)))
+            except (HTTPException, ValueError, KeyError, TypeError, OSError):
+                continue
+    return {"backups": result}
+
+
+def verify_backup(settings, name):
+    from scripts import m5_transfer as m5
+
+    with _backup_lock:
+        folder = resolve_safe_backup_dir(
+            settings.database_path.parent / "backups", name
+        )
+        try:
+            _manifest(folder)
+            checks = m5.verify_backup_snapshot(folder)
+        except (m5.M5Error, OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            return {
+                "name": name,
+                "ok": False,
+                "checks": {"integrity": False},
+                "detail": "文件清单或数据库校验失败，请勿恢复。",
+            }
+        return {"name": name, "ok": True, "checks": checks, "detail": "备份校验通过"}
+
+
+def delete_backup(settings, name):
+    with _backup_lock:
+        folder = resolve_safe_backup_dir(
+            settings.database_path.parent / "backups", name
+        )
+        try:
+            _manifest(folder)
+        except (OSError, ValueError):
+            raise HTTPException(400, "无法识别备份目录") from None
+        shutil.rmtree(folder)
+    return {"name": name, "deleted": True}

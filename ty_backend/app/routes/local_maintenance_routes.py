@@ -36,7 +36,7 @@ async def _run(fn, *args):
         return await asyncio.to_thread(fn, *args)
     except maintenance.MaintenanceBusyError:
         raise HTTPException(409, "有任务或维护操作正在进行，请稍后重试。") from None
-    except LocalDatabaseError:
+    except (LocalDatabaseError, OSError):
         raise HTTPException(400, "无法完成维护，请检查空间与数据库状态。") from None
 
 
@@ -48,3 +48,23 @@ async def index_check(space_id: int | None = Query(None, gt=0)):
 @router.post("/index-rebuild")
 async def index_rebuild(body: IndexRequest):
     return await _run(_index, body.space_id, True)
+
+
+@router.post("/backups", status_code=201)
+async def create_backup():
+    return await _run(maintenance.create_online_backup, current_settings())
+
+
+@router.get("/backups")
+async def backups():
+    return await _run(maintenance.list_backups, current_settings())
+
+
+@router.post("/backups/{name}/verify")
+async def verify(name: str):
+    return await _run(maintenance.verify_backup, current_settings(), name)
+
+
+@router.delete("/backups/{name}")
+async def delete(name: str):
+    return await _run(maintenance.delete_backup, current_settings(), name)
