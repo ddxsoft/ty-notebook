@@ -502,6 +502,8 @@ export function BookCompanionDrawer({
                     </div>
                     <BookExportPanel
                         bookId={book.id}
+                        bookType={book.book_type}
+                        coverConfig={book.cover_config}
                         exportEnabled={exportEnabled}
                         exportFormats={exportFormats}
                         linkedReaderItemId={linkedReaderItemId}
@@ -570,9 +572,13 @@ export function BookCompanionDrawer({
                         <div className="min-h-0 flex-1 overflow-y-auto p-3">
                             <CitationAuditPanel
                                 bookId={book.id}
+                                chapterId={chapterId}
                                 refreshToken={refreshToken}
                                 onJumpToChapterLine={(chId) =>
-                                    onLocateIssue?.({ chapter_id: chId })
+                                    onLocateIssue?.(chId, "")
+                                }
+                                onInsertCitationKey={(key) =>
+                                    onInsertAtCursor(`[citation:${key}]`)
                                 }
                             />
                         </div>

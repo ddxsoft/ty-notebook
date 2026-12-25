@@ -130,9 +130,7 @@ def audit_book_citations(
 ) -> dict[str, Any]:
     """Single-source-of-truth citation and evidence coverage audit for writing studio."""
     scoped_chapters = [
-        ch
-        for ch in chapters
-        if chapter_id is None or int(ch.id) == int(chapter_id)
+        ch for ch in chapters if chapter_id is None or int(ch.id) == int(chapter_id)
     ]
     scoped_sources = [
         src

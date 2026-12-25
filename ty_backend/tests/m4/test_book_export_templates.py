@@ -27,7 +27,9 @@ def test_export_templates_generate_safe_css_and_escape_malicious_header() -> Non
     assert recommended_template_for_book_type("fiction") == "warm_fiction"
     assert recommended_template_for_book_type("nonfiction") == "classic_book"
 
-    evil_header = '"); } body { background: url(http://evil.test); } /* <script>alert(1)</script>'
+    evil_header = (
+        '"); } body { background: url(http://evil.test); } /* <script>alert(1)</script>'
+    )
     for tpl in EXPORT_TEMPLATES:
         opts = ExportOptions(
             template_id=tpl,

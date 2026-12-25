@@ -1243,6 +1243,26 @@ export async function updateConsistencyIssue(
 export type ExportFormat = "markdown_zip" | "epub" | "pdf" | "docx";
 export type PdfPageSize = "A4" | "B5" | "6x9in";
 export type CitationMode = "endnotes" | "chapter_notes" | "inline";
+export type ExportTemplateId =
+    | "classic_book"
+    | "academic_monograph"
+    | "technical_manual"
+    | "warm_fiction"
+    | "minimal_report";
+export type ExportFontFamily = "serif_sc" | "sans_sc" | "academic_cn";
+export type ExportFooterStyle = "page_of_total" | "page_number" | "none";
+export type ChapterHeadingStyle = "standard" | "centered" | "ornamental";
+
+export interface ExportPresetConfig {
+    template_id: ExportTemplateId;
+    font_family: ExportFontFamily;
+    font_size_pt: number;
+    line_height: number;
+    header_text?: string | null;
+    footer_style: ExportFooterStyle;
+    chapter_heading_style: ChapterHeadingStyle;
+    pdf_page_size?: PdfPageSize;
+}
 
 export interface ExportOptions {
     include_statuses?: string[] | null;
@@ -1254,7 +1274,16 @@ export interface ExportOptions {
     include_cover?: boolean;
     include_toc?: boolean;
     create_export_snapshot?: boolean;
+    template_id?: ExportTemplateId;
+    font_family?: ExportFontFamily;
+    font_size_pt?: number;
+    line_height?: number;
+    header_text?: string | null;
+    footer_style?: ExportFooterStyle;
+    chapter_heading_style?: ChapterHeadingStyle;
 }
+
+export type BookExportOptions = ExportOptions;
 
 export interface PublishToReaderOptions {
     includeStatuses?: string[] | null;

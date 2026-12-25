@@ -860,9 +860,7 @@ async def build_bible_graph(
         "stats": {
             "node_count": len(nodes),
             "edge_count": len(edges),
-            "unresolved_edge_count": sum(
-                1 for e in edges if e["is_unresolved_target"]
-            ),
+            "unresolved_edge_count": sum(1 for e in edges if e["is_unresolved_target"]),
         },
     }
 
