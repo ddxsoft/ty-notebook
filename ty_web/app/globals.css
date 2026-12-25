@@ -2,6 +2,12 @@
 @custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *, .dark, .dark *));
 
 /* Theme 1: 宣纸暖白 (Default) */
+:root {
+  --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Georgia", "Times New Roman", serif;
+  --font-body: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+}
+
 :root,
 :root[data-theme="paper"] {
   --background: #f5efe6;
@@ -97,12 +103,11 @@
   --radius-lg: calc(var(--radius) + 2px);
 
   --font-sans: var(--font-body);
-  --font-mono: var(--font-geist-mono);
 }
 
 body {
   @apply bg-background text-foreground;
-  font-family: var(--font-sans), "Atkinson Hyperlegible", sans-serif;
+  font-family: var(--font-body);
   height: 100vh;
   overflow: hidden;
 }
@@ -113,7 +118,7 @@ body {
 }
 
 .font-display {
-  font-family: var(--font-display), "Fraunces", serif;
+  font-family: var(--font-display);
 }
 
 .app-shell {
