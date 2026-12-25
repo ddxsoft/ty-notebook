@@ -1,3 +1,4 @@
+import { LocalSessionGate } from "@/components/local-session-gate";
 import type { Metadata } from "next";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -14,6 +15,8 @@ const body = Atkinson_Hyperlegible({
   variable: "--font-body",
   weight: ["400", "700"],
 });
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "TyWeb - AI 笔记本",
@@ -40,7 +43,9 @@ export default function RootLayout({
       <body
         className={cn("min-h-screen bg-background font-sans antialiased")}
       >
-        {children}
+        <LocalSessionGate instance={process.env.APP_PROFILE === "local" ? process.env.LOCAL_INSTANCE_ID || "" : null}>
+          {children}
+        </LocalSessionGate>
       </body>
     </html>
   );

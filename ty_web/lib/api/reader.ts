@@ -1,4 +1,4 @@
-import { BACKEND_URL, getAuthHeaders, readApiError } from "./client";
+import { apiFetch as fetch, BACKEND_URL, getAuthHeaders, readApiError } from "./client";
 
 export interface ReaderItem {
     id: number;

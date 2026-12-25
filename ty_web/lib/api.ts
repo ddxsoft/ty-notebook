@@ -1,4 +1,4 @@
-import { BACKEND_URL, getAuthHeaders, readApiError } from "./api/client";
+import { isLocal, spaceKey, apiFetch as fetch, BACKEND_URL, getAuthHeaders, readApiError } from "./api/client";
 
 export { getAuthToken } from "./api/client";
 export * from "./api/zenkb";
@@ -194,6 +194,14 @@ export async function createSearchSpace(
 }
 
 export async function getOrCreateSearchSpaceId(): Promise<number> {
+    if (isLocal()) {
+        const spaces = await getSearchSpaces();
+        const cached = Number(localStorage.getItem(spaceKey()));
+        const space = spaces.find(s => s.id === cached) ?? spaces[0];
+        if (!space) throw new Error("没有可访问的工作空间，请核对原账户权限。");
+        localStorage.setItem(spaceKey(), String(space.id));
+        return space.id;
+    }
     if (typeof window !== "undefined") {
         const cached = window.localStorage.getItem("active_search_space_id");
         if (cached) {

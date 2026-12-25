@@ -48,6 +48,12 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
         const target = upstreamUrl(request, path)
         const headers = new Headers(request.headers)
         for (const name of HOP_BY_HOP) headers.delete(name)
+        if (path.join("/") === "local/session/exchange") {
+            // Next adds proxy metadata. The API checks its direct peer and the original Origin.
+            for (const name of ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"]) headers.delete(name)
+            if (request.headers.get("host") !== new URL(request.headers.get("origin") || "http://invalid").host)
+                return new Response(null, {status: 403})
+        }
         const method = request.method.toUpperCase()
         const init: RequestInit = {
             method,
