@@ -1454,3 +1454,101 @@ export async function applyBookFromResearch(payload: {
         "应用研究大纲失败",
     );
 }
+
+export interface BibleGraphNode {
+    id: number;
+    entity_type: string;
+    name: string;
+    aliases: string[];
+    summary: string;
+    chapter_ids: number[];
+    chapter_count: number;
+    in_degree: number;
+    out_degree: number;
+    is_always_inject: boolean;
+    timeline_order: number | null;
+    timeline_label: string | null;
+    timeline_lane: string | null;
+}
+
+export interface BibleGraphEdge {
+    id: string;
+    source_id: number;
+    target_id: number | null;
+    target_name: string;
+    is_unresolved_target: boolean;
+    relation_type: string;
+    direction: "directed" | "bidirectional";
+    strength: "primary" | "secondary";
+    note: string;
+    chapter_id: number | null;
+}
+
+export interface BibleGraphResponse {
+    nodes: BibleGraphNode[];
+    edges: BibleGraphEdge[];
+    stats: Record<string, number>;
+}
+
+export interface BibleTimelineItem {
+    id: number;
+    entity_type: string;
+    name: string;
+    summary: string;
+    timeline_order: number | null;
+    timeline_label: string | null;
+    timeline_lane: string | null;
+    chapter_ids: number[];
+}
+
+export interface BibleTimelineLane {
+    lane: string;
+    chapter_id: number | null;
+    chapter_title: string | null;
+    items: BibleTimelineItem[];
+}
+
+export interface BibleTimelineResponse {
+    axis: "chronological" | "chapter";
+    lanes: BibleTimelineLane[];
+    unscheduled_count: number;
+    unscheduled_entities: BibleTimelineItem[];
+}
+
+export async function getBookBibleGraph(
+    bookId: number,
+    options?: { entityType?: string; chapterId?: number; q?: string },
+): Promise<BibleGraphResponse> {
+    const params = new URLSearchParams();
+    if (options?.entityType) params.set("entity_type", options.entityType);
+    if (typeof options?.chapterId === "number") {
+        params.set("chapter_id", String(options.chapterId));
+    }
+    if (options?.q) params.set("q", options.q);
+    const suffix = params.size > 0 ? `?${params.toString()}` : "";
+    return requestJson<BibleGraphResponse>(
+        `/books/${bookId}/bible/graph${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "加载真相库关系图失败",
+    );
+}
+
+export async function getBookBibleTimeline(
+    bookId: number,
+    options?: {
+        axis?: "chronological" | "chapter";
+        entityType?: string;
+        lane?: string;
+    },
+): Promise<BibleTimelineResponse> {
+    const params = new URLSearchParams();
+    if (options?.axis) params.set("axis", options.axis);
+    if (options?.entityType) params.set("entity_type", options.entityType);
+    if (options?.lane) params.set("lane", options.lane);
+    const suffix = params.size > 0 ? `?${params.toString()}` : "";
+    return requestJson<BibleTimelineResponse>(
+        `/books/${bookId}/bible/timeline${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "加载真相库时间线失败",
+    );
+}

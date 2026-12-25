@@ -3,7 +3,11 @@
 import * as React from "react";
 import {
     Check,
+    Clock,
+    GitBranch,
+    List,
     Loader2,
+    Maximize2,
     Pencil,
     Plus,
     Search,
@@ -14,6 +18,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { BookBibleGraph } from "./book-bible-graph";
+import { BookBibleTimeline } from "./book-bible-timeline";
 import {
     createBookEntity,
     deleteBookEntity,
@@ -127,6 +133,10 @@ export function BookBiblePanel({
     const [busy, setBusy] = React.useState(false);
     const [query, setQuery] = React.useState("");
     const [dimensionsOpen, setDimensionsOpen] = React.useState(false);
+    const [viewMode, setViewMode] = React.useState<
+        "list" | "graph" | "timeline"
+    >("list");
+    const [expandedOpen, setExpandedOpen] = React.useState(false);
     const [editorOpen, setEditorOpen] = React.useState(false);
     const [editingId, setEditingId] = React.useState<number | null>(null);
     const [draft, setDraft] = React.useState<EntityDraft>(EMPTY_DRAFT);
@@ -313,6 +323,73 @@ export function BookBiblePanel({
 
     return (
         <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="book-bible-panel">
+            <div
+                role="tablist"
+                aria-label="真相库视图切换"
+                className="flex items-center gap-1 rounded-full border border-border/60 bg-background/60 p-0.5 text-[11px]"
+            >
+                {(
+                    [
+                        { id: "list", label: "列表", icon: List },
+                        { id: "graph", label: "关系图", icon: GitBranch },
+                        { id: "timeline", label: "时间轴", icon: Clock },
+                    ] as const
+                ).map((item) => {
+                    const Icon = item.icon;
+                    return (
+                        <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={viewMode === item.id}
+                            onClick={() => setViewMode(item.id)}
+                            className={cn(
+                                "flex flex-1 items-center justify-center gap-1 rounded-full py-1 font-medium transition",
+                                viewMode === item.id
+                                    ? "bg-primary text-primary-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            <Icon className="h-3 w-3" />
+                            {item.label}
+                        </button>
+                    );
+                })}
+                {viewMode !== "list" && (
+                    <button
+                        type="button"
+                        aria-label="展开大视图"
+                        title="展开宽屏大视图"
+                        onClick={() => setExpandedOpen(true)}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                        <Maximize2 className="h-3 w-3" />
+                    </button>
+                )}
+            </div>
+
+            {viewMode === "graph" ? (
+                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                    <BookBibleGraph
+                        bookId={book.id}
+                        bookType={book.book_type}
+                        entities={entities}
+                        onEntitiesChanged={() => void reload()}
+                        onError={report}
+                    />
+                </div>
+            ) : viewMode === "timeline" ? (
+                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                    <BookBibleTimeline
+                        bookId={book.id}
+                        bookType={book.book_type}
+                        entities={entities}
+                        onEntitiesChanged={() => void reload()}
+                        onError={report}
+                    />
+                </div>
+            ) : (
+                <>
             <div className="flex flex-wrap items-center gap-1.5">
                 <div className="flex flex-wrap gap-1">
                     {enabledTypes.map((entityType) => {
@@ -712,6 +789,56 @@ export function BookBiblePanel({
                     </form>
                 </div>
             ) : null}
+                </>
+            )}
+
+            {expandedOpen && viewMode !== "list" && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[1px]"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="真相库宽屏视图"
+                >
+                    <div className="flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl border border-border/80 bg-card p-5 shadow-2xl">
+                        <div className="mb-3 flex items-center justify-between">
+                            <h3 className="font-display text-base font-semibold text-foreground">
+                                {book.title} ·{" "}
+                                {viewMode === "graph"
+                                    ? "真相库关系图谱"
+                                    : "真相库时间线"}
+                            </h3>
+                            <button
+                                type="button"
+                                aria-label="关闭宽屏视图"
+                                onClick={() => setExpandedOpen(false)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground hover:bg-muted"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto">
+                            {viewMode === "graph" ? (
+                                <BookBibleGraph
+                                    bookId={book.id}
+                                    bookType={book.book_type}
+                                    entities={entities}
+                                    expanded={true}
+                                    onEntitiesChanged={() => void reload()}
+                                    onError={report}
+                                />
+                            ) : (
+                                <BookBibleTimeline
+                                    bookId={book.id}
+                                    bookType={book.book_type}
+                                    entities={entities}
+                                    onEntitiesChanged={() => void reload()}
+                                    onError={report}
+                                />
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
