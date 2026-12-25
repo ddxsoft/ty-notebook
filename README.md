@@ -1,8 +1,17 @@
 # Ty Notebook
 
-Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前封版版本：**v0.4.0**。
+Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.6.0「轻舟版」**（支持纯本地零中间件运行与双模式兼容）。
 
-## v0.4.0 变更说明
+## v0.6.0 变更说明
+
+v0.6.0「轻舟版」在 v0.5.0 双模式架构（Local / Server）基础上，实现 Local 零中间件一键启动与免手动登录：
+
+- **本地串行后台任务（M1）**：新增 SQLite 持久执行表 `local_executions`（迁移头 `0005_local_owner`）与单进程串行执行器 `python -m app.infrastructure.tasks.local_runner`；复用六类任务业务处理器（文档导入、索引重建、阅读解析、翻译、写作/出版、播客），移除 Local 对 Redis、Celery Worker 与 Beat 的运行依赖。付费外部调用记录意图与回执，中断或恢复快照后转为 `pending_reconcile`，禁止自动重发。
+- **本地身份与能力发现（M2）**：新库自动在事务内创建本地所有者与默认空间，旧库无绑定时返回 `owner_confirmation_required` 要求原身份确认（不自动接管首个用户）。启动器通过短时单次票据（`POST /api/v1/local/session/exchange`）换取实例绑定 JWT，Server 模式禁用该入口（404）。新增 `GET /api/v1/system/capabilities` 控制导航与功能可见性，并在翻译、写作、播客原页面提供重复计费风险确认重试。
+- **一键启停与升级恢复（M3）**：提供 `deploy/local/start.ps1` 与 `deploy/local/stop.ps1` 以及辅助 CLI `app.infrastructure.local_launcher`（`prepare`、`issue-ticket`、`freeze-restored`、`pending-summary`）；支持重复启动复用当前实例、脏目录/缺配对文件/端口冲突拦截。`scripts/m5.py` 支持旧版（`0003_search`）升级前备份与未决盘点，恢复快照核验后自动持锁冻结未决付费任务为 `pending_reconcile`。
+- **双模式兼容**：Server 模式保持原有登录、权限、PostgreSQL（pgvector）、Redis 与 Celery 协议；详情见 `deploy/local/README.md` 与 `deploy/server/README.md`。
+
+### v0.4.0 变更说明（历史归档）
 
 v0.4.0 完成书籍写作工作台（M1–M4）与正式封版：
 
@@ -170,7 +179,25 @@ uv run alembic upgrade head
 
 ## 本地启动
 
-### 后端
+### Local 模式（v0.6.0 轻舟版，推荐个人使用）
+
+无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat；准备 Python 3.12（`ty_backend/.venv`）与 Node.js 并在 `ty_web/` 完成一次 `npm run build` 后：
+
+```powershell
+# 一键启动（API + 本地任务执行器 + Web），就绪后自动打开浏览器
+powershell -File deploy/local/start.ps1
+
+# 停止当前实例（先停 Web/API，再优雅停止执行器）
+powershell -File deploy/local/stop.ps1
+```
+
+配置模板见 `ty_backend/.env.local.example`；旧库升级、快照备份恢复与回退（**快照后的修改不会自动合并**）说明见 `deploy/local/README.md`。
+
+### Server 模式（开发/多用户部署）
+
+部署模板见 `deploy/server/README.md` 与 `ty_backend/.env.server.example`。
+
+#### 后端
 
 ```powershell
 cd ty_backend

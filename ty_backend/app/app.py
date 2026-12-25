@@ -87,7 +87,7 @@ def registration_allowed():
     return True
 
 
-app = FastAPI(lifespan=lifespan, version="0.4.0")
+app = FastAPI(lifespan=lifespan, version="0.6.0")
 
 # Add ProxyHeaders middleware FIRST to trust proxy headers (e.g., from Cloudflare)
 # This ensures FastAPI uses HTTPS in redirects when behind a proxy
