@@ -22,8 +22,8 @@ from uuid import uuid4
 import httpx
 import pytest
 import redis
-
 from celery import Celery
+
 from tests.m1.test_local import _env
 
 
@@ -730,7 +730,20 @@ def _live_stack(
 
         api_log_handle = api_log.open("wb")
         log_handles.append(api_log_handle)
-        if profile == "server" and sys.platform.startswith("win"):
+        if profile == "local":
+            # These broker isolation/outage tests use SQLite as a lightweight
+            # database, but explicitly exercise the Celery adapter on both ends.
+            api_command = [
+                sys.executable,
+                "-c",
+                "import uvicorn\n"
+                "from app.app import app\n"
+                "from app.infrastructure.tasks.dispatcher import get_task_dispatcher\n"
+                "from app.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher\n"
+                "app.dependency_overrides[get_task_dispatcher] = lambda: CeleryTaskDispatcher()\n"
+                f"uvicorn.run(app, host='127.0.0.1', port={api_port}, log_level='warning')\n",
+            ]
+        elif sys.platform.startswith("win"):
             # psycopg's async pool needs a selector loop; Windows defaults to Proactor.
             api_command = [
                 sys.executable,
