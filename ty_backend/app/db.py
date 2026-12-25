@@ -896,6 +896,71 @@ class TranslationJob(BaseModel, TimestampMixin):
     )
 
 
+class ReaderAnnotation(BaseModel, TimestampMixin):
+    """A reader highlight and annotation card attached to a block (v0.7.0 M1)."""
+
+    __tablename__ = "reader_annotations"
+    __table_args__ = (
+        Index("ix_reader_annotations_space_item", "search_space_id", "reader_item_id"),
+        Index("ix_reader_annotations_item_chapter", "reader_item_id", "chapter_id"),
+        Index("ix_reader_annotations_item_hash", "reader_item_id", "content_hash"),
+    )
+
+    search_space_id = Column(
+        Integer,
+        ForeignKey("searchspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reader_item_id = Column(
+        Integer,
+        ForeignKey("reader_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chapter_id = Column(
+        Integer,
+        ForeignKey("reader_chapters.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    block_id = Column(
+        Integer,
+        ForeignKey("reader_blocks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_by_id = Column(
+        GUID(),
+        ForeignKey("user.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    target_side = Column(
+        String(16), nullable=False, default="source", server_default="source"
+    )
+    target_lang = Column(String(16), nullable=True)
+    translation_style = Column(String(32), nullable=True)
+    quote_text = Column(Text, nullable=False)
+    content_hash = Column(String(64), nullable=False, index=True)
+    start_offset = Column(Integer, nullable=True)
+    end_offset = Column(Integer, nullable=True)
+    color = Column(String(16), nullable=False, default="amber", server_default="amber")
+    kind = Column(String(32), nullable=False, default="note", server_default="note")
+    note_text = Column(Text, nullable=False, default="", server_default="")
+    tags = Column(
+        json_type(), nullable=False, default=list, server_default=text("'[]'")
+    )
+    is_orphaned = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    updated_at = Column(
+        UTCDateTime(),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        index=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Book Writing Studio (v0.4.0 M1)
 # ---------------------------------------------------------------------------

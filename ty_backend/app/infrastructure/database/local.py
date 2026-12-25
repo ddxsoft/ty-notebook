@@ -310,7 +310,12 @@ async def verified_instance_id(settings: DatabaseSettings) -> str:
         differences = await _schema_differences(
             engine,
             include_search_tables=target
-            in ("0003_search", "0004_executions", "0005_local_owner"),
+            in (
+                "0003_search",
+                "0004_executions",
+                "0005_local_owner",
+                "0006_reader_annotations",
+            ),
         )
         if differences:
             preview = "；".join(differences[:10])
@@ -466,7 +471,10 @@ async def _write_business_binding(
         await connection.execute(text(INSTANCE_DDL))
         columns = await connection.exec_driver_sql("PRAGMA table_info(local_instance)")
         names = {row[1] for row in columns}
-        if head_revision() == "0005_local_owner" and "owner_user_id" not in names:
+        if (
+            head_revision() in ("0005_local_owner", "0006_reader_annotations")
+            and "owner_user_id" not in names
+        ):
             await connection.exec_driver_sql(
                 "ALTER TABLE local_instance ADD COLUMN owner_user_id TEXT"
             )
@@ -657,7 +665,11 @@ async def _schema_differences(
         expected = dict(db.Base.metadata.tables)
         if include_search_tables:
             expected.update(LOCAL_SEARCH_TABLES)
-        if head_revision() in ("0004_executions", "0005_local_owner"):
+        if head_revision() in (
+            "0004_executions",
+            "0005_local_owner",
+            "0006_reader_annotations",
+        ):
             from app.infrastructure.database.executions_v1 import executions
 
             expected[executions.name] = executions
@@ -675,7 +687,10 @@ async def _schema_differences(
             differences.extend(_compare_table(inspector, expected[name], name))
 
         differences.extend(_compare_auth(inspector, actual_tables))
-        if head_revision() == "0005_local_owner" and "owner_user_id" not in {
+        if head_revision() in (
+            "0005_local_owner",
+            "0006_reader_annotations",
+        ) and "owner_user_id" not in {
             col["name"] for col in inspector.get_columns(INSTANCE_TABLE)
         }:
             differences.append("缺列 local_instance.owner_user_id")
