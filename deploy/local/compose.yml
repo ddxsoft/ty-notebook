@@ -1,5 +1,6 @@
-# 只启动 Local 实例需要的 Redis；API、Worker、Beat 由 start.ps1 或手动命令启动。
-# 容器名不固定，项目名由 -p 指定，端口只绑定回环地址。
+# [已废弃 / 仅限 v0.5.0 历史参考]
+# v0.6.0 轻舟版 Local 模式已使用内置 SQLite 串行任务执行器，不再需要 Docker 或 Redis。
+# 请直接使用 deploy/local/start.ps1 与 deploy/local/stop.ps1。
 services:
   redis:
     image: ${LOCAL_REDIS_IMAGE:-redis:7}
