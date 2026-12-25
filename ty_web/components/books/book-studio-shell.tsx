@@ -1274,6 +1274,14 @@ export function BookStudioShell({ bookId }: BookStudioShellProps) {
                     <CitationDrawer
                         citationId={citationId}
                         citation={citationEntry}
+                        sourceEntry={
+                            citationId
+                                ? (sources.find(
+                                      (item) =>
+                                          item.citation_key === citationId,
+                                  ) ?? null)
+                                : null
+                        }
                         searchSpaceId={book.search_space_id}
                         onSaveToBook={(source) => setSendToBook(source)}
                         onClose={() => {

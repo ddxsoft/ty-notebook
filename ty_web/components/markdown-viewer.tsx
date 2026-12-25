@@ -47,7 +47,8 @@ function shortLocator(locator?: ZenKBLocator | null): string | null {
 }
 
 function linkifyCitations(content: string): string {
-	const citationPattern = /\[citation:(\d+|zk-\d+)\]/g;
+	const citationPattern =
+		/\[citation:(\d+|zk-\d+|zk-[0-9a-f]{8}|rd-\d+|ra-\d+|src-\d+)\]/g;
 	let result = "";
 	let index = 0;
 
@@ -101,13 +102,18 @@ function CitationBadge({
 	onClick?: (citationId: string) => void;
 }) {
 	const isZenKB = citationId.startsWith("zk-");
+	const isReader =
+		citationId.startsWith("rd-") || citationId.startsWith("ra-");
+	const isNamedKey = isZenKB || isReader || citationId.startsWith("src-");
 	const locator = shortLocator(entry?.locator);
-	const label = isZenKB ? citationId : `#${citationId}`;
+	const label = isNamedKey ? citationId : `#${citationId}`;
 	const tooltip = entry
 		? [entry.title, locator, entry.ranking_method].filter(Boolean).join(" · ")
 		: isZenKB
 			? "ZenKB 引用：点击验证签名并查看原文"
-			: "本地资料引用：点击查看原文片段";
+			: isReader
+				? "阅读器书库/批注引用：点击查看原文、译文与批注"
+				: "本地资料引用：点击查看原文片段";
 
 	return (
 		<button
@@ -122,11 +128,13 @@ function CitationBadge({
 				"mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded-full border px-2 py-0.5 align-baseline text-[11px] font-semibold leading-4 transition-colors",
 				isZenKB
 					? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
-					: "border-border/70 bg-muted text-muted-foreground hover:bg-muted/80",
+					: isReader
+						? "border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+						: "border-border/70 bg-muted text-muted-foreground hover:bg-muted/80",
 			)}
 		>
 			<span>{label}</span>
-			{isZenKB && locator && (
+			{(isZenKB || isReader) && locator && (
 				<span className="text-[10px] font-normal opacity-80">
 					{locator}
 				</span>

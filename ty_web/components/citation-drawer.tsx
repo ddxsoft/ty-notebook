@@ -14,10 +14,13 @@ import {
 import { Button } from "@/components/ui/button"
 import {
     getDocumentByChunk,
+    resolveReaderCitation,
     resolveZenKBCitation,
     submitZenKBFeedback,
     type BookSourceDraftInput,
+    type BookSourceRead,
     type DocumentChunkLookup,
+    type ReaderCitationResolved,
     type ZenKBCitationEntry,
     type ZenKBLocator,
     type ZenKBResolvedCitation,
@@ -27,6 +30,7 @@ interface CitationDrawerProps {
     citationId: string | null
     searchSpaceId: number | null
     citation?: ZenKBCitationEntry | null
+    sourceEntry?: BookSourceRead | null
     onClose: () => void
     /** v0.4.0 M3: hand the verified evidence to the book source library. */
     onSaveToBook?: (source: BookSourceDraftInput) => void
@@ -67,17 +71,43 @@ export function CitationDrawer({
     citationId,
     searchSpaceId,
     citation,
+    sourceEntry = null,
     onClose,
     onSaveToBook,
 }: CitationDrawerProps) {
-    const isZenKB = citationId !== null && /^zk-\d+$/.test(citationId)
+    const isReader =
+        citationId !== null &&
+        (/^(rd|ra)-\d+$/.test(citationId) ||
+            citation?.source === "reader_block" ||
+            citation?.source === "reader_annotation" ||
+            sourceEntry?.source_type === "reader_block" ||
+            sourceEntry?.source_type === "reader_annotation")
+    const isZenKB =
+        citationId !== null &&
+        !isReader &&
+        (/^zk-(\d+|[0-9a-f]{8})$/.test(citationId) ||
+            sourceEntry?.source_type === "zenkb_chunk")
     const numericId =
-        citationId !== null && !isZenKB ? Number(citationId) : Number.NaN
-    const reference = citation?.reference ?? null
+        citationId !== null && !isZenKB && !isReader
+            ? Number(citationId)
+            : Number.NaN
+    const sourceLocator =
+        (sourceEntry?.locator as Record<string, unknown> | null | undefined) ??
+        null
+    const citationLocator =
+        (citation?.locator as Record<string, unknown> | null | undefined) ?? null
+    const mergedLocator = citationLocator ?? sourceLocator
+    const reference =
+        citation?.reference ??
+        (typeof sourceLocator?.reference === "string"
+            ? sourceLocator.reference
+            : null)
 
     const [resolved, setResolved] = React.useState<ZenKBResolvedCitation | null>(
         null,
     )
+    const [readerResolved, setReaderResolved] =
+        React.useState<ReaderCitationResolved | null>(null)
     const [document, setDocument] = React.useState<DocumentChunkLookup | null>(
         null,
     )
@@ -94,6 +124,7 @@ export function CitationDrawer({
 
     React.useEffect(() => {
         setResolved(null)
+        setReaderResolved(null)
         setDocument(null)
         setError(null)
         setFeedbackLoading(null)
@@ -109,11 +140,57 @@ export function CitationDrawer({
         const load = async () => {
             setLoading(true)
             try {
-                if (isZenKB) {
+                if (isReader) {
+                    if (!searchSpaceId) {
+                        throw new Error("尚未选择搜索空间，无法验证阅读器引用")
+                    }
+                    const itemIdRaw =
+                        mergedLocator?.reader_item_id ?? citation?.document_id
+                    const itemId = Number(itemIdRaw)
+                    const blockIdRaw =
+                        mergedLocator?.block_id ??
+                        (citationId.startsWith("rd-") &&
+                        citation?.chunk_id?.startsWith("rb:")
+                            ? citation.chunk_id.slice(3)
+                            : undefined)
+                    const annIdRaw =
+                        mergedLocator?.annotation_id ??
+                        (citationId.startsWith("ra-")
+                            ? citationId.slice(3)
+                            : citation?.chunk_id?.startsWith("ra:")
+                              ? citation.chunk_id.slice(3)
+                              : undefined)
+                    if (!Number.isInteger(itemId) || itemId <= 0) {
+                        if (sourceEntry) {
+                            return
+                        }
+                        throw new Error("缺少阅读器书目定位信息，无法验证引用")
+                    }
+                    const result = await resolveReaderCitation({
+                        searchSpaceId,
+                        readerItemId: itemId,
+                        blockId:
+                            blockIdRaw !== undefined &&
+                            Number.isInteger(Number(blockIdRaw))
+                                ? Number(blockIdRaw)
+                                : null,
+                        annotationId:
+                            annIdRaw !== undefined &&
+                            Number.isInteger(Number(annIdRaw))
+                                ? Number(annIdRaw)
+                                : null,
+                    })
+                    if (!cancelled) {
+                        setReaderResolved(result)
+                    }
+                } else if (isZenKB) {
                     if (!searchSpaceId) {
                         throw new Error("尚未选择搜索空间，无法验证引用")
                     }
                     if (!reference) {
+                        if (sourceEntry) {
+                            return
+                        }
                         throw new Error(
                             "缺少引用签名 reference，无法验证该引用",
                         )
@@ -129,6 +206,9 @@ export function CitationDrawer({
                     }
                 } else {
                     if (!Number.isInteger(numericId) || numericId <= 0) {
+                        if (sourceEntry) {
+                            return
+                        }
                         throw new Error("无效的本地引用编号")
                     }
                     const result = await getDocumentByChunk(numericId)
@@ -155,7 +235,19 @@ export function CitationDrawer({
         return () => {
             cancelled = true
         }
-    }, [citationId, isZenKB, numericId, reference, reloadToken, searchSpaceId])
+    }, [
+        citationId,
+        citation?.chunk_id,
+        citation?.document_id,
+        isReader,
+        isZenKB,
+        mergedLocator,
+        numericId,
+        reference,
+        reloadToken,
+        searchSpaceId,
+        sourceEntry,
+    ])
 
     React.useEffect(() => {
         if (citationId === null) {
@@ -542,7 +634,83 @@ export function CitationDrawer({
                         </>
                     )}
 
-                    {!isZenKB && !loading && !error && document && (
+                    {isReader && !loading && !error && readerResolved && (
+                        <>
+                            <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                                <span className="rounded-full border border-amber-400/50 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+                                    阅读器 · {readerResolved.format.toUpperCase()}
+                                </span>
+                                {readerResolved.chapter_title && (
+                                    <span className="rounded-full border border-border/70 bg-background px-2 py-0.5">
+                                        {readerResolved.chapter_title}
+                                    </span>
+                                )}
+                            </div>
+                            <section className="rounded-2xl border border-amber-400/40 bg-amber-50/40 p-4 leading-7 dark:bg-amber-500/10">
+                                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-800 dark:text-amber-300">
+                                    原文片段
+                                </p>
+                                <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+                                    {readerResolved.source_text}
+                                </p>
+                            </section>
+                            {readerResolved.translation?.translated_text && (
+                                <section className="rounded-2xl border border-primary/25 bg-primary/5 p-4 leading-7">
+                                    <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-primary">
+                                        译文（{readerResolved.translation.target_lang}）
+                                    </p>
+                                    <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+                                        {readerResolved.translation.translated_text}
+                                    </p>
+                                </section>
+                            )}
+                            {readerResolved.annotations.length > 0 && (
+                                <section className="space-y-2">
+                                    <p className="text-[11px] font-semibold text-muted-foreground">
+                                        关联批注（{readerResolved.annotations.length}）
+                                    </p>
+                                    {readerResolved.annotations.map((ann) => (
+                                        <div
+                                            key={ann.id}
+                                            className="rounded-xl border border-border/70 bg-card p-3 text-xs"
+                                        >
+                                            <p className="italic text-muted-foreground">
+                                                {ann.quote_text}
+                                            </p>
+                                            {ann.note_text && (
+                                                <p className="mt-1 text-foreground">
+                                                    {ann.note_text}
+                                                </p>
+                                            )}
+                                        </div>
+                                    ))}
+                                </section>
+                            )}
+                        </>
+                    )}
+
+                    {!loading &&
+                        !error &&
+                        !resolved &&
+                        !readerResolved &&
+                        !document &&
+                        sourceEntry && (
+                            <section className="space-y-2 rounded-2xl border border-border/70 bg-card p-4 text-xs">
+                                <p className="font-semibold text-foreground">
+                                    {sourceEntry.title}
+                                </p>
+                                <p className="whitespace-pre-wrap leading-6 text-foreground/90">
+                                    {sourceEntry.excerpt || "（无摘录内容）"}
+                                </p>
+                                {sourceEntry.author_note && (
+                                    <p className="border-t border-border/50 pt-2 text-muted-foreground">
+                                        作者批注：{sourceEntry.author_note}
+                                    </p>
+                                )}
+                            </section>
+                        )}
+
+                    {!isZenKB && !isReader && !loading && !error && document && (
                         <>
                             <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
                                 <span className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5">
@@ -576,9 +744,78 @@ export function CitationDrawer({
                         </>
                     )}
                 </div>
+                {onSaveToBook && isReader && readerResolved !== null ? (
+                    <div className="border-t border-border/70 px-5 py-3">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="h-9 w-full rounded-full text-xs"
+                            onClick={() => {
+                                const firstAnn = readerResolved.annotations[0]
+                                onSaveToBook({
+                                    source_type: firstAnn
+                                        ? "reader_annotation"
+                                        : "reader_block",
+                                    source_ref_id: String(
+                                        firstAnn?.id ??
+                                            readerResolved.block_id ??
+                                            readerResolved.reader_item_id,
+                                    ),
+                                    citation_key: firstAnn
+                                        ? `ra-${firstAnn.id}`
+                                        : readerResolved.block_id
+                                          ? `rd-${readerResolved.block_id}`
+                                          : undefined,
+                                    title: [
+                                        readerResolved.item_title,
+                                        readerResolved.chapter_title,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(" · "),
+                                    excerpt: readerResolved.source_text,
+                                    author_note: firstAnn?.note_text,
+                                    locator: readerResolved.locator,
+                                })
+                            }}
+                        >
+                            <BookPlus className="mr-1.5 h-3.5 w-3.5" />
+                            收入书稿素材
+                        </Button>
+                    </div>
+                ) : null}
+                {isReader && readerResolved !== null ? (
+                    <div className="border-t border-border/70 px-5 py-3">
+                        <a
+                            href={(() => {
+                                const params = new URLSearchParams()
+                                if (readerResolved.chapter_id !== null)
+                                    params.set(
+                                        "chapter",
+                                        String(readerResolved.chapter_id),
+                                    )
+                                if (readerResolved.block_id !== null)
+                                    params.set(
+                                        "block",
+                                        String(readerResolved.block_id),
+                                    )
+                                const annId =
+                                    readerResolved.locator?.annotation_id ??
+                                    readerResolved.annotations[0]?.id
+                                if (annId)
+                                    params.set("annotation", String(annId))
+                                const qs = params.toString()
+                                return `/reader/${readerResolved.reader_item_id}${qs ? `?${qs}` : ""}`
+                            })()}
+                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                        >
+                            <BookOpen className="h-4 w-4 shrink-0" />
+                            在阅读器中定位
+                        </a>
+                    </div>
+                ) : null}
                 {onSaveToBook &&
                 ((isZenKB && resolved !== null) ||
-                    (!isZenKB && document !== null)) ? (
+                    (!isZenKB && !isReader && document !== null)) ? (
                     <div className="border-t border-border/70 px-5 py-3">
                         <Button
                             type="button"
