@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -19,6 +19,8 @@ from app.db import (
     get_async_session,
 )
 from app.schemas.writing import (
+    BibleGraphResponse,
+    BibleTimelineResponse,
     BookCreate,
     BookEntityCreate,
     BookEntityRead,
@@ -66,6 +68,8 @@ from app.services.writing.book_service import (
 )
 from app.services.writing.entity_service import (
     DuplicateEntityError,
+    build_bible_graph,
+    build_bible_timeline,
     create_entity,
     delete_entity,
     list_entities,
@@ -1216,3 +1220,66 @@ async def apply_book_from_research_endpoint(
     except (SourceValidationError, ValueError) as exc:
         raise _validation_error(exc) from exc
     return FromResearchApplyResponse.model_validate(result)
+
+
+# ---------------------------------------------------------------------------
+# Dual-Mode Truth Library Graph & Timeline Views (v0.7.0 M3)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{book_id}/bible/graph",
+    response_model=BibleGraphResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book_bible_graph_endpoint(
+    book_id: int,
+    entity_type: str | None = Query(default=None),
+    chapter_id: int | None = Query(default=None, ge=1),
+    q: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    try:
+        data = await build_bible_graph(
+            session,
+            int(book.id),
+            entity_type=entity_type,
+            chapter_id=chapter_id,
+            query=q,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BibleGraphResponse.model_validate(data)
+
+
+@router.get(
+    "/{book_id}/bible/timeline",
+    response_model=BibleTimelineResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def get_book_bible_timeline_endpoint(
+    book_id: int,
+    axis: Literal["chronological", "chapter"] = Query(default="chronological"),
+    entity_type: str | None = Query(default=None),
+    lane: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    try:
+        data = await build_bible_timeline(
+            session,
+            int(book.id),
+            axis=axis,
+            entity_type=entity_type,
+            lane=lane,
+        )
+    except ValueError as exc:
+        raise _validation_error(exc) from exc
+    return BibleTimelineResponse.model_validate(data)

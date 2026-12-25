@@ -570,3 +570,63 @@ class FromResearchApplyResponse(BaseModel):
     book_id: int
     proposal_id: int | None = None
     created_chapter_ids: list[int] = Field(default_factory=list)
+
+
+class BibleGraphNode(BaseModel):
+    id: int
+    entity_type: str
+    name: str
+    aliases: list[str] = Field(default_factory=list)
+    summary: str = ""
+    chapter_ids: list[int] = Field(default_factory=list)
+    chapter_count: int = 0
+    in_degree: int = 0
+    out_degree: int = 0
+    is_always_inject: bool = False
+    timeline_order: int | None = None
+    timeline_label: str | None = None
+    timeline_lane: str | None = None
+
+
+class BibleGraphEdge(BaseModel):
+    id: str
+    source_id: int
+    target_id: int | None = None
+    target_name: str
+    is_unresolved_target: bool = False
+    relation_type: str
+    direction: Literal["directed", "bidirectional"] = "directed"
+    strength: Literal["primary", "secondary"] = "primary"
+    note: str = ""
+    chapter_id: int | None = None
+
+
+class BibleGraphResponse(BaseModel):
+    nodes: list[BibleGraphNode] = Field(default_factory=list)
+    edges: list[BibleGraphEdge] = Field(default_factory=list)
+    stats: dict[str, int] = Field(default_factory=dict)
+
+
+class BibleTimelineItem(BaseModel):
+    id: int
+    entity_type: str
+    name: str
+    summary: str = ""
+    timeline_order: int | None = None
+    timeline_label: str | None = None
+    timeline_lane: str | None = None
+    chapter_ids: list[int] = Field(default_factory=list)
+
+
+class BibleTimelineLane(BaseModel):
+    lane: str
+    chapter_id: int | None = None
+    chapter_title: str | None = None
+    items: list[BibleTimelineItem] = Field(default_factory=list)
+
+
+class BibleTimelineResponse(BaseModel):
+    axis: Literal["chronological", "chapter"]
+    lanes: list[BibleTimelineLane] = Field(default_factory=list)
+    unscheduled_count: int = 0
+    unscheduled_entities: list[BibleTimelineItem] = Field(default_factory=list)
