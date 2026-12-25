@@ -1214,23 +1214,152 @@ def _rewrite_podcast_references(database: Path, files_root: Path, references) ->
         connection.close()
 
 
+def _pending_tasks_summary(database: Path) -> dict[str, int]:
+    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        summary: dict[str, int] = {}
+        checks = (
+            (
+                "translation_jobs",
+                "SELECT count(*) FROM translation_jobs WHERE status NOT IN ('completed','failed','cancelled')",
+            ),
+            (
+                "book_jobs",
+                "SELECT count(*) FROM book_jobs WHERE status NOT IN ('completed','failed','cancelled','succeeded','success')",
+            ),
+            (
+                "local_import_jobs",
+                "SELECT count(*) FROM local_import_jobs WHERE status NOT IN ('completed','failed','cancelled','cleanup_failed')",
+            ),
+            (
+                "local_executions",
+                "SELECT count(*) FROM local_executions WHERE state NOT IN ('completed','failed','cancelled')",
+            ),
+        )
+        for name, sql in checks:
+            if name in tables:
+                summary[name] = int(connection.execute(sql).fetchone()[0])
+        return summary
+    finally:
+        connection.close()
+
+
+def _has_local_executions(database: Path) -> bool:
+    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        return bool(
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_executions'"
+            ).fetchone()
+        )
+    finally:
+        connection.close()
+
+
+def _known_local_revisions() -> set[str]:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config()
+    config.set_main_option("script_location", str(BACKEND_ROOT / "alembic_sqlite"))
+    return {rev.revision for rev in ScriptDirectory.from_config(config).walk_revisions()}
+
+
+def _assert_runner_stopped(layout: dict[str, Path]) -> None:
+    lock_file = layout["database"].with_suffix(".runner.lock")
+    if not lock_file.exists():
+        return
+    from types import SimpleNamespace
+
+    from app.infrastructure.tasks.namespace import (
+        TaskNamespaceError,
+        acquire_beat_lock,
+    )
+
+    try:
+        lock = acquire_beat_lock(SimpleNamespace(beat_lock_file=lock_file))
+    except TaskNamespaceError as exc:
+        raise M5BlockedError("本地任务执行器仍在运行，请先停止后再备份") from exc
+    lock.release()
+
+
+def _run_freeze_restored(layout: dict[str, Path], auth_branch: str) -> dict[str, int]:
+    if not _has_local_executions(layout["database"]):
+        return {"frozen_tasks": 0, "pending_reconcile_total": 0}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "app.infrastructure.local_launcher",
+            "freeze-restored",
+        ],
+        cwd=str(BACKEND_ROOT),
+        env=local_process_env(layout, auth_branch=auth_branch),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+    if result.returncode != 0:
+        tail = (result.stderr or result.stdout or "").strip()[-2000:]
+        raise M5BlockedError(f"恢复后冻结未决任务失败（{result.returncode}）：{tail}")
+    json_line = next(
+        (
+            line.strip()
+            for line in reversed(result.stdout.splitlines())
+            if line.strip().startswith("{")
+        ),
+        "",
+    )
+    if not json_line:
+        raise M5BlockedError("恢复后冻结未决任务未返回有效 JSON 结果")
+    payload = json.loads(json_line)
+    return {
+        "frozen_tasks": int(payload.get("frozen_tasks", 0)),
+        "pending_reconcile_total": int(payload.get("pending_reconcile_total", 0)),
+    }
+
+
 def backup(*, source: Path, target: Path, report_path: Path) -> int:
     source = source.resolve()
     layout = _layout_for_existing(source)
     if not layout["database"].is_file() or not layout["checkpoint"].is_file():
         raise M5BlockedError("源目录必须同时包含业务库与检查点文件")
+    _assert_runner_stopped(layout)
     instance = _read_instance(layout["database"])
-    _run_local(
-        [
-            "-m",
-            "app.infrastructure.database.migrate",
-            "check",
-            "--require-profile",
-            "local",
-        ],
-        layout,
-        instance["auth_branch"] or "JWT",
-    )
+    if instance["schema_version"] == local_head():
+        _run_local(
+            [
+                "-m",
+                "app.infrastructure.database.migrate",
+                "check",
+                "--require-profile",
+                "local",
+            ],
+            layout,
+            instance["auth_branch"] or "JWT",
+        )
+    elif instance["schema_version"] in _known_local_revisions():
+        integrity = _integrity(layout["database"])
+        cp_integrity = _integrity(layout["checkpoint"])
+        if integrity["integrity"] != "ok" or integrity["foreign_key_rows"]:
+            raise M5BlockedError("旧版业务库完整性或外键校验失败，拒绝备份")
+        if cp_integrity["integrity"] != "ok":
+            raise M5BlockedError("旧版检查点完整性校验失败，拒绝备份")
+        if _read_checkpoint_instance(layout["checkpoint"]) != instance["instance_id"]:
+            raise M5BlockedError("旧版业务库与检查点实例 ID 不一致，拒绝备份")
+    else:
+        raise M5BlockedError(f"未知数据库版本 {instance['schema_version']}，拒绝备份")
+    pending_tasks = _pending_tasks_summary(layout["database"])
     target = target.resolve()
     _assert_clean_target(target)
     database_dir = target / "database"
@@ -1252,6 +1381,7 @@ def backup(*, source: Path, target: Path, report_path: Path) -> int:
         "instance_id": instance["instance_id"],
         "schema_version": instance["schema_version"],
         "auth_branch": instance["auth_branch"],
+        "pending_tasks": pending_tasks,
         "tables": _target_table_digests(layout["database"], business_tables()),
         "databases": {
             layout["database"].name: {
@@ -1280,6 +1410,7 @@ def backup(*, source: Path, target: Path, report_path: Path) -> int:
             "target": str(target),
             "instance_id": instance["instance_id"],
             "schema_version": instance["schema_version"],
+            "pending_tasks": pending_tasks,
             "databases": sorted(manifest["databases"]),
             "files": len(files),
         },
@@ -1336,17 +1467,22 @@ def restore(*, source: Path, target: Path, report_path: Path) -> int:
         layout["files"],
         (manifest.get("references") or {}).get("podcasts", []),
     )
-    _run_local(
-        [
-            "-m",
-            "app.infrastructure.database.migrate",
-            "check",
-            "--require-profile",
-            "local",
-        ],
-        layout,
-        manifest.get("auth_branch") or "JWT",
-    )
+    if manifest.get("schema_version") == local_head():
+        _run_local(
+            [
+                "-m",
+                "app.infrastructure.database.migrate",
+                "check",
+                "--require-profile",
+                "local",
+            ],
+            layout,
+            manifest.get("auth_branch") or "JWT",
+        )
+    elif manifest.get("schema_version") not in _known_local_revisions():
+        raise M5BlockedError(
+            f"备份版本 {manifest.get('schema_version')} 不在已知迁移历史内，拒绝恢复"
+        )
     instance = _read_instance(layout["database"])
     if instance["instance_id"] != manifest["instance_id"]:
         raise M5BlockedError("恢复后的实例 ID 与备份不一致")
@@ -1377,6 +1513,7 @@ def restore(*, source: Path, target: Path, report_path: Path) -> int:
     integrity = _integrity(layout["database"])
     if integrity["integrity"] != "ok" or integrity["foreign_key_rows"]:
         raise M5BlockedError("恢复后的数据库完整性校验失败")
+    frozen = _run_freeze_restored(layout, manifest.get("auth_branch") or "JWT")
     _report(
         report_path,
         {
@@ -1390,6 +1527,8 @@ def restore(*, source: Path, target: Path, report_path: Path) -> int:
             "databases": names,
             "files": len(restored_files),
             "integrity": integrity,
+            "frozen_tasks": frozen["frozen_tasks"],
+            "pending_reconcile_total": frozen["pending_reconcile_total"],
         },
     )
     return 0
