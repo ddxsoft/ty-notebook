@@ -1,0 +1,88 @@
+"""Local task contracts on the existing isolated SQLite runtime."""
+
+
+def test_local_submit(probe):
+    probe("""
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+from app.infrastructure.tasks.dispatcher import DispatchUnavailable
+from app.infrastructure.database.engine import task_session
+from sqlalchemy import text
+
+async def main():
+    d = LocalTaskDispatcher()
+    async with task_session() as session:
+        await d.enqueue(session, 'writing.run_book_job', (9,), {}, task_id='rollback')
+        await session.rollback()
+    for _ in range(2):
+        assert await d.submit('writing.run_book_job', (9,), {}, task_id='job') == 'job'
+    async with task_session() as session:
+        assert (await session.execute(text('select task_id from local_executions'))).scalars().all() == ['job']
+    try:
+        await d.submit('writing.run_book_job', (10,), {}, task_id='job')
+    except DispatchUnavailable:
+        pass
+    else:
+        raise AssertionError("conflicting payload accepted")
+    assert (await d.state('job')).state == 'QUEUED'
+    await d.revoke('job')
+    assert (await d.state('job')).state == 'CANCELLED'
+asyncio.run(main())
+""")
+
+
+def test_local_import(probe):
+    probe(r"""
+import httpx
+from sqlalchemy import text
+from app import db
+from app.app import app
+from app.infrastructure.tasks.dispatcher import get_task_dispatcher
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+from app.infrastructure.tasks.local_runner import run_once, instance_lock
+from app.services.knowledge_base_service import KnowledgeBaseService
+
+d = LocalTaskDispatcher()
+app.dependency_overrides[get_task_dispatcher] = lambda: d
+async def main():
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            registered = await client.post("/auth/register", json={"email": "reader-index@example.com", "password": "reader-password-123"})
+            assert registered.status_code in (200, 201), registered.text
+            login = await client.post("/auth/jwt/login", data={"username": "reader-index@example.com", "password": "reader-password-123"})
+            auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+            created = await client.post("/api/v1/searchspaces", headers=auth, json={"name": "Reader Index"})
+            assert created.status_code == 200, created.text
+            space_id = created.json()["id"]
+            me = await client.get("/users/me", headers=auth)
+            user_id = me.json()["id"]
+            async with db.async_session_maker() as session:
+                local_id = str(await session.scalar(text("SELECT instance_id FROM local_instance")))
+
+            original = "# Reader Source\n\nOriginal bamboo reader phrase.\n".encode()
+            uploaded = await client.post(
+                "/api/v1/reader/import/file",
+                headers=auth,
+                data={"search_space_id": str(space_id), "also_index_to_kb": "true"},
+                files={"file": ("reader-source.md", original, "text/markdown")},
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            item_id = uploaded.json()["item_id"]
+            assert uploaded.json()["parse_status"] == "ready"
+            with instance_lock():
+                try:
+                    with instance_lock():
+                        raise AssertionError("second runner started")
+                except BlockingIOError:
+                    pass
+                assert await run_once()
+                assert not await run_once()
+                await d.submit("writing.run_book_job", (99,), {}, task_id="cancel")
+                await d.revoke("cancel")
+                assert not await run_once()
+            async with db.async_session_maker() as session:
+                assert await session.scalar(text("SELECT count(*) FROM local_import_jobs")) == 0
+                assert await session.scalar(text("SELECT count(*) FROM documents")) == 1
+                assert await KnowledgeBaseService(session).search_documents("bamboo reader phrase", space_id, top_k=20)
+asyncio.run(main())
+""")
