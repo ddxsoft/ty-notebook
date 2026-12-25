@@ -58,6 +58,10 @@ async def lifespan(app: FastAPI):
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
         await verify_database_startup()
+        if (current_settings() or bootstrap()).is_local:
+            from app.infrastructure.local_settings import reload_local_settings_sync
+
+            reload_local_settings_sync()
         stack.push_async_callback(close_checkpointer)
         await setup_checkpointer_tables()
         stack.push_async_callback(close_memory_store)

@@ -1,5 +1,4 @@
 import logging
-import os
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -12,14 +11,6 @@ from langchain_openai import ChatOpenAI
 from app.config import config
 
 logger = logging.getLogger(__name__)
-
-
-def _ensure_anthropic_env() -> None:
-    if config.ANTHROPIC_API_KEY and not os.getenv("ANTHROPIC_API_KEY"):
-        os.environ["ANTHROPIC_API_KEY"] = config.ANTHROPIC_API_KEY
-    if config.ANTHROPIC_BASE_URL:
-        os.environ.setdefault("ANTHROPIC_BASE_URL", config.ANTHROPIC_BASE_URL)
-        os.environ.setdefault("ANTHROPIC_API_URL", config.ANTHROPIC_BASE_URL)
 
 
 def _build_anthropic_chat_model(
@@ -35,8 +26,9 @@ def _build_anthropic_chat_model(
         logger.error("langchain-anthropic is not installed.")
         return None
 
-    _ensure_anthropic_env()
     return ChatAnthropic(
+        api_key=config.ANTHROPIC_API_KEY,
+        base_url=config.ANTHROPIC_BASE_URL or "https://api.anthropic.com",
         model=model_name,
         temperature=temperature,
         streaming=streaming,
@@ -72,6 +64,8 @@ def _build_openai_chat_model(
 
 
 def _use_anthropic() -> bool:
+    if config.LLM_PROVIDER in ("anthropic", "openai_compatible"):
+        return config.LLM_PROVIDER == "anthropic"
     return bool(config.ANTHROPIC_API_KEY or config.ANTHROPIC_MODEL)
 
 

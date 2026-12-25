@@ -40,6 +40,9 @@ def instance_lock():
 
 
 async def execute(name, args, kwargs, task_id):
+    from app.infrastructure.local_settings import sync_local_settings_if_changed
+
+    await sync_local_settings_if_changed()
     if name == "process_file_upload":
         from app.services.import_handler import _process_file_upload
 

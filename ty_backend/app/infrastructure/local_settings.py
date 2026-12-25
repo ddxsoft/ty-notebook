@@ -1,5 +1,6 @@
 """Local-only settings. Never serialize the decrypted document to the API."""
 
+import asyncio
 import base64
 import json
 import os
@@ -98,9 +99,9 @@ def settings_file_path() -> Path:
 
 
 def snapshot_env_baseline():
-    from app.config import config
+    from app.config import _ENV_BASELINE
 
-    return {k: getattr(config, k, None) for k in FIELD_GROUP}
+    return dict(_ENV_BASELINE)
 
 
 def derive_settings_fernet(secret_key):
@@ -159,6 +160,10 @@ def resolve_effective_settings(baseline, doc=None) -> ResolvedSettings:
         result[k] = ResolvedField(
             v, source, bool(v), mask_secret(v) if k in SECRET_FIELD_NAMES else None
         )
+    summary = result["LLM_SUMMARY_MODEL"]
+    if not summary.value:
+        summary.value = result["LLM_MODEL"].value
+        summary.configured = bool(summary.value)
     return result
 
 
@@ -273,3 +278,83 @@ def write_local_settings_patch(
     finally:
         Path(name).unlink(missing_ok=True)
     return doc
+
+
+_reload_lock = asyncio.Lock()
+_last_seen = None
+
+
+def _stamp(path):
+    try:
+        stat = path.stat()
+        return path, stat.st_mtime_ns, stat.st_size, stat.st_ino
+    except FileNotFoundError:
+        return path, None
+
+
+def _apply(path):
+    from app.config import config
+
+    doc = read_local_settings_file(path, config.SECRET_KEY)
+    fields = resolve_effective_settings(snapshot_env_baseline(), doc)
+    changed = config.apply_runtime_settings({k: f.value for k, f in fields.items()})
+    return doc, changed
+
+
+def reload_local_settings_sync():
+    global _last_seen
+    path = settings_file_path()
+    stamp = _stamp(path)
+    doc, _ = _apply(path)
+    _last_seen = stamp, doc.revision
+    return doc
+
+
+async def _refresh(changed):
+    if not changed:
+        return
+    from app.agents.new_chat.chat_deepagent import clear_agent_cache
+
+    clear_agent_cache()
+    if any(k.startswith("ZENKB_") for k in changed):
+        from app.services.zenkb_client import close_zenkb_client, init_zenkb_client
+
+        await close_zenkb_client()
+        await init_zenkb_client()
+    if "LONG_TERM_MEMORY_ENABLED" in changed:
+        from app.agents.new_chat.memory_store import (
+            close_memory_store,
+            setup_memory_store_tables,
+        )
+        from app.config import config
+
+        if config.LONG_TERM_MEMORY_ENABLED:
+            await setup_memory_store_tables()
+        else:
+            await close_memory_store()
+
+
+async def _reload(only_changed):
+    global _last_seen
+    async with _reload_lock:
+        path = settings_file_path()
+        stamp = _stamp(path)
+        if only_changed and _last_seen and _last_seen[0] == stamp:
+            return None
+        doc, changed = _apply(path)
+        await _refresh(changed)
+        _last_seen = stamp, doc.revision
+        return doc
+
+
+async def reload_local_settings_async():
+    return await _reload(False)
+
+
+async def sync_local_settings_if_changed():
+    from app.bootstrap import current_settings
+
+    settings = current_settings()
+    if not settings or not settings.is_local:
+        return False
+    return await _reload(True) is not None

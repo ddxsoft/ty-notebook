@@ -8,9 +8,11 @@
 import os
 import shutil
 from pathlib import Path
+from types import MappingProxyType
 
 from app.bootstrap import bootstrap, current_settings
 from app.config import models
+from app.infrastructure.local_settings import FIELD_GROUP
 
 # Get the base directory of the project
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -73,6 +75,7 @@ class Config:
     GOOGLE_OAUTH_CLIENT_SECRET = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET")
 
     # LLM Configuration (OpenAI-compatible)
+    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "auto").strip().lower()
     LLM_MODEL = os.getenv("LLM_MODEL")
     LLM_API_KEY = os.getenv("LLM_API_KEY")
     LLM_BASE_URL = os.getenv("LLM_BASE_URL")
@@ -259,6 +262,15 @@ class Config:
             self._reranker_instance = models.build_reranker(self)
         return self._reranker_instance
 
+    def apply_runtime_settings(self, values):
+        updated = {k: values[k] for k in FIELD_GROUP if k in values}
+        updated["LLM_SUMMARY_MODEL"] = updated.get(
+            "LLM_SUMMARY_MODEL", self.LLM_SUMMARY_MODEL
+        ) or updated.get("LLM_MODEL", self.LLM_MODEL)
+        changed = {k for k, v in updated.items() if getattr(self, k) != v}
+        self.__dict__.update(updated)
+        return changed
+
     @classmethod
     def get_settings(cls):
         """Get all scalar settings as a dictionary without building models."""
@@ -273,3 +285,8 @@ class Config:
 
 # Create a config instance
 config = Config()
+
+_ENV_BASELINE = MappingProxyType(
+    {k: getattr(config, k) for k in FIELD_GROUP}
+    | {"LLM_SUMMARY_MODEL": os.getenv("LLM_SUMMARY_MODEL")}
+)
