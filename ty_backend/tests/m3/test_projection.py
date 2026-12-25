@@ -55,12 +55,15 @@ def test_upgrade_and_atomic_projection(sandbox: Path, tmp_path: Path) -> None:
         root = tmp_path / auth.lower()
         root.mkdir()
         saved = root / revision.name
+        latest = revision.with_name("0004_executions.py")
+        latest.rename(root / latest.name)
         revision.rename(saved)
         try:
             init = _migrate(sandbox, root, "init", auth=auth)
             assert init.returncode == 0, init.stderr
         finally:
             saved.rename(revision)
+            (root / latest.name).rename(latest)
 
         seed = f"""
 import asyncio
@@ -110,7 +113,7 @@ asyncio.run(seed())
         )
         assert upgraded.returncode == 0, upgraded.stderr
         assert _read(database, "SELECT version_num FROM local_alembic_version") == [
-            ("0003_search",)
+            ("0004_executions",)
         ]
         assert _pair_ids(database) == before
         assert checkpoint.read_bytes() == checkpoint_before
@@ -203,7 +206,7 @@ asyncio.run(run())
     with closing(sqlite3.connect(fresh / "data" / "ty-notebook.db")) as conn:
         assert conn.execute(
             "SELECT version_num FROM local_alembic_version"
-        ).fetchone() == ("0003_search",)
+        ).fetchone() == ("0004_executions",)
         assert conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='oauth_account'"
         ).fetchone()

@@ -308,7 +308,7 @@ async def verified_instance_id(settings: DatabaseSettings) -> str:
             )
 
         differences = await _schema_differences(
-            engine, include_search_tables=target == "0003_search"
+            engine, include_search_tables=target in ("0003_search", "0004_executions")
         )
         if differences:
             preview = "；".join(differences[:10])
@@ -650,6 +650,10 @@ async def _schema_differences(
         expected = dict(db.Base.metadata.tables)
         if include_search_tables:
             expected.update(LOCAL_SEARCH_TABLES)
+        if head_revision() == "0004_executions":
+            from app.infrastructure.database.executions_v1 import executions
+
+            expected[executions.name] = executions
         inspector = inspect(sync_connection)
         actual_tables = set(inspector.get_table_names())
         differences: list[str] = []

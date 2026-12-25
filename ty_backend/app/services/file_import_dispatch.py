@@ -132,6 +132,10 @@ async def queue_file_import(
     if not stage_path.is_file():
         stage_path.write_bytes(content)
 
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+    local = isinstance(dispatcher, LocalTaskDispatcher)
+    delivery_id = str(uuid.uuid4())
     if created_job:
         now = datetime.now(UTC).isoformat()
         try:
@@ -156,16 +160,20 @@ async def queue_file_import(
                     "created": now,
                 },
             )
-            # Existing documents commit their pending-reindex flag before dispatch.
-            await session.commit()
+            if not local:
+                await session.commit()
         except Exception:
             await session.rollback()
             stage_path.unlink(missing_ok=True)
             raise
 
-    delivery_id = str(uuid.uuid4())
     try:
-        execution_id = await dispatcher.submit(
+        submit = dispatcher.submit
+        if local:
+            from functools import partial
+
+            submit = partial(dispatcher.enqueue, session)
+        execution_id = await submit(
             "process_file_upload",
             (str(stage_path), filename, search_space_id, uid),
             {
@@ -184,6 +192,9 @@ async def queue_file_import(
             type(exc).__name__,
         )
         await session.rollback()
+        if local and created_job:
+            stage_path.unlink(missing_ok=True)
+            raise
         return {
             "filename": filename,
             "status": "retry",

@@ -161,8 +161,7 @@ def resolve_task_namespace(
         instance_id = _required(values.get(TASK_INSTANCE_ID_ENV), TASK_INSTANCE_ID_ENV)
         for required_name in (
             TASK_FILE_ROOT_ENV,
-            "CELERY_BROKER_URL",
-            "CELERY_RESULT_BACKEND",
+            *(("CELERY_BROKER_URL", "CELERY_RESULT_BACKEND") if not settings.is_local else ()),
         ):
             _required(values.get(required_name), required_name)
     elif settings.profile == PROFILE_LOCAL:
