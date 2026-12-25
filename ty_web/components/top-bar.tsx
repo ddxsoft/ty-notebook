@@ -1,7 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { useTeamManagement } from "@/components/capabilities"
+import { useCapabilities, useTeamManagement } from "@/components/capabilities"
+import { TaskCenterDrawer } from "@/components/task-center-drawer"
+import { listTasks, type TaskCenterResponse } from "@/lib/api/tasks"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -11,6 +13,7 @@ import {
     Languages,
     Layers,
     Loader2,
+    ListChecks,
     Palette,
     PanelLeft,
     PanelRight,
@@ -79,6 +82,7 @@ export function TopBar({
     }
 
     const team = useTeamManagement()
+    const { features } = useCapabilities()
     const navItems = [
         { href: "/", label: "概览" },
         { href: "/reader", label: "阅读" },
@@ -264,6 +268,9 @@ export function TopBar({
                         >
                             <Users className="h-4 w-4" />
                         </Link>}
+                        {features.task_center && (
+                            <TaskCenterButton key={activeSpaceId ?? "all"} space={activeSpaceId} />
+                        )}
                         <Button
                             type="button"
                             variant="ghost"
@@ -572,4 +579,51 @@ export function TopBar({
             )}
         </>
     )
+}
+
+function TaskCenterButton({ space }: { space: number | null }) {
+    const [open, setOpen] = React.useState(false)
+    const [data, setData] = React.useState<TaskCenterResponse | null>(null)
+    const [failed, setFailed] = React.useState(false)
+    const [revision, refresh] = React.useReducer((n: number) => n + 1, 0)
+    const pending = data?.summary.pending_reconcile ?? 0
+    const active = data ? data.summary.running + data.summary.queued : 0
+
+    React.useEffect(() => {
+        let current = true
+        let timer: ReturnType<typeof setTimeout>
+        async function load() {
+            try {
+                const result = await listTasks({ search_space_id: space, limit: open ? 100 : 1 })
+                if (!current) return
+                setData(result)
+                setFailed(false)
+                if (open || result.summary.running + result.summary.queued > 0) {
+                    // Wait for each response before scheduling the next request.
+                    timer = setTimeout(load, 4000)
+                }
+            } catch {
+                if (current) setFailed(true)
+            }
+        }
+        void load()
+        return () => {
+            current = false
+            clearTimeout(timer)
+        }
+    }, [space, open, revision])
+
+    return <>
+        <Button variant="ghost" size="icon" type="button" aria-haspopup="dialog"
+            aria-label="任务中心" title="任务中心" aria-expanded={open}
+            className="relative h-9 w-9 rounded-full" onClick={() => setOpen(true)}>
+            <ListChecks className="h-4 w-4" />
+            {(pending || active) > 0 && <span className={cn(
+                "absolute -right-1 -top-1 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4 tabular-nums",
+                pending ? "bg-amber-400 text-amber-950" : "bg-primary text-primary-foreground",
+            )}>{pending || active}</span>}
+        </Button>
+        <TaskCenterDrawer open={open} onClose={() => setOpen(false)} activeSpaceId={space}
+            snapshot={data} failed={failed} onTasksUpdated={refresh} />
+    </>
 }

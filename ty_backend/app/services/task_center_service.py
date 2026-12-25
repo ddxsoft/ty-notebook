@@ -160,8 +160,11 @@ async def list_unified_tasks(
         if sid not in spaces(kind):
             return
         write = has_permission(permissions[sid], ACCESS[kind][1].value)
+        job = kind in ("writing", "translation")
+        business_state = state
         if delivery:
-            state = delivery.state
+            if not job or state not in ("completed", "cancelled", "failed"):
+                state = delivery.state
             ref["task_id"] = delivery.task_id
         if state not in ACTIVE and state not in ("cancelled", "completed", "failed"):
             state = "failed"
@@ -173,10 +176,10 @@ async def list_unified_tasks(
             )
         ):
             return
-        job = kind in ("writing", "translation")
         pending = bool(
             delivery
             and state == "pending_reconcile"
+            and (not job or business_state == "pending_reconcile")
             and write
             and kind in ("writing", "translation", "podcast")
         )
@@ -198,7 +201,9 @@ async def list_unified_tasks(
                 progress=100 if state == "completed" else progress,
                 error_message=error,
                 is_paid=paid,
-                queue_position=positions.get(ref.get("task_id")),
+                queue_position=positions.get(ref.get("task_id"))
+                if state == "queued"
+                else None,
                 execution_state=delivery.state if delivery else None,
                 external_pending=bool(delivery and delivery.external_pending),
                 can_cancel=bool(
@@ -249,7 +254,10 @@ async def list_unified_tasks(
                 else {"book_id": job.book_id}
             )
             delivery = by_task.get(job.celery_task_id)
-            if delivery and delivery.name != NAMES[kind]:
+            if delivery and (
+                delivery.name != NAMES[kind]
+                or json.loads(delivery.payload)[0] != [job.id]
+            ):
                 delivery = None
             add(
                 kind,
@@ -349,6 +357,7 @@ async def list_unified_tasks(
                 )
             )
         }
+    covered_documents = set()
     for row in rows:
         if row.name == NAMES["podcast"]:
             kwargs = json.loads(row.payload)[1]
@@ -365,6 +374,9 @@ async def list_unified_tasks(
             )
         elif row.name == NAMES["document_import"]:
             args = json.loads(row.payload)[0]
+            if row.import_space is not None and row.import_space != args[2]:
+                continue
+            covered_documents.add((args[2], "document_import", args[1]))
             add(
                 "document_import",
                 row.import_space or args[2],
@@ -378,6 +390,7 @@ async def list_unified_tasks(
         elif row.name == NAMES["document_reindex"]:
             doc = lookup.get(json.loads(row.payload)[0][0])
             if doc:
+                covered_documents.add((doc.search_space_id, "document_reindex", doc.id))
                 add(
                     "document_reindex",
                     doc.search_space_id,
@@ -389,7 +402,7 @@ async def list_unified_tasks(
                     delivery=row,
                 )
 
-    if not config.is_local:
+    if not domain or domain in ("document_import", "document_reindex"):
         ids = [
             sid
             for sid, p in permissions.items()
@@ -412,6 +425,12 @@ async def list_unified_tasks(
                 "reindex_document": "document_reindex",
             }.get((log.log_metadata or {}).get("task_name"))
             if kind:
+                metadata = log.log_metadata or {}
+                identity = metadata.get(
+                    "filename" if kind == "document_import" else "document_id"
+                )
+                if (log.search_space_id, kind, identity) in covered_documents:
+                    continue
                 state = {
                     LogStatus.IN_PROGRESS: "running",
                     LogStatus.SUCCESS: "completed",
@@ -420,8 +439,8 @@ async def list_unified_tasks(
                 add(
                     kind,
                     log.search_space_id,
-                    log.id,
-                    log.message,
+                    f"log-{log.id}",
+                    metadata.get("filename") or metadata.get("title") or log.message,
                     state,
                     log.created_at,
                     "/",

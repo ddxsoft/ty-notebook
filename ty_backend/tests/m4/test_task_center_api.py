@@ -49,6 +49,11 @@ async def main():
             items=(await c.get("tasks")).json()["items"]
             assert {i["domain"] for i in items}=={"document_import","document_reindex"}
             assert not any(i["can_cancel"] for i in items)
+        async with db.async_session_maker() as session:
+            (await session.get(db.TranslationJob,tr.id)).status="completed"
+            await session.commit()
+        stale=(await c.get("tasks",params={"domain":"translation"})).json()["items"][0]
+        assert stale["status"]=="completed" and not stale["can_retry_paid"] and not stale["can_dismiss"]
         config.APP_PROFILE="server"
         data=(await c.get("tasks")).json()
         assert data["profile"]=="server"
