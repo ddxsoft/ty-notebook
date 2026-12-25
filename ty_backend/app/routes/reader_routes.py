@@ -23,6 +23,7 @@ from app.db import (
     BlockTranslation,
     Document,
     Permission,
+    ReaderAnnotation,
     ReaderBlock,
     ReaderChapter,
     ReaderItem,
@@ -34,9 +35,14 @@ from app.db import (
 )
 from app.infrastructure.tasks.dispatcher import TaskDispatcher, get_task_dispatcher
 from app.schemas.reader import (
+    ReaderAnnotationCreate,
+    ReaderAnnotationListResponse,
+    ReaderAnnotationRead,
+    ReaderAnnotationUpdate,
     ReaderBlockRead,
     ReaderChapterBlocksResponse,
     ReaderChapterNode,
+    ReaderCitationResolveResponse,
     ReaderDeleteResponse,
     ReaderImportUrlRequest,
     ReaderItemListResponse,
@@ -50,6 +56,18 @@ from app.schemas.reader import (
 )
 from app.schemas.translation import BlockTranslationRead, TranslationStyle
 from app.services.local_maintenance import file_write_guard
+from app.services.reader.annotation_service import (
+    AnnotationNotFoundError,
+    AnnotationValidationError,
+    can_manage_annotation,
+    create_annotation,
+    delete_annotation,
+    hydrate_annotation_dicts,
+    list_item_annotations,
+    list_space_annotations,
+    resolve_reader_citation,
+    update_annotation,
+)
 from app.services.reader.file_parser import (
     SUPPORTED_FILE_EXTENSIONS,
     normalize_format_hint,
@@ -1602,3 +1620,226 @@ async def import_reader_url(
         logger.exception("Failed to persist web article %s", url)
         await _mark_failed(session, existing, exc)
     return _open_response(existing)
+
+
+# ---------------------------------------------------------------------------
+# Reader Highlight Annotations & Citation Resolve (v0.7.0 M1)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/annotations", response_model=ReaderAnnotationListResponse)
+async def get_space_annotations(
+    search_space_id: int = Query(..., ge=1),
+    reader_item_id: int | None = Query(default=None, ge=1),
+    kind: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    include_orphaned: bool = Query(default=True),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    await check_permission(
+        session,
+        user,
+        search_space_id,
+        Permission.DOCUMENTS_READ.value,
+        _READ_MESSAGE,
+    )
+    items, total = await list_space_annotations(
+        session,
+        search_space_id=search_space_id,
+        reader_item_id=reader_item_id,
+        kind=kind,
+        tag=tag,
+        q=q,
+        include_orphaned=include_orphaned,
+        limit=limit,
+        offset=offset,
+    )
+    return ReaderAnnotationListResponse(
+        items=[ReaderAnnotationRead.model_validate(item) for item in items],
+        total=total,
+    )
+
+
+@router.get("/items/{item_id}/annotations", response_model=ReaderAnnotationListResponse)
+async def get_item_annotations(
+    item_id: int,
+    chapter_id: int | None = Query(default=None, ge=1),
+    kind: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    include_orphaned: bool = Query(default=True),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    item = await session.get(ReaderItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Reader item not found")
+    await check_permission(
+        session,
+        user,
+        int(item.search_space_id),
+        Permission.DOCUMENTS_READ.value,
+        _READ_MESSAGE,
+    )
+    items, total = await list_item_annotations(
+        session,
+        item_id=item_id,
+        chapter_id=chapter_id,
+        kind=kind,
+        tag=tag,
+        q=q,
+        include_orphaned=include_orphaned,
+    )
+    return ReaderAnnotationListResponse(
+        items=[ReaderAnnotationRead.model_validate(item) for item in items],
+        total=total,
+    )
+
+
+@router.post(
+    "/items/{item_id}/annotations",
+    response_model=ReaderAnnotationRead,
+    status_code=201,
+)
+async def create_item_annotation(
+    item_id: int,
+    payload: ReaderAnnotationCreate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    item = await session.get(ReaderItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Reader item not found")
+    await check_permission(
+        session,
+        user,
+        int(item.search_space_id),
+        Permission.DOCUMENTS_CREATE.value,
+        _CREATE_MESSAGE,
+    )
+    try:
+        annotation = await create_annotation(
+            session,
+            item=item,
+            user_id=user.id,
+            block_id=payload.block_id,
+            target_side=payload.target_side,
+            target_lang=payload.target_lang,
+            translation_style=payload.translation_style,
+            quote_text=payload.quote_text,
+            start_offset=payload.start_offset,
+            end_offset=payload.end_offset,
+            color=payload.color,
+            kind=payload.kind,
+            note_text=payload.note_text,
+            tags=payload.tags,
+        )
+    except AnnotationValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    hydrated = await hydrate_annotation_dicts(session, [annotation])
+    return ReaderAnnotationRead.model_validate(hydrated[0])
+
+
+@router.patch(
+    "/annotations/{annotation_id}",
+    response_model=ReaderAnnotationRead,
+)
+async def patch_reader_annotation(
+    annotation_id: int,
+    payload: ReaderAnnotationUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    annotation = await session.get(ReaderAnnotation, annotation_id)
+    if annotation is None:
+        raise HTTPException(status_code=404, detail="Reader annotation not found")
+    await check_permission(
+        session,
+        user,
+        int(annotation.search_space_id),
+        Permission.DOCUMENTS_UPDATE.value,
+        "You don't have permission to update annotations in this search space",
+    )
+    if not await can_manage_annotation(session, user, annotation):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the annotation creator or a space manager can edit it",
+        )
+    try:
+        updated = await update_annotation(
+            session,
+            annotation=annotation,
+            color=payload.color,
+            kind=payload.kind,
+            note_text=payload.note_text,
+            tags=payload.tags,
+            quote_text=payload.quote_text,
+        )
+    except AnnotationValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    hydrated = await hydrate_annotation_dicts(session, [updated])
+    return ReaderAnnotationRead.model_validate(hydrated[0])
+
+
+@router.delete("/annotations/{annotation_id}", status_code=204)
+async def remove_reader_annotation(
+    annotation_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    annotation = await session.get(ReaderAnnotation, annotation_id)
+    if annotation is None:
+        raise HTTPException(status_code=404, detail="Reader annotation not found")
+    await check_permission(
+        session,
+        user,
+        int(annotation.search_space_id),
+        Permission.DOCUMENTS_DELETE.value,
+        "You don't have permission to delete annotations in this search space",
+    )
+    if not await can_manage_annotation(session, user, annotation):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the annotation creator or a space manager can delete it",
+        )
+    await delete_annotation(session, annotation)
+    return None
+
+
+@router.get("/citations/resolve", response_model=ReaderCitationResolveResponse)
+async def resolve_reader_citation_endpoint(
+    search_space_id: int = Query(..., ge=1),
+    reader_item_id: int = Query(..., ge=1),
+    block_id: int | None = Query(default=None, ge=1),
+    annotation_id: int | None = Query(default=None, ge=1),
+    target_lang: str | None = Query(default=None),
+    translation_style: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    await check_permission(
+        session,
+        user,
+        search_space_id,
+        Permission.DOCUMENTS_READ.value,
+        _READ_MESSAGE,
+    )
+    try:
+        resolved = await resolve_reader_citation(
+            session,
+            search_space_id=search_space_id,
+            reader_item_id=reader_item_id,
+            block_id=block_id,
+            annotation_id=annotation_id,
+            target_lang=target_lang,
+            translation_style=translation_style,
+        )
+    except AnnotationValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AnnotationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return ReaderCitationResolveResponse.model_validate(resolved)

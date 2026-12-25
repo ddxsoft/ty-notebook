@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import (
     BlockTranslation,
+    ReaderAnnotation,
     ReaderBlock,
     ReaderChapter,
     ReaderItem,
@@ -175,6 +176,21 @@ class _ProgressSnapshot:
     bookmarks: list[dict[str, Any]]
 
 
+@dataclass(frozen=True, slots=True)
+class _AnnotationSnapshot:
+    annotation: ReaderAnnotation
+    chapter_id: int | None
+    block_id: int | None
+    content_hash: str
+    occurrence_index: int
+    target_side: str
+    target_lang: str | None
+    translation_style: str | None
+    start_offset: int | None
+    end_offset: int | None
+    is_orphaned: bool
+
+
 def _translation_rank(snapshot: _TranslationSnapshot) -> tuple[bool, float]:
     updated_at = snapshot.updated_at
     if isinstance(updated_at, datetime):
@@ -263,6 +279,15 @@ def _restore_progress_state(snapshots: list[_ProgressSnapshot]) -> None:
         snapshot.progress.bookmarks = copy.deepcopy(snapshot.bookmarks)
 
 
+def _restore_annotation_state(snapshots: list[_AnnotationSnapshot]) -> None:
+    for snapshot in snapshots:
+        snapshot.annotation.chapter_id = snapshot.chapter_id
+        snapshot.annotation.block_id = snapshot.block_id
+        snapshot.annotation.start_offset = snapshot.start_offset
+        snapshot.annotation.end_offset = snapshot.end_offset
+        snapshot.annotation.is_orphaned = snapshot.is_orphaned
+
+
 async def sync_reader_item_revision(
     session: AsyncSession,
     item: ReaderItem,
@@ -300,6 +325,43 @@ async def sync_reader_item_revision(
             str(block.content_hash)
         )
     old_block_hashes = {block.id: str(block.content_hash) for block in old_blocks}
+    old_block_occurrence: dict[int, int] = {}
+    old_hash_counts: dict[str, int] = {}
+    for block in old_blocks:
+        c_hash = str(block.content_hash)
+        occ = old_hash_counts.get(c_hash, 0)
+        old_block_occurrence[int(block.id)] = occ
+        old_hash_counts[c_hash] = occ + 1
+
+    annotation_rows = list(
+        (
+            await session.execute(
+                select(ReaderAnnotation)
+                .where(ReaderAnnotation.reader_item_id == item.id)
+                .order_by(ReaderAnnotation.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    annotation_snapshots = [
+        _AnnotationSnapshot(
+            annotation=ann,
+            chapter_id=ann.chapter_id,
+            block_id=ann.block_id,
+            content_hash=str(ann.content_hash),
+            occurrence_index=old_block_occurrence.get(int(ann.block_id), 0)
+            if ann.block_id is not None
+            else 0,
+            target_side=str(ann.target_side),
+            target_lang=ann.target_lang,
+            translation_style=ann.translation_style,
+            start_offset=ann.start_offset,
+            end_offset=ann.end_offset,
+            is_orphaned=bool(ann.is_orphaned),
+        )
+        for ann in annotation_rows
+    ]
 
     try:
         await persist_parsed_book(session, item, parsed_book, commit=False)
@@ -320,10 +382,12 @@ async def sync_reader_item_revision(
 
         new_chapter_block_by_hash: dict[tuple[int, str], int] = {}
         new_hash_to_block_id: dict[str, int] = {}
+        new_hash_to_blocks: dict[str, list[ReaderBlock]] = {}
         new_block_chapter_by_id: dict[int, int] = {}
         for block in new_blocks:
             content_hash = str(block.content_hash)
             new_hash_to_block_id.setdefault(content_hash, block.id)
+            new_hash_to_blocks.setdefault(content_hash, []).append(block)
             new_block_chapter_by_id[block.id] = block.chapter_id
             new_chapter_block_by_hash.setdefault(
                 (block.chapter_id, content_hash), block.id
@@ -474,6 +538,55 @@ async def sync_reader_item_revision(
                 remapped_bookmarks.append(bookmark)
             progress.bookmarks = remapped_bookmarks
 
+        inherited_trans_by_key: dict[tuple[int, str, str], BlockTranslation] = {
+            (int(row.block_id), str(row.target_lang), str(row.style)): row
+            for row in inherited_rows
+        }
+        preserved_annotations = 0
+        orphaned_annotations = 0
+        for snap in annotation_snapshots:
+            candidates = new_hash_to_blocks.get(snap.content_hash, [])
+            if candidates:
+                idx = (
+                    snap.occurrence_index
+                    if snap.occurrence_index < len(candidates)
+                    else 0
+                )
+                target_block = candidates[idx]
+                snap.annotation.chapter_id = int(target_block.chapter_id)
+                snap.annotation.block_id = int(target_block.id)
+                snap.annotation.is_orphaned = False
+                if snap.target_side == "translation":
+                    matched_trans = None
+                    if snap.target_lang and snap.translation_style:
+                        matched_trans = inherited_trans_by_key.get(
+                            (
+                                int(target_block.id),
+                                snap.target_lang,
+                                snap.translation_style,
+                            )
+                        )
+                    elif snap.target_lang:
+                        for (b_id, t_lang, _style), row in inherited_trans_by_key.items():
+                            if b_id == int(target_block.id) and t_lang == snap.target_lang:
+                                matched_trans = row
+                                break
+                    if matched_trans is None:
+                        snap.annotation.start_offset = None
+                        snap.annotation.end_offset = None
+                    elif (
+                        snap.end_offset is not None
+                        and snap.end_offset > len(matched_trans.translated_text or "")
+                    ):
+                        snap.annotation.start_offset = None
+                        snap.annotation.end_offset = None
+                preserved_annotations += 1
+            else:
+                snap.annotation.chapter_id = None
+                snap.annotation.block_id = None
+                snap.annotation.is_orphaned = True
+                orphaned_annotations += 1
+
         await session.commit()
     except Exception:
         try:
@@ -482,6 +595,7 @@ async def sync_reader_item_revision(
             logger.exception("Reader sync rollback failed for reader item %s", item.id)
         _restore_item_state(item, item_state)
         _restore_progress_state(progress_snapshots)
+        _restore_annotation_state(annotation_snapshots)
         raise
 
     invalidate_staleness_cache(item.source_id)
@@ -490,6 +604,8 @@ async def sync_reader_item_revision(
         "preserved_user_edits": sum(
             1 for translation in inherited_rows if translation.is_user_edited
         ),
+        "preserved_annotations": preserved_annotations,
+        "orphaned_annotations": orphaned_annotations,
         "total_chapters": item.total_chapters,
         "total_blocks": item.total_blocks,
     }

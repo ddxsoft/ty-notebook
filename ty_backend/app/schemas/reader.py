@@ -125,6 +125,8 @@ class ReaderSyncResponse(BaseModel):
     latest_revision_id: str | None = None
     inherited_translations: int = 0
     preserved_user_edits: int = 0
+    preserved_annotations: int = 0
+    orphaned_annotations: int = 0
     total_chapters: int = 0
     total_blocks: int = 0
 
@@ -179,3 +181,83 @@ class ReadingProgressUpdate(BaseModel):
 class ReaderDeleteResponse(BaseModel):
     message: str
     item_id: int
+
+
+class ReaderAnnotationCreate(BaseModel):
+    block_id: int
+    target_side: str = "source"
+    target_lang: str | None = None
+    translation_style: str | None = None
+    quote_text: str = Field(min_length=1, max_length=4000)
+    start_offset: int | None = None
+    end_offset: int | None = None
+    color: str = "amber"
+    kind: str = "note"
+    note_text: str = Field(default="", max_length=8000)
+    tags: list[str] = Field(default_factory=list)
+
+
+class ReaderAnnotationUpdate(BaseModel):
+    color: str | None = None
+    kind: str | None = None
+    note_text: str | None = Field(default=None, max_length=8000)
+    tags: list[str] | None = None
+    quote_text: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class ReaderAnnotationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    search_space_id: int
+    reader_item_id: int
+    chapter_id: int | None = None
+    block_id: int | None = None
+    created_by_id: str | None = None
+    target_side: str = "source"
+    target_lang: str | None = None
+    translation_style: str | None = None
+    quote_text: str
+    content_hash: str
+    start_offset: int | None = None
+    end_offset: int | None = None
+    color: str = "amber"
+    kind: str = "note"
+    note_text: str = ""
+    tags: list[str] = Field(default_factory=list)
+    is_orphaned: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    item_title: str | None = None
+    item_source_type: str | None = None
+    chapter_title: str | None = None
+    locator: dict[str, Any] | None = None
+
+
+class ReaderAnnotationListResponse(BaseModel):
+    items: list[ReaderAnnotationRead] = Field(default_factory=list)
+    total: int = 0
+
+
+class ReaderCitationNeighbor(BaseModel):
+    block_id: int
+    order_index: int
+    source_text: str
+
+
+class ReaderCitationResolveResponse(BaseModel):
+    reader_item_id: int
+    item_title: str
+    item_author: str | None = None
+    source_type: str
+    format: str
+    chapter_id: int | None = None
+    chapter_title: str | None = None
+    block_id: int | None = None
+    order_index: int | None = None
+    source_text: str
+    translation: BlockTranslationRead | None = None
+    neighbors: list[ReaderCitationNeighbor] = Field(default_factory=list)
+    annotations: list[ReaderAnnotationRead] = Field(default_factory=list)
+    locator: dict[str, Any] = Field(default_factory=dict)
+    is_orphaned: bool = False

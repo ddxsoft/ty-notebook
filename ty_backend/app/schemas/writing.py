@@ -34,6 +34,7 @@ SourceType = Literal[
     "local_note",
     "zenkb_chunk",
     "reader_block",
+    "reader_annotation",
     "manual_snippet",
 ]
 SourceUsageRole = Literal["evidence", "quote", "background", "counterpoint"]
