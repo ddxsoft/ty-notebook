@@ -771,12 +771,21 @@ def _integrity(database: Path) -> dict[str, Any]:
     }
 
 
-def _target_table_digests(database: Path, tables: list) -> dict[str, Any]:
+def _target_table_digests(
+    database: Path, tables: list, *, allow_missing: bool = False
+) -> dict[str, Any]:
+    from sqlalchemy import inspect
+
     engine = _sqlite_engine(database)
     result: dict[str, Any] = {}
     try:
         with engine.connect() as connection:
+            existing = (
+                set(inspect(connection).get_table_names()) if allow_missing else None
+            )
             for table in tables:
+                if existing is not None and table.name not in existing:
+                    continue
                 rows = [
                     dict(row)
                     for row in connection.execute(select(table)).mappings().all()
@@ -831,7 +840,9 @@ def verify_layout(layout: dict[str, Path], manifest: dict[str, Any]) -> dict[str
     if instance["profile"] != "local":
         raise M5BlockedError("目标实例不是 Local 模式")
 
-    actual = _target_table_digests(database, tables)
+    actual = _target_table_digests(
+        database, tables, allow_missing=(instance["schema_version"] != local_head())
+    )
     differences: list[str] = []
     for name, expected in expected_tables.items():
         current = actual.get(name)
@@ -1168,7 +1179,10 @@ def _file_manifest(root: Path) -> list[dict[str, Any]]:
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or path.is_junction():
             raise M5BlockedError("备份文件树不能包含链接")
-        if not path.is_file() or path.name.lower() in {"local-secret.key", "local-settings.json"}:
+        if not path.is_file() or path.name.lower() in {
+            "local-secret.key",
+            "local-settings.json",
+        }:
             continue
         relative = path.relative_to(root)
         if relative.parts and relative.parts[0] in SKIPPED_FILE_DIRS:
@@ -1273,7 +1287,9 @@ def _known_local_revisions() -> set[str]:
 
     config = Config()
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic_sqlite"))
-    return {rev.revision for rev in ScriptDirectory.from_config(config).walk_revisions()}
+    return {
+        rev.revision for rev in ScriptDirectory.from_config(config).walk_revisions()
+    }
 
 
 def _assert_runner_stopped(layout: dict[str, Path]) -> None:
@@ -1416,7 +1432,11 @@ def write_backup_snapshot(layout: dict[str, Path], target: Path) -> dict[str, An
         "schema_version": instance["schema_version"],
         "auth_branch": instance["auth_branch"],
         "pending_tasks": pending_tasks,
-        "tables": _target_table_digests(snapshot["database"], business_tables()),
+        "tables": _target_table_digests(
+            snapshot["database"],
+            business_tables(),
+            allow_missing=(instance["schema_version"] != local_head()),
+        ),
         "databases": {
             layout["database"].name: {
                 "sha256": _file_digest(database_dir / layout["database"].name),

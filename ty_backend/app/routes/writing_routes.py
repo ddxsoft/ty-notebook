@@ -82,8 +82,8 @@ from app.services.writing.exporter.citation_resolver import audit_book_citations
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
 )
-from app.services.writing.exporter.templates import normalize_export_preset
 from app.services.writing.exporter.models import ExportOptions
+from app.services.writing.exporter.templates import normalize_export_preset
 from app.services.writing.proposal_service import (
     ProposalConflictError,
     ProposalNotFoundError,

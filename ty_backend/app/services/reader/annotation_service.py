@@ -260,9 +260,8 @@ def _matches_filters(
 ) -> bool:
     if not include_orphaned and annotation.is_orphaned:
         return False
-    if kind:
-        if annotation.kind != kind.strip().lower():
-            return False
+    if kind and annotation.kind != kind.strip().lower():
+        return False
     if tag:
         needle_tag = tag.strip().casefold()
         if not any(

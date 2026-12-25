@@ -1,6 +1,6 @@
-# Local 一键启停与维护说明（v0.6.1 轻舟顺手版）
+# Local 一键启停与维护说明（v0.7.0 研著贯通版）
 
-v0.6.1 Local 模式仅需本机 Python 与 Node.js 运行时，**无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat**。所有监听端口仅绑定回环地址（`127.0.0.1`），未配置大模型仍可阅读、记笔记与写作。日常模型/API Key/功能开关、任务管理与基础维护均可直接在 Web 界面完成。
+v0.7.0 Local 模式仅需本机 Python 与 Node.js 运行时，**无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat**。所有监听端口仅绑定回环地址（`127.0.0.1`），未配置大模型仍可阅读、记批注与写作。日常模型/API Key/功能开关、任务管理与基础维护均可直接在 Web 界面完成。
 
 ## 1. 前置准备
 
@@ -71,7 +71,9 @@ pwsh -File deploy/local/restore.ps1 -BackupDir "<备份目录>" -DataDir <原目
 - 完成后按脚本提示执行 `pwsh -File deploy/local/start.ps1 -DataDir <目标目录>` 核验启动。
 - **版本回退注意事项**：如需回退到旧版本程序，必须同时使用**匹配的旧程序与升级前备份的旧快照**；**快照生成之后的修改不会自动合并**。
 
-## 5. 旧库升级（如 v0.5.0 `0003_search` → v0.6.1 `0005_local_owner`）
+## 5. 旧库升级（`0003_search` / `0005_local_owner` → v0.7.0 `0006_reader_annotations`）
+
+> `v0.7.0` 新增 `reader_annotations` 表（SQLite 迁移头 `0006_reader_annotations`），`scripts.m5` 已兼容对缺少新表的旧库执行升级前安全备份与校验。
 
 1. **停止旧服务与旧 Worker**，确保不再写入数据库。
 2. **盘点未决任务**（只读）：

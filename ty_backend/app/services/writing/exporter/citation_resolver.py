@@ -117,9 +117,7 @@ def _has_valid_locator(source_type: str, locator: dict[str, Any] | None) -> bool
         if isinstance(val, str) and val.strip():
             return True
     blk = locator.get("block_id")
-    if isinstance(blk, int) and not isinstance(blk, bool) and blk > 0:
-        return True
-    return False
+    return isinstance(blk, int) and not isinstance(blk, bool) and blk > 0
 
 
 def audit_book_citations(

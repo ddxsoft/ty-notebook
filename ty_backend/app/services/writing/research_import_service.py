@@ -5,9 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any
-from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookChapterSource, BookProposal, User

@@ -21,7 +21,7 @@ async def main():
         r=await c.get("system/runtime")
         assert r.status_code==200,r.text
         data=r.json()
-        assert data["runner"]["status"]=="offline" and data["schema_version"]=="0005_local_owner"
+        assert data["runner"]["status"]=="offline" and data["schema_version"]=="0006_reader_annotations"
         assert data["storage"]["database_bytes"]>0 and data["fts_index"] and data["instance_id"]
         with instance_lock():
             assert (await c.get("system/runtime")).json()["runner"]["alive"]

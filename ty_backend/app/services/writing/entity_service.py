@@ -799,8 +799,8 @@ async def build_bible_graph(
     entities_by_name = {e.name.casefold(): e for e in all_entities if e.name}
     visible_ids = {int(e.id) for e in visible}
 
-    in_deg: dict[int, int] = {eid: 0 for eid in visible_ids}
-    out_deg: dict[int, int] = {eid: 0 for eid in visible_ids}
+    in_deg: dict[int, int] = dict.fromkeys(visible_ids, 0)
+    out_deg: dict[int, int] = dict.fromkeys(visible_ids, 0)
     edges: list[dict[str, Any]] = []
 
     for entity in visible:

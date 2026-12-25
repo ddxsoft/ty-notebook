@@ -578,11 +578,9 @@ async def sync_reader_item_revision(
                             ):
                                 matched_trans = row
                                 break
-                    if matched_trans is None:
-                        snap.annotation.start_offset = None
-                        snap.annotation.end_offset = None
-                    elif snap.end_offset is not None and snap.end_offset > len(
-                        matched_trans.translated_text or ""
+                    if matched_trans is None or (
+                        snap.end_offset is not None
+                        and snap.end_offset > len(matched_trans.translated_text or "")
                     ):
                         snap.annotation.start_offset = None
                         snap.annotation.end_offset = None

@@ -1,8 +1,17 @@
 # Ty Notebook
 
-Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.6.1「轻舟顺手版」**（支持纯本地零中间件运行、Web 配置热重载、统一任务中心与可视化数据维护）。
+Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.7.0「研著贯通版」**（打通阅读高亮批注、DeepAgent 跨书研究、Chat → Book、双模真相库可视化、实时引用体检与离线出版模板完整闭环）。
 
-## v0.6.1 变更说明
+## v0.7.0 变更说明
+
+v0.7.0「研著贯通版」在 v0.6.1 轻舟顺手版基础上，原生兼顾非虚构/学术/技术与长篇小说双模创作，仅新增 1 次双端同步可逆迁移、零新增运行时依赖，Local 与 Server 100% 同步受益：
+
+- **阅读高亮批注与修订继承（M1）**：新增 `reader_annotations` 表（SQLite `0006_reader_annotations` / PG `f1a2b3c4d5e6`），支持原文与译文侧段落/划词高亮、标签与 8 类双模分类；`/reader/[itemId]` 提供行内批注与伴读抽屉批注卡片，`/reader` 书库新增「批注卡片」跨书视图，写作台支持一键从阅读批注导入素材。修订同步按 `(content_hash, occurrence_index)` 无损重绑，消失块转为 `is_orphaned=true` 零丢失。
+- **DeepAgent 阅读库工具与 Chat → Book 闭环（M2）**：升级 `CitationRegistry` 支持 `zk-N` / `rd-N` 多前缀独立计数，新增只读工具 `search_reader_library` 与 `read_reader_blocks`（受 `READER_ENABLED` 控制）。`MarkdownViewer` 与 `CitationDrawer` 统一验签临时句柄与书稿持久键（`rd-{block_id}` / `ra-{annotation_id}` / `zk-{8hex}`）并直达目标段落。首页对话消息支持「转入书稿」三路径（存素材、生成防碰撞草稿章、两步 AI 大纲预览 + 严格 HITL `mode="append"` 嵌套追加提案）。
+- **双模真相库可视化、实时引用体检与导出模板（M3）**：全 10 类实体通用支持关系边与时间轴字段，新增 `GET /books/{id}/bible/graph` 与 `/bible/timeline` 及零新依赖的原生 SVG 关系图与双轴时间轴；新增 `GET /books/{id}/citations/audit` 与 `PUT /books/{id}/sources/{source_id}`，在写作台提供引用体检面板与素材定位就地修复；新增 5 套离线安全导出模板（`classic_book` / `academic_monograph` / `technical_manual` / `warm_fiction` / `minimal_report`），支持 `Book.cover_config["export_preset"]` 持久化并严格阻断原始 CSS 注入与外链。
+- **升级迁移与回退说明（M4）**：升级前须完整备份业务库与附件；SQLite 从 `0005_local_owner` 显式升级至 `0006_reader_annotations`（`migrate upgrade --require-profile local --backup-dir ...`），PG 从 `e0f1a2b3c4d5` 升级至 `f1a2b3c4d5e6`（`alembic upgrade head`）。`scripts/m5_transfer.py` 已兼容旧版缺少 `reader_annotations` 的快照备份与校验。回退须同时使用匹配的旧程序与升级前备份快照。验收记录见 `docs/verification/2026-12-25-v0.7.0-m4.md`。
+
+### v0.6.1 变更说明（历史归档）
 
 v0.6.1「轻舟顺手版」在 v0.6.0 零中间件底座上，把日常高频配置、任务观测与基础维护全部收口到 Web 界面，保持零新增数据库迁移与零新增运行时依赖：
 

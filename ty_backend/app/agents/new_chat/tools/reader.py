@@ -27,7 +27,7 @@ from app.db import (
 READER_TOOL_NAMES = frozenset({"search_reader_library", "read_reader_blocks"})
 
 _NO_SESSION_MESSAGE = "当前运行环境缺少数据库会话，阅读器检索工具不可用。"
-_TOKEN_SPLIT_RE = re.compile(r"[\s,，。；;、：:!?！？()（）\[\]【】\"'“”‘’/\\|]+")
+_TOKEN_SPLIT_RE = re.compile(r"[\s,，。；;、：:!?！？()（）\[\]【】\"'“”‘’/\\|]+")  # noqa: RUF001
 
 
 def _escape_attr(value: Any) -> str:

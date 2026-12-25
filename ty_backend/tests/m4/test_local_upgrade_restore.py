@@ -45,16 +45,27 @@ def _run_module(
 
 
 def _create_legacy_0003_instance(sandbox: Path, tmp_path: Path) -> Path:
-    revisions = [
-        sandbox / "alembic_sqlite" / "versions" / name
-        for name in ("0004_executions.py", "0005_local_owner.py")
-    ]
-    saved = [rev.rename(tmp_path / rev.name) for rev in revisions]
-    try:
-        assert _migrate(sandbox, tmp_path, "init").returncode == 0
-    finally:
-        for bak, rev in zip(saved, revisions, strict=True):
-            bak.rename(rev)
+    assert _migrate(sandbox, tmp_path, "init").returncode == 0
+    downgrade_script = (
+        "from alembic import command; "
+        "from app.bootstrap import bootstrap; "
+        "from app.infrastructure.database import local; "
+        "s = bootstrap('local'); "
+        "command.downgrade(local.alembic_config(s), '0003_search')"
+    )
+    env = _env(tmp_path)
+    down = subprocess.run(
+        [sys.executable, "-s", "-B", "-c", downgrade_script],
+        cwd=sandbox,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        check=False,
+    )
+    assert down.returncode == 0, down.stderr
 
     data_dir = tmp_path / "data"
     files_dir = data_dir / "files"
@@ -151,7 +162,7 @@ def test_legacy_0003_backup_upgrade_and_owner_confirmation(
     with closing(sqlite3.connect(data_dir / "ty-notebook.db")) as conn:
         assert conn.execute(
             "SELECT version_num FROM local_alembic_version"
-        ).fetchone() == ("0005_local_owner",)
+        ).fetchone() == ("0006_reader_annotations",)
         assert conn.execute(
             "SELECT title, content FROM documents WHERE id=1"
         ).fetchone() == ("旧版笔记", "旧版正文")
