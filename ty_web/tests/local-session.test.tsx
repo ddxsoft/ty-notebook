@@ -1,3 +1,4 @@
+import { CapabilitiesProvider, useTeamManagement } from "@/components/capabilities"
 import { StrictMode } from "react"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
@@ -43,4 +44,20 @@ it("keeps Server login independent", () => {
     render(<LocalSessionGate instance={null}>Server</LocalSessionGate>)
     expect(screen.getByText("Server")).toBeTruthy()
     expect(getAuthToken()).toBe("server")
+})
+
+
+it("keeps reading available when capabilities fail and enables team only after retry", async () => {
+    function Content() {
+        return <p>{useTeamManagement() ? "团队" : "阅读"}</p>
+    }
+    localStorage.setItem("auth_token", "server")
+    const request = vi.fn().mockResolvedValueOnce(new Response(null, {status:503}))
+        .mockResolvedValueOnce(Response.json({profile:"server",features:{team_management:true}}))
+    vi.stubGlobal("fetch", request)
+    render(<CapabilitiesProvider><Content /></CapabilitiesProvider>)
+    expect(screen.getByText("阅读")).toBeTruthy()
+    const retry = await screen.findByText("重试")
+    await act(async () => retry.click())
+    expect(await screen.findByText("团队")).toBeTruthy()
 })

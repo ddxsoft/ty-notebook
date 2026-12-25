@@ -50,6 +50,7 @@ async def main():
         await s.commit()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000",headers={"Origin":"http://127.0.0.1:3000"}) as c:
         url = "/api/v1/local/session/exchange"
+        assert (await c.get("/api/v1/system/capabilities")).status_code == 401
         assert (await c.get("/api/v1/searchspaces")).status_code == 401
         assert (await c.post(url,json={"ticket":issue_launch_ticket(ttl=-1)})).status_code == 401
         assert (await c.post(url,json={"ticket":issue_launch_ticket()})).status_code == 409
@@ -65,6 +66,8 @@ async def main():
         token = success.json()["access_token"]
         c.headers["Authorization"] = "Bearer "+token
         assert (await c.get("/api/v1/searchspaces")).status_code == 200
+        assert (await c.get("/api/v1/system/capabilities")).json() == {
+            "profile":"local","features":{"team_management":False,"semantic_search":False}}
         print("CREDENTIAL", token, issue_launch_ticket())
 asyncio.run(main())
 """,
@@ -111,6 +114,10 @@ from app.app import app
 async def main():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
         assert (await c.post("/api/v1/local/session/exchange")).status_code == 404
+        from app.users import current_active_user
+        app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(is_active=True)
+        assert (await c.get("/api/v1/system/capabilities")).json() == {
+            "profile":"server","features":{"team_management":True,"semantic_search":True}}
 asyncio.run(main())
 """,
         ],

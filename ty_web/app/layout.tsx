@@ -1,3 +1,4 @@
+import { CapabilitiesProvider } from "@/components/capabilities";
 import { LocalSessionGate } from "@/components/local-session-gate";
 import type { Metadata } from "next";
 import "katex/dist/katex.min.css";
@@ -44,7 +45,7 @@ export default function RootLayout({
         className={cn("min-h-screen bg-background font-sans antialiased")}
       >
         <LocalSessionGate instance={process.env.APP_PROFILE === "local" ? process.env.LOCAL_INSTANCE_ID || "" : null}>
-          {children}
+          <CapabilitiesProvider>{children}</CapabilitiesProvider>
         </LocalSessionGate>
       </body>
     </html>

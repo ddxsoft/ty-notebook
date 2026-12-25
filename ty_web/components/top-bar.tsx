@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useTeamManagement } from "@/components/capabilities"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -77,12 +78,13 @@ export function TopBar({
         applyTheme(theme)
     }
 
+    const team = useTeamManagement()
     const navItems = [
         { href: "/", label: "概览" },
         { href: "/reader", label: "阅读" },
         { href: "/books", label: "写作" },
         { href: "/podcasts", label: "播客" },
-        { href: "/team", label: "团队" },
+        ...(team ? [{ href: "/team", label: "团队" }] : []),
     ]
 
     React.useEffect(() => {
@@ -250,7 +252,7 @@ export function TopBar({
                         >
                             <Headphones className="h-4 w-4" />
                         </Link>
-                        <Link
+                        {team && <Link
                             href="/team"
                             className={cn(
                                 "inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition hover:bg-muted/60 hover:text-foreground md:hidden",
@@ -261,7 +263,7 @@ export function TopBar({
                             title="团队与权限"
                         >
                             <Users className="h-4 w-4" />
-                        </Link>
+                        </Link>}
                         <Button
                             type="button"
                             variant="ghost"

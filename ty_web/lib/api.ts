@@ -5,6 +5,17 @@ export * from "./api/zenkb";
 export * from "./api/reader";
 export * from "./api/books";
 
+export async function getCapabilities(): Promise<{
+    profile: "local" | "server";
+    features: { team_management: boolean; semantic_search: boolean };
+}> {
+    const response = await fetch(BACKEND_URL + "/system/capabilities", {
+        headers: getAuthHeaders(), cache: "no-store",
+    });
+    if (!response.ok) throw new Error("无法获取功能列表");
+    return response.json();
+}
+
 export interface Document {
     id: number;
     title: string;

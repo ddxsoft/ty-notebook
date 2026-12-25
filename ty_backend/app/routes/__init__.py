@@ -9,6 +9,7 @@ from .podcasts_routes import router as podcasts_router
 from .rbac_routes import router as rbac_router
 from .reader_routes import router as reader_router
 from .search_spaces_routes import router as search_spaces_router
+from .system_routes import router as system_router
 from .translation_routes import router as translation_router
 from .writing_ai_routes import router as writing_ai_router
 from .writing_jobs_routes import router as writing_jobs_router
@@ -18,6 +19,7 @@ from .zenkb_routes import router as zenkb_router
 router = APIRouter()
 
 router.include_router(search_spaces_router)
+router.include_router(system_router)
 router.include_router(rbac_router)  # RBAC routes for roles, members, invites
 router.include_router(editor_router)
 router.include_router(documents_router)
