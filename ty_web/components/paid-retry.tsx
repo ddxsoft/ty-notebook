@@ -4,7 +4,7 @@ import { useRef, useState } from "react"
 import { apiFetch, BACKEND_URL, getAuthHeaders } from "@/lib/api/client"
 import { canRetryPaid } from "@/lib/task-recovery"
 
-const CONFIRM_MESSAGE =
+export const CONFIRM_MESSAGE =
     "上次请求可能已计费。请先核对服务商记录，确认后再重试。"
 const REQUEST_TIMEOUT_MS = 15_000
 

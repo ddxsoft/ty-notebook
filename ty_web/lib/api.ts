@@ -5,10 +5,21 @@ export * from "./api/zenkb";
 export * from "./api/reader";
 export * from "./api/books";
 
-export async function getCapabilities(): Promise<{
-    profile: "local" | "server";
-    features: { team_management: boolean; semantic_search: boolean };
-}> {
+export * from "./api/tasks";
+
+export interface Capabilities {
+    profile: "local" | "server" | null;
+    version: string;
+    features: {
+        team_management: boolean;
+        semantic_search: boolean;
+        settings_editable: boolean;
+        maintenance_actions: boolean;
+        task_center: boolean;
+    };
+}
+
+export async function getCapabilities(): Promise<Capabilities> {
     const response = await fetch(BACKEND_URL + "/system/capabilities", {
         headers: getAuthHeaders(), cache: "no-store",
     });
