@@ -78,6 +78,11 @@ class Permission(str, Enum):
     DOCUMENTS_UPDATE = "documents:update"
     DOCUMENTS_DELETE = "documents:delete"
 
+    READER_READ = "reader:read"
+    READER_UPDATE = "reader:update"
+    BOOKS_READ = "books:read"
+    BOOKS_UPDATE = "books:update"
+
     # Chats
     CHATS_CREATE = "chats:create"
     CHATS_READ = "chats:read"
