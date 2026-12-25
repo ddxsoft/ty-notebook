@@ -33,7 +33,7 @@ from app.infrastructure.tasks.namespace import (
     verify_task_target,
 )
 
-_ALLOWED_EMPTY_ROOT_FILES = {"local-secret.key"}
+_ALLOWED_EMPTY_ROOT_FILES = {"local-secret.key", "local-settings.json"}
 _ALLOWED_EMPTY_SUBDIRS = {"files", "logs", "exports"}
 _TERMINAL_TRANSLATION = ("completed", "failed", "cancelled")
 _TERMINAL_BOOK_JOB = ("completed", "failed", "cancelled", "succeeded", "success")
