@@ -49,6 +49,7 @@ from app.schemas.reader import (
     ReadingProgressUpdate,
 )
 from app.schemas.translation import BlockTranslationRead, TranslationStyle
+from app.services.local_maintenance import file_write_guard
 from app.services.reader.file_parser import (
     SUPPORTED_FILE_EXTENSIONS,
     normalize_format_hint,
@@ -1276,7 +1277,7 @@ async def _index_reader_content(
     return await _record_reader_index_state(session, item, result)
 
 
-@router.post("/import/file", response_model=ReaderOpenResponse)
+@router.post("/import/file", dependencies=[Depends(file_write_guard)], response_model=ReaderOpenResponse)
 async def import_reader_file(
     file: UploadFile = File(...),
     search_space_id: int = Form(...),

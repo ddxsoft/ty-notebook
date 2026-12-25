@@ -9,7 +9,28 @@ from app.users import current_active_user
 
 router = APIRouter()
 _PUBLIC_FIELDS = frozenset(
-    ["LLM_PROVIDER", "LLM_MODEL", "LLM_SUMMARY_MODEL", "ANTHROPIC_MODEL", "LLM_RESEARCH_MODEL", "TRANSLATION_ENABLED", "TRANSLATION_PROVIDER", "LLM_TRANSLATION_MODEL", "READER_ENABLED", "WRITING_ENABLED", "WRITING_AI_ENABLED", "WRITING_EXPORT_ENABLED", "LLM_WRITING_MODEL", "DEEPAGENT_SUBAGENT_ENABLED", "SKILLS_ENABLED", "LONG_TERM_MEMORY_ENABLED", "ZENKB_ENABLED", "ZENKB_ALLOW_DEGRADED", "TTS_SERVICE", "STT_SERVICE"]
+    [
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_SUMMARY_MODEL",
+        "ANTHROPIC_MODEL",
+        "LLM_RESEARCH_MODEL",
+        "TRANSLATION_ENABLED",
+        "TRANSLATION_PROVIDER",
+        "LLM_TRANSLATION_MODEL",
+        "READER_ENABLED",
+        "WRITING_ENABLED",
+        "WRITING_AI_ENABLED",
+        "WRITING_EXPORT_ENABLED",
+        "LLM_WRITING_MODEL",
+        "DEEPAGENT_SUBAGENT_ENABLED",
+        "SKILLS_ENABLED",
+        "LONG_TERM_MEMORY_ENABLED",
+        "ZENKB_ENABLED",
+        "ZENKB_ALLOW_DEGRADED",
+        "TTS_SERVICE",
+        "STT_SERVICE",
+    ]
 )
 
 
@@ -90,3 +111,32 @@ async def system_settings(
 ):
     response.headers["Cache-Control"] = "no-store"
     return settings_view(await is_bound_local_owner(session, user), current_document())
+
+
+@router.get("/system/runtime")
+async def runtime(
+    request: Request,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    result = {
+        "profile": "local" if config.is_local else "server",
+        "version": request.app.version,
+        "search_mode": "hybrid_pgvector",
+        "features": {
+            k: getattr(config, k) for k in _PUBLIC_FIELDS if k.endswith("_ENABLED")
+        },
+    }
+    if config.is_local:
+        import asyncio
+
+        from app.bootstrap import current_settings
+        from app.infrastructure.database.local_search import search_status
+        from app.services.local_maintenance import runtime_details
+
+        status = await search_status(session)
+        result["search_mode"] = "fts" if status.mode == "fts" else "degraded"
+        if await is_bound_local_owner(session, user):
+            result.update(await asyncio.to_thread(runtime_details, current_settings()))
+            result["fts_index"] = {"mode": status.mode, "reason": status.reason}
+    return result

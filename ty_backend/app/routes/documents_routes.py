@@ -28,6 +28,7 @@ from app.schemas import (
     PaginatedResponse,
 )
 from app.services.file_import_dispatch import queue_file_import
+from app.services.local_maintenance import file_write_guard
 from app.users import current_active_user
 from app.utils.rbac import check_permission
 
@@ -59,7 +60,7 @@ async def _queue_local_upload(
     )
 
 
-@router.post("/documents/fileupload")
+@router.post("/documents/fileupload", dependencies=[Depends(file_write_guard)])
 async def create_documents_file_upload(
     files: list[UploadFile],
     search_space_id: int = Form(...),

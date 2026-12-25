@@ -96,9 +96,11 @@ app = FastAPI(lifespan=lifespan, version="0.6.0")
 # Add ProxyHeaders middleware FIRST to trust proxy headers (e.g., from Cloudflare)
 # This ensures FastAPI uses HTTPS in redirects when behind a proxy
 if (current_settings() or bootstrap()).is_local:
+    from app.routes.local_maintenance_routes import router as local_maintenance_router
     from app.routes.local_session_routes import router as local_router
     from app.routes.local_settings_routes import router as local_settings_router
 
+    app.include_router(local_maintenance_router, prefix="/api/v1")
     app.include_router(local_router, prefix="/api/v1")
     app.include_router(local_settings_router, prefix="/api/v1")
 else:

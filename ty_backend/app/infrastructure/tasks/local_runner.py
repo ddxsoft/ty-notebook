@@ -187,18 +187,24 @@ async def recover(*, restored=False, finished_id=None):
 
 async def run_once() -> bool:
     instance = runtime_task_namespace().instance_id
-    async with task_session() as session:
-        row = (
-            await session.execute(
-                text("""UPDATE local_executions SET state='running',
-            external_pending=name IN ('translate_reader_item_task','writing.run_book_job','generate_content_podcast')
-            WHERE rowid=(SELECT rowid FROM local_executions WHERE instance_id=:instance
-                AND state='queued' ORDER BY rowid LIMIT 1) AND state='queued'
-            RETURNING task_id,name,payload"""),
-                {"instance": instance},
-            )
-        ).first()
-        await session.commit()
+    from app.infrastructure.database.local import LocalDatabaseError, _maintenance_lock
+
+    try:
+        with _maintenance_lock(bootstrap()):
+            async with task_session() as session:
+                row = (
+                    await session.execute(
+                        text("""UPDATE local_executions SET state='running',
+                    external_pending=name IN ('translate_reader_item_task','writing.run_book_job','generate_content_podcast')
+                    WHERE rowid=(SELECT rowid FROM local_executions WHERE instance_id=:instance
+                        AND state='queued' ORDER BY rowid LIMIT 1) AND state='queued'
+                    RETURNING task_id,name,payload"""),
+                        {"instance": instance},
+                    )
+                ).first()
+                await session.commit()
+    except LocalDatabaseError:
+        return False
     if not row:
         return False
     result = None
