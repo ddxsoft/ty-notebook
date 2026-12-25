@@ -300,6 +300,7 @@ async def _apply_outline_update(
     if not isinstance(entries, list) or not entries:
         raise ProposalConflictError("outline_update proposal needs chapters")
 
+    append_only = str(payload.get("mode") or "").strip().lower() == "append"
     result = await session.execute(
         select(BookChapter)
         .where(BookChapter.book_id == book.id)
@@ -309,15 +310,18 @@ async def _apply_outline_update(
     by_key = {chapter.chapter_key: chapter for chapter in chapters}
     next_order = len(chapters)
     created_ids: list[int] = []
+    remapped_keys: dict[str, str] = {}
+    new_chapters_by_orig_key: dict[str, BookChapter] = {}
 
     for entry in entries:
         if not isinstance(entry, dict):
             raise ProposalConflictError("outline_update chapters must be objects")
-        chapter_key = str(entry.get("chapter_key") or "").strip()
-        if not chapter_key:
+        orig_key = str(entry.get("chapter_key") or "").strip()
+        if not orig_key:
             raise ProposalConflictError("outline_update chapter needs chapter_key")
-        existing = by_key.get(chapter_key)
-        if existing is not None:
+
+        if not append_only and orig_key in by_key:
+            existing = by_key[orig_key]
             if "outline_brief" in entry:
                 existing.outline_brief = entry.get("outline_brief")
             if "beat_sheet" in entry:
@@ -329,16 +333,35 @@ async def _apply_outline_update(
             existing.updated_at = _now()
             continue
 
+        # In append mode, auto-remap colliding chapter_key instead of overwriting.
+        chapter_key = orig_key
+        if chapter_key in by_key:
+            suffix = 2
+            while f"{orig_key}-{suffix}" in by_key:
+                suffix += 1
+            chapter_key = f"{orig_key}-{suffix}"
+        remapped_keys[orig_key] = chapter_key
+
+        raw_parent_key = str(entry.get("parent_key") or "").strip() or None
+        parent_chapter: BookChapter | None = None
+        if raw_parent_key:
+            mapped_parent = remapped_keys.get(raw_parent_key, raw_parent_key)
+            parent_chapter = by_key.get(mapped_parent)
+
         title = str(entry.get("title") or chapter_key).strip()
+        level = int(
+            entry.get("level")
+            or (parent_chapter.level + 1 if parent_chapter is not None else 1)
+        )
         chapter = BookChapter(
             book_id=book.id,
-            parent_id=None,
+            parent_id=int(parent_chapter.id) if parent_chapter is not None else None,
             chapter_key=chapter_key,
             node_kind=str(entry.get("node_kind") or "chapter"),
             order_index=next_order,
-            level=int(entry.get("level") or 1),
+            level=level,
             title=title,
-            status=str(entry.get("status") or "idea"),
+            status=str(entry.get("status") or ("outlined" if append_only else "idea")),
             outline_brief=entry.get("outline_brief"),
             beat_sheet=list(entry.get("beat_sheet") or []),
             content_md="",
@@ -353,8 +376,57 @@ async def _apply_outline_update(
         session.add(chapter)
         await session.flush()
         by_key[chapter_key] = chapter
+        new_chapters_by_orig_key[orig_key] = chapter
         created_ids.append(chapter.id)
         next_order += 1
+
+    # Persist deferred sources_to_create in the same transaction on approval.
+    raw_sources = payload.get("sources_to_create")
+    if isinstance(raw_sources, list):
+        from app.db import BookChapterSource
+
+        for src in raw_sources:
+            if not isinstance(src, dict):
+                continue
+            bind_orig_key = src.get("chapter_key")
+            bind_ch = (
+                new_chapters_by_orig_key.get(str(bind_orig_key))
+                if bind_orig_key
+                else None
+            )
+            ch_id = int(bind_ch.id) if bind_ch is not None else None
+            src_type = str(src.get("source_type") or "manual_snippet")
+            src_ref = src.get("source_ref_id")
+            if src_ref:
+                dup_stmt = select(BookChapterSource).where(
+                    BookChapterSource.book_id == book.id,
+                    BookChapterSource.source_type == src_type,
+                    BookChapterSource.source_ref_id == str(src_ref),
+                )
+                if ch_id is None:
+                    dup_stmt = dup_stmt.where(BookChapterSource.chapter_id.is_(None))
+                else:
+                    dup_stmt = dup_stmt.where(BookChapterSource.chapter_id == ch_id)
+                if (await session.execute(dup_stmt)).scalar_one_or_none() is not None:
+                    continue
+            new_src = BookChapterSource(
+                book_id=book.id,
+                chapter_id=ch_id,
+                source_type=src_type,
+                source_ref_id=str(src_ref) if src_ref is not None else None,
+                citation_key=src.get("citation_key"),
+                title=str(src.get("title") or "研究素材")[:500],
+                excerpt=str(src.get("excerpt") or ""),
+                locator=src.get("locator")
+                if isinstance(src.get("locator"), dict)
+                else None,
+                usage_role=str(src.get("usage_role") or "evidence"),
+                author_note=src.get("author_note"),
+            )
+            session.add(new_src)
+            await session.flush()
+            if not new_src.citation_key:
+                new_src.citation_key = f"src-{new_src.id}"
 
     await recalculate_book_stats(session, book)
     _approved(proposal, user_id)

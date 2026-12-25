@@ -36,6 +36,13 @@ from app.schemas.writing import (
     ChapterRead,
     ChapterReorderRequest,
     ChapterUpdate,
+    ChatToBookDraftRequest,
+    ChatToBookDraftResponse,
+    ChatToBookSourcesRequest,
+    FromResearchApplyRequest,
+    FromResearchApplyResponse,
+    FromResearchPreviewRequest,
+    FromResearchPreviewResponse,
     MergedGlossaryTermRead,
     ProposalApplyRequest,
     ProposalApplyResponse,
@@ -80,6 +87,12 @@ from app.services.writing.proposal_service import (
 from app.services.writing.reader_publish_service import (
     ReaderDisabledError,
     publish_book_to_reader,
+)
+from app.services.writing.research_import_service import (
+    apply_book_from_research,
+    create_draft_chapter_from_chat,
+    import_chat_sources,
+    preview_book_from_research,
 )
 from app.services.writing.snapshot_service import (
     build_line_diff,
@@ -1027,3 +1040,181 @@ async def publish_book_to_reader_endpoint(
     except ValueError as exc:
         raise _validation_error(exc) from exc
     return BookPublishToReaderResponse(**result)
+
+
+# ---------------------------------------------------------------------------
+# Chat -> Book Ingestion & AI Outline Synthesis (v0.7.0 M2)
+# ---------------------------------------------------------------------------
+
+
+async def _require_writing_ai_enabled() -> None:
+    if not config.WRITING_ENABLED:
+        raise HTTPException(status_code=503, detail="Book writing studio is disabled")
+    if not config.WRITING_AI_ENABLED:
+        raise HTTPException(
+            status_code=503, detail="Writing AI features are disabled"
+        )
+
+
+@router.post(
+    "/{book_id}/from-chat/sources",
+    response_model=list[BookSourceRead],
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def import_chat_to_book_sources_endpoint(
+    book_id: int,
+    payload: ChatToBookSourcesRequest,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        sources = await import_chat_sources(
+            session,
+            book,
+            title=payload.title,
+            content_md=payload.content_md,
+            chapter_id=payload.chapter_id,
+            usage_role=payload.usage_role,
+            author_note=payload.author_note,
+            include_citations=payload.include_citations,
+            citations=payload.citations,
+            source_ref_id=payload.source_ref_id,
+        )
+    except (SourceValidationError, ValueError) as exc:
+        raise _validation_error(exc) from exc
+    return [BookSourceRead.model_validate(s) for s in sources]
+
+
+@router.post(
+    "/{book_id}/from-chat/draft-chapter",
+    response_model=ChatToBookDraftResponse,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def create_chapter_draft_from_chat_endpoint(
+    book_id: int,
+    payload: ChatToBookDraftRequest,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        chapter, sources = await create_draft_chapter_from_chat(
+            session,
+            book,
+            title=payload.title,
+            content_md=payload.content_md,
+            parent_id=payload.parent_id,
+            node_kind=payload.node_kind,
+            status=payload.status,
+            citations=payload.citations,
+        )
+    except (SourceValidationError, ValueError) as exc:
+        raise _validation_error(exc) from exc
+    return ChatToBookDraftResponse(
+        chapter=ChapterRead.model_validate(chapter),
+        sources=[BookSourceRead.model_validate(s) for s in sources],
+    )
+
+
+@router.post(
+    "/from-research/preview",
+    response_model=FromResearchPreviewResponse,
+    dependencies=[Depends(_require_writing_ai_enabled)],
+)
+async def preview_book_from_research_endpoint(
+    payload: FromResearchPreviewRequest,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    await check_permission(
+        session,
+        user,
+        payload.search_space_id,
+        Permission.DOCUMENTS_CREATE.value,
+        _CREATE_MESSAGE,
+    )
+    target_title: str | None = None
+    if payload.target_book_id is not None:
+        target_book = await _load_book_with_permission(
+            session,
+            user,
+            payload.target_book_id,
+            Permission.DOCUMENTS_READ,
+            _READ_MESSAGE,
+        )
+        if int(target_book.search_space_id) != int(payload.search_space_id):
+            raise HTTPException(
+                status_code=403, detail="Target book does not belong to this space"
+            )
+        target_title = target_book.title
+
+    preview = await preview_book_from_research(
+        research_text=payload.research_text,
+        citations=payload.citations,
+        book_type=payload.book_type,
+        target_book_title=target_title,
+    )
+    return FromResearchPreviewResponse.model_validate(preview)
+
+
+@router.post(
+    "/from-research/apply",
+    response_model=FromResearchApplyResponse,
+    status_code=201,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def apply_book_from_research_endpoint(
+    payload: FromResearchApplyRequest,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    target_book: Book | None = None
+    if payload.mode == "append":
+        if payload.target_book_id is None:
+            raise HTTPException(
+                status_code=400, detail="target_book_id is required for append mode"
+            )
+        target_book = await _load_book_with_permission(
+            session,
+            user,
+            payload.target_book_id,
+            Permission.DOCUMENTS_UPDATE,
+            _UPDATE_MESSAGE,
+        )
+        if int(target_book.search_space_id) != int(payload.search_space_id):
+            raise HTTPException(
+                status_code=403, detail="Target book does not belong to this space"
+            )
+    else:
+        await check_permission(
+            session,
+            user,
+            payload.search_space_id,
+            Permission.DOCUMENTS_CREATE.value,
+            _CREATE_MESSAGE,
+        )
+
+    try:
+        result = await apply_book_from_research(
+            session,
+            user,
+            search_space_id=payload.search_space_id,
+            mode=payload.mode,
+            title=payload.title,
+            chapters=[ch.model_dump() for ch in payload.chapters],
+            research_text=payload.research_text,
+            citations=payload.citations,
+            book_type=payload.book_type,
+            description=payload.description,
+            target_book=target_book,
+        )
+    except (SourceValidationError, ValueError) as exc:
+        raise _validation_error(exc) from exc
+    return FromResearchApplyResponse.model_validate(result)

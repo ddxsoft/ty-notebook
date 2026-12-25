@@ -35,6 +35,7 @@ SourceType = Literal[
     "zenkb_chunk",
     "reader_block",
     "reader_annotation",
+    "chat_synthesis",
     "manual_snippet",
 ]
 SourceUsageRole = Literal["evidence", "quote", "background", "counterpoint"]
@@ -499,3 +500,73 @@ class BookPublishToReaderResponse(BaseModel):
     total_chapters: int
     total_blocks: int
     inherited_translations: int = 0
+
+
+class ChatToBookSourcesRequest(BaseModel):
+    chapter_id: int | None = Field(default=None, ge=1)
+    title: str = Field(min_length=1, max_length=500)
+    content_md: str = Field(min_length=1)
+    usage_role: SourceUsageRole = "evidence"
+    author_note: str | None = None
+    include_citations: bool = True
+    citations: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    source_ref_id: str | None = Field(default=None, max_length=255)
+
+
+class ChatToBookDraftRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    content_md: str = Field(min_length=1)
+    parent_id: int | None = Field(default=None, ge=1)
+    node_kind: ChapterNodeKind = "chapter"
+    status: ChapterStatus = "drafting"
+    citations: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class ChatToBookDraftResponse(BaseModel):
+    chapter: ChapterRead
+    sources: list[BookSourceRead] = Field(default_factory=list)
+
+
+class ResearchOutlineNode(BaseModel):
+    chapter_key: str = Field(min_length=1, max_length=128)
+    parent_key: str | None = Field(default=None, max_length=128)
+    node_kind: ChapterNodeKind = "chapter"
+    level: int = Field(default=1, ge=1, le=5)
+    title: str = Field(min_length=1, max_length=500)
+    outline_brief: str | None = None
+    beat_sheet: list[Any] = Field(default_factory=list)
+    citation_keys: list[str] = Field(default_factory=list)
+
+
+class FromResearchPreviewRequest(BaseModel):
+    search_space_id: int = Field(ge=1)
+    research_text: str = Field(min_length=1)
+    citations: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    target_book_id: int | None = Field(default=None, ge=1)
+    book_type: BookType = "nonfiction"
+
+
+class FromResearchPreviewResponse(BaseModel):
+    title: str
+    book_type: str
+    description: str = ""
+    chapters: list[ResearchOutlineNode] = Field(default_factory=list)
+
+
+class FromResearchApplyRequest(BaseModel):
+    search_space_id: int = Field(ge=1)
+    mode: Literal["create_new", "append"]
+    target_book_id: int | None = Field(default=None, ge=1)
+    title: str = Field(min_length=1, max_length=500)
+    book_type: BookType = "nonfiction"
+    description: str | None = None
+    research_text: str = ""
+    citations: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    chapters: list[ResearchOutlineNode] = Field(min_length=1)
+
+
+class FromResearchApplyResponse(BaseModel):
+    mode: Literal["create_new", "append"]
+    book_id: int
+    proposal_id: int | None = None
+    created_chapter_ids: list[int] = Field(default_factory=list)

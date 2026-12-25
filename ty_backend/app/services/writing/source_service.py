@@ -22,6 +22,7 @@ SOURCE_TYPES = frozenset(
         "zenkb_chunk",
         "reader_block",
         "reader_annotation",
+        "chat_synthesis",
         "manual_snippet",
     }
 )
@@ -73,7 +74,7 @@ def _clean_usage_role(value: Any) -> str:
 
 
 def _source_citation_key(*, source_type: str, source_ref_id: str | None) -> str | None:
-    """Prefer a caller-stable reference for document/note/reader-annotation sources."""
+    """Prefer a caller-stable reference for document/note/reader sources."""
     if source_ref_id and source_type in _REFERENCE_TYPES:
         return source_ref_id
     if source_ref_id and source_type == "reader_annotation":
@@ -81,6 +82,11 @@ def _source_citation_key(*, source_type: str, source_ref_id: str | None) -> str 
         if cleaned.startswith("ra-"):
             return cleaned
         return f"ra-{cleaned}"
+    if source_ref_id and source_type == "reader_block":
+        cleaned = source_ref_id.strip()
+        if cleaned.startswith("rd-"):
+            return cleaned
+        return f"rd-{cleaned}"
     return None
 
 
