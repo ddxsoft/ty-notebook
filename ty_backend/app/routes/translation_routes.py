@@ -350,13 +350,28 @@ async def create_translation_job(
         error_message=PENDING_RECEIPT,
     )
     session.add(job)
-    await session.commit()
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+    local = isinstance(dispatcher, LocalTaskDispatcher)
+    if local:
+        await session.flush()
+    else:
+        await session.commit()
     dispatch_kwargs = {}
     if not (payload.skip_references and payload.skip_user_edited):
         dispatch_kwargs = {
             "skip_references": payload.skip_references,
             "skip_user_edited": payload.skip_user_edited,
         }
+    if local:
+        job.error_message = None
+        await dispatcher.enqueue(session, "translate_reader_item_task", (job.id,),
+                                 dispatch_kwargs, task_id=task_id)
+        await session.commit()
+        await session.refresh(job)
+        response = TranslationJobRead.model_validate(job)
+        response.estimated_chars = work.estimated_chars
+        return response
     try:
         execution_id = await dispatcher.submit(
             "translate_reader_item_task",
@@ -425,6 +440,31 @@ async def list_translation_jobs(
             response.status = decision.state
         responses.append(response)
     return responses
+
+
+@router.post("/translate-jobs/{job_id}/retry", response_model=TranslationJobRead)
+async def retry_local_translation(
+    job_id: int,
+    confirm_duplicate_cost: bool = False,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+):
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+    await _require_translation_enabled()
+    if not isinstance(dispatcher, LocalTaskDispatcher):
+        raise HTTPException(status_code=404, detail="Not available")
+    job = await session.get(TranslationJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Translation job not found")
+    await check_permission(session, user, job.search_space_id,
+                           Permission.DOCUMENTS_UPDATE.value, _UPDATE_MESSAGE)
+    if not confirm_duplicate_cost or not await dispatcher.retry_job(
+        session, job, "translate_reader_item_task"
+    ):
+        raise HTTPException(status_code=409, detail="Verify task and confirm possible duplicate charges")
+    return TranslationJobRead.model_validate(job)
 
 
 @router.post("/translate-jobs/{job_id}/cancel", response_model=TranslationJobRead)

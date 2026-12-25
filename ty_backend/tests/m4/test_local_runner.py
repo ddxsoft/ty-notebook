@@ -98,3 +98,32 @@ async def main():
                 assert await KnowledgeBaseService(session).search_documents("bamboo reader phrase", space_id, top_k=20)
 asyncio.run(main())
 """)
+
+
+def test_local_recovery(probe):
+    probe("""
+from app.infrastructure.tasks import local_runner as runner
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+async def main():
+    d = LocalTaskDispatcher()
+    calls = []
+    async def interrupted(*args):
+        calls.append(args)
+        raise asyncio.CancelledError
+    runner.execute = interrupted
+    await d.submit("translate_reader_item_task", (41,), {"skip_user_edited": False}, task_id="lost")
+    try:
+        await runner.run_once()
+    except asyncio.CancelledError:
+        pass
+    await runner.recover()
+    assert not await runner.run_once()
+    assert len(calls) == 1 and calls[0][2]["skip_user_edited"] is False
+    assert (await d.state("lost")).state == "PENDING_RECONCILE"
+    await d.submit("translate_reader_item_task", (42,), {}, task_id="snapshot")
+    await runner.recover(restored=True)
+    assert not await runner.run_once()
+    assert (await d.state("snapshot")).state == "PENDING_RECONCILE"
+asyncio.run(main())
+""")

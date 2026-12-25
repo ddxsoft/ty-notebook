@@ -59,7 +59,101 @@ async def execute(name, args, kwargs, task_id):
         from app.services.document_reindex_handler import _reindex_document
 
         return bool(await _reindex_document(*args, **kwargs))
+    if name == "translate_reader_item_task":
+        from app.services.translation_job import run_translation
+
+        return await run_translation(*args, **kwargs, task_id=task_id)
+    if name == "writing.run_book_job":
+        from app.services.writing.job_handler import _run_book_job_with_owned_engine
+
+        return await _run_book_job_with_owned_engine(*args, **kwargs, task_id=task_id)
     raise ValueError("Unknown task name")
+
+
+async def recover(*, restored=False):
+    """Called only under the process lock. Never replay uncertain paid work."""
+    instance = runtime_task_namespace().instance_id
+    async with task_session() as session:
+        rows = (
+            await session.execute(
+                text("""
+            SELECT task_id,name,payload,state,external_pending FROM local_executions
+            WHERE instance_id=:instance AND (state IN ('running','cancelling')
+                OR (:restored AND state='queued' AND name IN
+                    ('writing.run_book_job','translate_reader_item_task','generate_content_podcast')))
+        """),
+                dict(instance=instance, restored=restored),
+            )
+        ).all()
+        for row in rows:
+            args, kwargs = json.loads(row.payload)
+            state = "pending_reconcile"
+            if row.name in ("translate_reader_item_task", "writing.run_book_job"):
+                from app.db import BookJob, TranslationJob
+
+                model = (
+                    TranslationJob
+                    if row.name == "translate_reader_item_task"
+                    else BookJob
+                )
+                job = await session.get(model, args[0])
+                if job and job.celery_task_id != row.task_id:
+                    state = "cancelled"
+                elif job and job.status in ("completed", "cancelled", "failed"):
+                    state = job.status
+                elif job and job.status == "queued" and not restored:
+                    # Both business handlers claim the row before touching the provider.
+                    state = "queued"
+                elif job:
+                    job.status = "pending_reconcile"
+                    job.error_message = (
+                        "Interrupted task. Verify provider charges before retrying."
+                    )
+            elif row.name == "process_file_upload":
+                status = await session.scalar(
+                    text(
+                        "SELECT status FROM local_import_jobs WHERE request_id=:request_id"
+                    ),
+                    kwargs,
+                )
+                if status in ("pending", "dispatched"):
+                    state = "queued"
+                elif status in (None, "cleanup_failed"):
+                    state = "completed"
+                else:
+                    state = "failed"
+            elif row.name == "parse_reader_item_task":
+                from app.db import ReaderItem
+
+                item = await session.get(ReaderItem, args[0])
+                meta = (
+                    (item.item_metadata or {}).get("_local_parse", {}) if item else {}
+                )
+                if item and item.parse_status == "ready" and not meta:
+                    state = "completed"
+                elif meta.get("request_id") != kwargs["request_id"]:
+                    state = "cancelled"
+                elif item.parse_status == "ready":
+                    state = "completed"
+                elif item.parse_status == "failed":
+                    state = "failed"
+                else:
+                    state = "queued"
+            elif row.name == "reindex_document":
+                state = "queued"
+            if row.state == "cancelling" and state == "queued":
+                state = "cancelled"
+            await session.execute(
+                text("""UPDATE local_executions SET state=:state,
+                external_pending=:pending WHERE task_id=:id AND state=:old"""),
+                dict(
+                    id=row.task_id,
+                    state=state,
+                    old=row.state,
+                    pending=state == "pending_reconcile",
+                ),
+            )
+        await session.commit()
 
 
 async def run_once() -> bool:
@@ -67,7 +161,8 @@ async def run_once() -> bool:
     async with task_session() as session:
         row = (
             await session.execute(
-                text("""UPDATE local_executions SET state='running'
+                text("""UPDATE local_executions SET state='running',
+            external_pending=name IN ('translate_reader_item_task','writing.run_book_job','generate_content_podcast')
             WHERE rowid=(SELECT rowid FROM local_executions WHERE instance_id=:instance
                 AND state='queued' ORDER BY rowid LIMIT 1) AND state='queued'
             RETURNING task_id,name,payload"""),
@@ -89,7 +184,7 @@ async def run_once() -> bool:
         await session.execute(
             text("""UPDATE local_executions SET state=CASE
             WHEN state='cancelling' THEN 'cancelled' ELSE :state END,
-            result=:result WHERE task_id=:id AND instance_id=:instance
+            external_pending=0, result=:result WHERE task_id=:id AND instance_id=:instance
             AND state IN ('running','cancelling')"""),
             dict(
                 state=state,
@@ -107,6 +202,7 @@ async def main():
 
     with instance_lock():
         await check_local(bootstrap())
+        await recover()
         while True:
             if not await run_once():
                 await asyncio.sleep(1)

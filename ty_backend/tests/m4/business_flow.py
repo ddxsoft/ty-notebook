@@ -71,9 +71,7 @@ async def exercise_business_flow(stack: dict) -> dict:
         outsider_id, other_space_id = outsider.id, other_space.id
 
     sample = Path(stack["sample_path"])
-    sample.write_text(
-        "# 共享场景\n\n青竹与松风的阅读摘录正文。\n", encoding="utf-8"
-    )
+    sample.write_text("# 共享场景\n\n青竹与松风的阅读摘录正文。\n", encoding="utf-8")
     async with db.async_session_maker() as session:
         item = db.ReaderItem(
             search_space_id=space_id,
@@ -97,14 +95,20 @@ async def exercise_business_flow(stack: dict) -> dict:
             select(db.ReaderBlock).where(db.ReaderBlock.reader_item_id == item.id)
         )
         assert chapter is not None and block is not None
-        locator = {"reader_item_id": item.id, "chapter_id": chapter.id, "block_id": block.id}
+        locator = {
+            "reader_item_id": item.id,
+            "chapter_id": chapter.id,
+            "block_id": block.id,
+        }
         progress = db.ReadingProgress(
             user_id=user_id,
             reader_item_id=item.id,
             last_chapter_id=chapter.id,
             last_block_id=block.id,
             progress_percent=37.5,
-            bookmarks=[{"id": "import-bm", "chapter_id": chapter.id, "block_id": block.id}],
+            bookmarks=[
+                {"id": "import-bm", "chapter_id": chapter.id, "block_id": block.id}
+            ],
             view_prefs={"fontSize": 18},
         )
         session.add(progress)
@@ -144,9 +148,27 @@ async def exercise_business_flow(stack: dict) -> dict:
 
     provider = Provider()
     async with db.async_session_maker() as session:
-        assert await translation_job._run_translation_job(
-            session, job_id, provider=provider, task_id="flow-translation-1"
-        )
+        if config.is_local:
+            from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+            from app.infrastructure.tasks.local_runner import run_once
+            from unittest.mock import patch
+
+            dispatcher = LocalTaskDispatcher()
+            await dispatcher.submit(
+                "translate_reader_item_task",
+                (job_id,),
+                {},
+                task_id="flow-translation-1",
+            )
+            with patch.object(
+                translation_job, "get_translation_provider", return_value=provider
+            ):
+                assert await run_once()
+            assert (await dispatcher.state("flow-translation-1")).state == "COMPLETED"
+        else:
+            assert await translation_job._run_translation_job(
+                session, job_id, provider=provider, task_id="flow-translation-1"
+            )
         saved = await upsert_block_translation(
             session,
             await session.get(db.ReaderBlock, block_id),
@@ -270,14 +292,34 @@ async def exercise_business_flow(stack: dict) -> dict:
             )
         )
         assert snapshots == 1
-        artifact = await run_book_export(
-            session,
-            book=book,
-            export_format="markdown_zip",
-            user_id=user_id,
-        )
-        assert artifact.path.is_file() and artifact.size_bytes > 0
-        with zipfile.ZipFile(artifact.path) as archive:
+        if config.is_local:
+            export = db.BookJob(
+                search_space_id=space_id,
+                book_id=book.id,
+                job_type="export_book",
+                params={"format": "markdown_zip"},
+                created_by_id=user_id,
+                celery_task_id="flow-export",
+            )
+            session.add(export)
+            await session.commit()
+            await dispatcher.submit(
+                "writing.run_book_job", (export.id,), {}, task_id="flow-export"
+            )
+            assert await run_once()
+            await session.refresh(export)
+            assert export.status == "completed", export.error_message
+            artifact_path = export_dir / export.artifact_path
+        else:
+            artifact = await run_book_export(
+                session,
+                book=book,
+                export_format="markdown_zip",
+                user_id=user_id,
+            )
+            artifact_path = artifact.path
+        assert artifact_path.is_file() and artifact_path.stat().st_size > 0
+        with zipfile.ZipFile(artifact_path) as archive:
             exported_text = "\n".join(
                 archive.read(name).decode("utf-8", "replace")
                 for name in archive.namelist()
@@ -304,7 +346,13 @@ async def exercise_business_flow(stack: dict) -> dict:
             last_chapter_id=pub_chapter.id,
             last_block_id=pub_block.id,
             progress_percent=42.0,
-            bookmarks=[{"id": "published-bm", "chapter_id": pub_chapter.id, "block_id": pub_block.id}],
+            bookmarks=[
+                {
+                    "id": "published-bm",
+                    "chapter_id": pub_chapter.id,
+                    "block_id": pub_block.id,
+                }
+            ],
             view_prefs={"fontSize": 20},
         )
         session.add(published_progress)
@@ -314,7 +362,9 @@ async def exercise_business_flow(stack: dict) -> dict:
         synced = await reader_publish_service.publish_book_to_reader(session, book)
         assert synced["created"] is False
         assert synced["reader_item_id"] == reader_id
-        refreshed_progress = await session.get(db.ReadingProgress, published_progress.id)
+        refreshed_progress = await session.get(
+            db.ReadingProgress, published_progress.id
+        )
         published_bookmark_after = copy.deepcopy(refreshed_progress.bookmarks)
         published_count = int(
             await session.scalar(
@@ -326,7 +376,11 @@ async def exercise_business_flow(stack: dict) -> dict:
                 )
             )
         )
-        exported_files = [path for path in export_dir.rglob("*") if path.is_file() and path.suffix == ".zip"]
+        exported_files = [
+            path
+            for path in export_dir.rglob("*")
+            if path.is_file() and path.suffix == ".zip"
+        ]
         assert len(exported_files) == 1
         assert published_count == 1
         from fastapi import HTTPException

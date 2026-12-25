@@ -213,9 +213,6 @@ async def create_book_job(
         error_message=PENDING_RECEIPT,
     )
     session.add(job)
-    # Persist the queued row and its execution ID before any broker I/O.
-    await session.commit()
-    await session.refresh(job)
 
     return await _dispatch_book_job(session, job, dispatcher)
 
@@ -231,12 +228,16 @@ async def retry_book_job(
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
     dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+    confirm_duplicate_cost: bool = False,
 ):
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
     book = await _load_book_with_permission(
         session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
     )
     job = await _load_job(session, book, job_id)
-    if job.status != "failed" or job.error_message != "Failed to enqueue job":
+    reconcile = isinstance(dispatcher, LocalTaskDispatcher) and job.status == "pending_reconcile"
+    if not reconcile and (job.status != "failed" or job.error_message != "Failed to enqueue job"):
         raise HTTPException(status_code=409, detail="Job is not safe to retry")
     if job.job_type == "export_book":
         await _require_writing_export_enabled()
@@ -244,6 +245,12 @@ async def retry_book_job(
         await _require_writing_ai_enabled()
     if job.chapter_id is not None:
         await _load_chapter(session, book, job.chapter_id)
+    if reconcile:
+        if not confirm_duplicate_cost or not await dispatcher.retry_job(
+            session, job, "writing.run_book_job"
+        ):
+            raise HTTPException(status_code=409, detail="Verify task and confirm possible duplicate charges")
+        return BookJobRead.model_validate(job)
     result = await session.execute(
         update(BookJob)
         .where(
@@ -264,12 +271,22 @@ async def retry_book_job(
     if result.rowcount != 1:
         await session.rollback()
         raise HTTPException(status_code=409, detail="Job already retried")
-    await session.commit()
-    await session.refresh(job)
     return await _dispatch_book_job(session, job, dispatcher)
 
 
 async def _dispatch_book_job(session, job, dispatcher):
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+    if isinstance(dispatcher, LocalTaskDispatcher):
+        await session.flush()
+        job.error_message = None
+        await dispatcher.enqueue(session, "writing.run_book_job", (job.id,), {},
+                                 task_id=job.celery_task_id)
+        await session.commit()
+        await session.refresh(job)
+        return BookJobRead.model_validate(job)
+    await session.commit()
+    await session.refresh(job)
     execution_id = job.celery_task_id
     try:
         submitted_id = await dispatcher.submit(

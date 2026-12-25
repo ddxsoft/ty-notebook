@@ -195,15 +195,15 @@ async def test_celery_worker_executes_draft_consistency_and_bible_sync_jobs(
 
     with (
         patch(
-            "app.tasks.celery_tasks.writing_tasks.run_chapter_draft",
+            "app.services.writing.job_handler.run_chapter_draft",
             new=AsyncMock(side_effect=fake_draft),
         ),
         patch(
-            "app.tasks.celery_tasks.writing_tasks.run_consistency_check",
+            "app.services.writing.job_handler.run_consistency_check",
             new=AsyncMock(side_effect=fake_consistency),
         ),
         patch(
-            "app.tasks.celery_tasks.writing_tasks.run_bible_sync",
+            "app.services.writing.job_handler.run_bible_sync",
             new=AsyncMock(side_effect=fake_bible),
         ),
     ):
@@ -284,7 +284,7 @@ async def test_cancel_job_sets_cancelled_and_stops_worker_gracefully(session_mak
 
     # A job cancelled before the worker starts is never executed.
     with patch(
-        "app.tasks.celery_tasks.writing_tasks.run_chapter_draft",
+        "app.services.writing.job_handler.run_chapter_draft",
         new=AsyncMock(),
     ) as draft:
         assert await _execute_book_job(cancelled_id, session_maker=session_maker)
@@ -308,7 +308,7 @@ async def test_cancel_job_sets_cancelled_and_stops_worker_gracefully(session_mak
         raise ChapterDraftCancelledError()
 
     with patch(
-        "app.tasks.celery_tasks.writing_tasks.run_chapter_draft",
+        "app.services.writing.job_handler.run_chapter_draft",
         new=AsyncMock(side_effect=cancelled_service),
     ):
         assert await _execute_book_job(between_id, session_maker=session_maker)

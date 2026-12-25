@@ -78,6 +78,44 @@ class LocalTaskDispatcher:
             await session.commit()
         return task_id
 
+    async def retry_job(self, session, job, name: TaskName) -> bool:
+        """Caller authorizes the job and obtains explicit confirmation first."""
+        from uuid import uuid4
+        from sqlalchemy import update
+
+        old = job.celery_task_id
+        new = str(uuid4())
+        payload = await session.scalar(
+            text("""UPDATE local_executions SET state='superseded'
+            WHERE instance_id=:instance AND task_id=:id AND name=:name
+            AND state='pending_reconcile' RETURNING payload"""),
+            dict(instance=runtime_task_namespace().instance_id, id=old, name=name),
+        )
+        if not payload:
+            return False
+        args, kwargs = json.loads(payload)
+        model = type(job)
+        if (
+            args != [job.id]
+            or not (
+                await session.execute(
+                    update(model)
+                    .where(
+                        model.id == job.id,
+                        model.celery_task_id == old,
+                        model.status == "pending_reconcile",
+                    )
+                    .values(status="queued", celery_task_id=new, error_message=None)
+                )
+            ).rowcount
+        ):
+            await session.rollback()
+            return False
+        await self.enqueue(session, name, tuple(args), kwargs, task_id=new)
+        await session.commit()
+        await session.refresh(job)
+        return True
+
     async def revoke(self, task_id: str, *, terminate: bool = False) -> None:
         async with task_session() as session:
             await session.execute(
