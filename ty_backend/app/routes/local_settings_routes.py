@@ -33,6 +33,7 @@ class Patch(BaseModel):
 class Probe(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     target: Literal["llm", "translation", "writing", "zenkb"]
+    draft_unset: list[str] = Field(default_factory=list)
     draft_values: dict[str, Any] = Field(default_factory=dict)
     draft_secrets: dict[str, Any] = Field(default_factory=dict, repr=False)
 
@@ -158,7 +159,9 @@ async def probe(request: Request):
     doc = current_document()
     try:
         draft = Probe.model_validate(await request.json())
-        store.apply_patch(doc, draft.draft_values, draft.draft_secrets)
+        store.apply_patch(
+            doc, draft.draft_values, draft.draft_secrets, draft.draft_unset
+        )
     except ValueError:
         raise invalid() from None
     fields = store.resolve_effective_settings(store.snapshot_env_baseline(), doc)

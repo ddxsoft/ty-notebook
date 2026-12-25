@@ -1,5 +1,6 @@
 def test_local_write_and_draft_probe(probe):
-    output = probe("""import httpx
+    output = probe(
+        """import httpx
 from types import SimpleNamespace
 from uuid import uuid4
 from app import db
@@ -41,6 +42,9 @@ async def main():
                     assert r.status_code==200 and r.json()["ok"]==ok and secret not in r.text,r.status_code
                     assert secret in str(route.calls.last.request.headers.raw)
                     assert not path.exists()
+            fallback=mock.get("https://main.example.org/v1/models").respond(200,json={"data":[]})
+            r=await c.post(url+"/test",json={"target":"translation","draft_values":{"LLM_BASE_URL":"https://main.example.org/v1","TRANSLATION_PROVIDER":"openai_compatible"},"draft_unset":["TRANSLATION_BASE_URL"]})
+            assert r.status_code==200 and r.json()["ok"] and fallback.called and not path.exists()
             mock.get("https://example.org/api/v1/consumer/capabilities").respond(404)
             mock.get("https://example.org/api/v1/capabilities").respond(200,json={"contract_version":"3.2"})
             r=await c.post(url+"/test",json={"target":"zenkb","draft_values":{"ZENKB_BASE_URL":"https://example.org"}})
@@ -54,5 +58,7 @@ async def main():
         assert (await c.post(url+"/test",json={"target":"llm"})).status_code==403
         assert secret not in logs.getvalue()
 asyncio.run(main())
-""")
+""",
+        TRANSLATION_BASE_URL="https://old.example.org",
+    )
     assert "draft-private-9876" not in output

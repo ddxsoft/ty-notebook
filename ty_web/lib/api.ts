@@ -6,6 +6,7 @@ export * from "./api/reader";
 export * from "./api/books";
 
 export * from "./api/tasks";
+export * from "./api/settings";
 
 export interface Capabilities {
     profile: "local" | "server" | null;
