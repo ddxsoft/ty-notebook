@@ -1,8 +1,17 @@
 # Ty Notebook
 
-Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.6.0「轻舟版」**（支持纯本地零中间件运行与双模式兼容）。
+Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.6.1「轻舟顺手版」**（支持纯本地零中间件运行、Web 配置热重载、统一任务中心与可视化数据维护）。
 
-## v0.6.0 变更说明
+## v0.6.1 变更说明
+
+v0.6.1「轻舟顺手版」在 v0.6.0 零中间件底座上，把日常高频配置、任务观测与基础维护全部收口到 Web 界面，保持零新增数据库迁移与零新增运行时依赖：
+
+- **Web 配置中心（M1，Local 可写热生效 / Server 只读裁剪）**：Local 新增受保护覆盖文件 `<DataDir>/local-settings.json`（与 `local-secret.key` 同级，密钥经 `SECRET_KEY` 派生 Fernet 加密，**不进入业务库备份**），支持三态覆盖（`values` 覆盖/回落基底、`unset` 显式置空、敏感字段加密更新/清除/置空）与 `LLM_PROVIDER` 显式切换。保存后 API 原地刷新并清理 Agent/ZenKB/Memory 缓存，独立进程 `local_runner` 在任务前按 `revision` 自动同步，无需重启；新增 `POST /api/v1/local/settings/test` 10 秒超时连通性探测。Server 模式不挂载写接口（返回 `404`），`GET /api/v1/system/settings` 对 Server 全用户及 Local 非所有者严格裁剪内网 URL 与脱敏密钥片段。
+- **统一任务中心（M2，双模式共用）**：新增 `GET /api/v1/tasks` 聚合文档导入、索引重建、阅读解析、翻译、写作与播客 6 类任务（严格按空间与域 RBAC 过滤）；Local 叠加 `local_executions` 串行队列位次与 `pending_reconcile` 摘要。顶栏新增带琥珀色提醒徽标与按需轮询的 `TaskCenterDrawer`，支持取消、二次确认付费重试以及 `POST /api/v1/tasks/{domain}/{ref_id}/dismiss` 核对放弃（释放 `local_podcast_slot` 槽位）；保留运行中付费播客取消转 `pending_reconcile` 的安全不变量。
+- **可视化维护、运维脚本与离线字体构建（M3）**：设置弹窗升级为三 Tab 控制台（工作区 / 模型与开关 / 运行与维护），新增 `GET /api/v1/system/runtime`、FTS 索引检查/重建以及 `m5` 兼容的在线安全备份/校验/删除接口（通过跨进程 `_maintenance_lock` 与 API 文件写围栏防止竞态，运行中任务返回 `409`）。新增 `deploy/local/backup.ps1` 与 `deploy/local/restore.ps1` 一键脚本（恢复绝不覆盖原目录并自动冻结未决付费任务）。移除 `ty_web/app/layout.tsx` 对 Google Fonts 的构建期外网依赖，支持断网 `npm run build`。
+- **双模式与零迁移兼容（M4）**：SQLite 维持 `0005_local_owner`，PostgreSQL 维持 `e0f1a2b3c4d5`；验收记录见 `docs/verification/2026-12-25-v0.6.1-m4.md`。
+
+### v0.6.0 变更说明（历史归档）
 
 v0.6.0「轻舟版」在 v0.5.0 双模式架构（Local / Server）基础上，实现 Local 零中间件一键启动与免手动登录：
 
@@ -179,19 +188,23 @@ uv run alembic upgrade head
 
 ## 本地启动
 
-### Local 模式（v0.6.0 轻舟版，推荐个人使用）
+### Local 模式（v0.6.1 轻舟顺手版，推荐个人使用）
 
-无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat；准备 Python 3.12（`ty_backend/.venv`）与 Node.js 并在 `ty_web/` 完成一次 `npm run build` 后：
+无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat；准备 Python 3.12（`ty_backend/.venv`）与 Node.js 并在 `ty_web/` 完成一次 `npm run build`（支持断网构建）后，建议使用 PowerShell 7（`pwsh`）运行：
 
 ```powershell
 # 一键启动（API + 本地任务执行器 + Web），就绪后自动打开浏览器
-powershell -File deploy/local/start.ps1
+pwsh -File deploy/local/start.ps1
 
 # 停止当前实例（先停 Web/API，再优雅停止执行器）
-powershell -File deploy/local/stop.ps1
+pwsh -File deploy/local/stop.ps1
+
+# 离线安全备份与恢复（恢复只写入全新目录，不覆盖原目录）
+pwsh -File deploy/local/backup.ps1
+pwsh -File deploy/local/restore.ps1 -BackupDir "<备份目录>"
 ```
 
-配置模板见 `ty_backend/.env.local.example`；旧库升级、快照备份恢复与回退（**快照后的修改不会自动合并**）说明见 `deploy/local/README.md`。
+配置模板见 `ty_backend/.env.local.example`；日常模型/密钥/开关配置与在线备份可直接通过 Web 设置面板操作。旧库升级、快照备份恢复与回退（**快照后的修改不会自动合并**）说明见 `deploy/local/README.md`。
 
 ### Server 模式（开发/多用户部署）
 
