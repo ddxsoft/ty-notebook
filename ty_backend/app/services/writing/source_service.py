@@ -263,6 +263,52 @@ async def create_source(
     return source
 
 
+async def update_source(
+    session: AsyncSession,
+    book_id: int,
+    source_id: int,
+    payload: dict[str, Any],
+) -> BookChapterSource:
+    """Update mutable metadata (title, excerpt, usage_role, author_note, chapter_id, locator)."""
+    result = await session.execute(
+        select(BookChapterSource).where(
+            BookChapterSource.id == int(source_id),
+            BookChapterSource.book_id == int(book_id),
+        )
+    )
+    source = result.scalar_one_or_none()
+    if source is None:
+        raise SourceNotFoundError(
+            f"Source {source_id} does not belong to book {book_id}"
+        )
+
+    if "title" in payload and payload["title"] is not None:
+        source.title = _clean_text(payload["title"], field="title", max_length=500)
+    if "excerpt" in payload and payload["excerpt"] is not None:
+        source.excerpt = str(payload["excerpt"])
+    if "usage_role" in payload and payload["usage_role"] is not None:
+        source.usage_role = _clean_usage_role(payload["usage_role"])
+    if "author_note" in payload:
+        source.author_note = _clean_optional_text(
+            payload["author_note"], field="author_note"
+        )
+    if "chapter_id" in payload:
+        ch_id = payload["chapter_id"]
+        if ch_id is not None:
+            ch_id = int(ch_id)
+            await _load_chapter(session, book_id, ch_id)
+        source.chapter_id = ch_id
+    if "locator" in payload:
+        loc = payload["locator"]
+        if loc is not None and not isinstance(loc, dict):
+            raise SourceValidationError("locator must be an object")
+        source.locator = loc
+
+    await session.commit()
+    await session.refresh(source)
+    return source
+
+
 async def delete_source(
     session: AsyncSession,
     book_id: int,

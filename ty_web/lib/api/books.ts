@@ -1552,3 +1552,81 @@ export async function getBookBibleTimeline(
         "加载真相库时间线失败",
     );
 }
+
+export interface BookCitationAuditResponse {
+    summary: {
+        total_citations: number;
+        unique_resolved_keys: number;
+        unresolved_count: number;
+        unused_sources_count: number;
+        missing_locator_count: number;
+    };
+    unresolved_handles: Array<{
+        key: string;
+        chapter_id: number;
+        chapter_key: string;
+        chapter_title: string;
+        line_number: number;
+        snippet: string;
+    }>;
+    unused_sources: Array<{
+        source_id: number;
+        chapter_id: number | null;
+        citation_key: string;
+        title: string;
+        source_type: string;
+        usage_role: string;
+    }>;
+    missing_locator_citations: Array<{
+        key: string;
+        source_id: number | null;
+        title: string;
+        source_type: string;
+        chapter_ids: number[];
+    }>;
+    chapter_coverage: Array<{
+        chapter_id: number;
+        chapter_title: string;
+        citation_count: number;
+        bound_source_count: number;
+        unresolved_count: number;
+        unused_source_count: number;
+    }>;
+    source_distribution: Record<string, number>;
+}
+
+export async function getBookCitationAudit(
+    bookId: number,
+    chapterId?: number | null,
+): Promise<BookCitationAuditResponse> {
+    const suffix =
+        typeof chapterId === "number" ? `?chapter_id=${chapterId}` : "";
+    return requestJson<BookCitationAuditResponse>(
+        `/books/${bookId}/citations/audit${suffix}`,
+        { cache: "no-store", headers: getAuthHeaders() },
+        "加载引用体检报告失败",
+    );
+}
+
+export async function updateBookSource(
+    bookId: number,
+    sourceId: number,
+    payload: {
+        chapter_id?: number | null;
+        title?: string;
+        excerpt?: string;
+        usage_role?: SourceUsageRole;
+        author_note?: string | null;
+        locator?: Record<string, unknown> | null;
+    },
+): Promise<BookSourceRead> {
+    return requestJson<BookSourceRead>(
+        `/books/${bookId}/sources/${sourceId}`,
+        {
+            method: "PUT",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "更新书稿素材失败",
+    );
+}

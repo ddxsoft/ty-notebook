@@ -21,6 +21,7 @@ from app.db import (
 from app.schemas.writing import (
     BibleGraphResponse,
     BibleTimelineResponse,
+    BookCitationAuditResponse,
     BookCreate,
     BookEntityCreate,
     BookEntityRead,
@@ -31,6 +32,7 @@ from app.schemas.writing import (
     BookRead,
     BookSourceCreate,
     BookSourceRead,
+    BookSourceUpdate,
     BookTemplateRead,
     BookUpdate,
     ChapterCreate,
@@ -76,6 +78,7 @@ from app.services.writing.entity_service import (
     list_merged_glossary,
     update_entity,
 )
+from app.services.writing.exporter.citation_resolver import audit_book_citations
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
 )
@@ -109,6 +112,7 @@ from app.services.writing.source_service import (
     create_source,
     delete_source,
     list_sources,
+    update_source,
 )
 from app.services.writing.templates import get_book_template, list_book_templates
 from app.users import current_active_user
@@ -1283,3 +1287,57 @@ async def get_book_bible_timeline_endpoint(
     except ValueError as exc:
         raise _validation_error(exc) from exc
     return BibleTimelineResponse.model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Real-Time Citation Audit & Source Update (v0.7.0 M3)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{book_id}/citations/audit",
+    response_model=BookCitationAuditResponse,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def audit_book_citations_endpoint(
+    book_id: int,
+    chapter_id: int | None = Query(default=None, ge=1),
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_READ, _READ_MESSAGE
+    )
+    chapters = await _load_chapters(session, book)
+    sources = await list_sources(session, int(book.id))
+    report = audit_book_citations(chapters, sources, chapter_id=chapter_id)
+    return BookCitationAuditResponse.model_validate(report)
+
+
+@router.put(
+    "/{book_id}/sources/{source_id}",
+    response_model=BookSourceRead,
+    dependencies=[Depends(_require_writing_enabled)],
+)
+async def update_book_source_endpoint(
+    book_id: int,
+    source_id: int,
+    payload: BookSourceUpdate,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+):
+    book = await _load_book_with_permission(
+        session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
+    )
+    try:
+        updated = await update_source(
+            session,
+            int(book.id),
+            source_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SourceValidationError as exc:
+        raise _validation_error(exc) from exc
+    return BookSourceRead.model_validate(updated)

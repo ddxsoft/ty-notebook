@@ -630,3 +630,21 @@ class BibleTimelineResponse(BaseModel):
     lanes: list[BibleTimelineLane] = Field(default_factory=list)
     unscheduled_count: int = 0
     unscheduled_entities: list[BibleTimelineItem] = Field(default_factory=list)
+
+
+class BookSourceUpdate(BaseModel):
+    chapter_id: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    excerpt: str | None = None
+    usage_role: SourceUsageRole | None = None
+    author_note: str | None = None
+    locator: dict[str, Any] | None = None
+
+
+class BookCitationAuditResponse(BaseModel):
+    summary: dict[str, int] = Field(default_factory=dict)
+    unresolved_handles: list[dict[str, Any]] = Field(default_factory=list)
+    unused_sources: list[dict[str, Any]] = Field(default_factory=list)
+    missing_locator_citations: list[dict[str, Any]] = Field(default_factory=list)
+    chapter_coverage: list[dict[str, Any]] = Field(default_factory=list)
+    source_distribution: dict[str, int] = Field(default_factory=dict)

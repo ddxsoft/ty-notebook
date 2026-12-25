@@ -28,6 +28,7 @@ import type {
     ProposalApplyResponse,
 } from "@/lib/api/books";
 import { BookProposalsTab } from "./book-proposals-tab";
+import { CitationAuditPanel } from "./citation-audit-panel";
 import { ConsistencyReportPanel } from "./consistency-report-panel";
 import { BookExportPanel } from "./book-export-panel";
 
@@ -64,7 +65,7 @@ export interface BookCompanionDrawerProps {
 }
 
 type CompanionTab = "companion" | "review" | "export";
-type ReviewSection = "proposals" | "consistency";
+type ReviewSection = "proposals" | "consistency" | "citations";
 
 const NONFICTION_PROMPTS = [
     "从知识库补一条论据",
@@ -539,6 +540,19 @@ export function BookCompanionDrawer({
                         >
                             一致性体检
                         </button>
+                        <button
+                            type="button"
+                            aria-pressed={reviewSection === "citations"}
+                            onClick={() => setReviewSection("citations")}
+                            className={cn(
+                                "rounded-full px-2.5 py-0.5 text-[10px] transition",
+                                reviewSection === "citations"
+                                    ? "bg-primary/10 font-semibold text-primary"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            引用体检
+                        </button>
                     </div>
                     {reviewSection === "proposals" ? (
                         <BookProposalsTab
@@ -552,6 +566,16 @@ export function BookCompanionDrawer({
                             onPendingCountChange={setPendingCount}
                             onError={setThreadError}
                         />
+                    ) : reviewSection === "citations" ? (
+                        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                            <CitationAuditPanel
+                                bookId={book.id}
+                                refreshToken={refreshToken}
+                                onJumpToChapterLine={(chId) =>
+                                    onLocateIssue?.({ chapter_id: chId })
+                                }
+                            />
+                        </div>
                     ) : (
                         <ConsistencyReportPanel
                             bookId={book.id}

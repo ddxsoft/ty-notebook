@@ -81,7 +81,7 @@ def _locator_int(locator: dict[str, Any] | None, keys: Sequence[str]) -> int | N
 
 
 def locator_text(locator: dict[str, Any] | None) -> str:
-    """Human readable ``第 N 页，第 M 行`` locator (empty when unknown)."""
+    """Human readable ``第 N 页，第 M 行`` or structured chapter title locator."""
 
     page = _locator_int(locator, _PAGE_KEYS)
     line = _locator_int(locator, _LINE_KEYS)
@@ -90,7 +90,187 @@ def locator_text(locator: dict[str, Any] | None) -> str:
         parts.append(f"第 {page} 页")
     if line is not None:
         parts.append(f"第 {line} 行")
-    return "，".join(parts)
+    if parts:
+        return "，".join(parts)
+    if isinstance(locator, dict):
+        for key in ("chapter_title", "section_title"):
+            val = locator.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+_EXEMPT_LOCATOR_TYPES = frozenset({"local_note", "chat_synthesis"})
+
+
+def _has_valid_locator(source_type: str, locator: dict[str, Any] | None) -> bool:
+    if (source_type or "").strip().lower() in _EXEMPT_LOCATOR_TYPES:
+        return True
+    if not isinstance(locator, dict) or not locator:
+        return False
+    if _locator_int(locator, _PAGE_KEYS) is not None:
+        return True
+    if _locator_int(locator, _LINE_KEYS) is not None:
+        return True
+    for key in ("chapter_title", "section_title"):
+        val = locator.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    blk = locator.get("block_id")
+    if isinstance(blk, int) and not isinstance(blk, bool) and blk > 0:
+        return True
+    return False
+
+
+def audit_book_citations(
+    chapters: Sequence[BookChapter],
+    sources: Sequence[BookChapterSource],
+    *,
+    chapter_id: int | None = None,
+) -> dict[str, Any]:
+    """Single-source-of-truth citation and evidence coverage audit for writing studio."""
+    scoped_chapters = [
+        ch
+        for ch in chapters
+        if chapter_id is None or int(ch.id) == int(chapter_id)
+    ]
+    scoped_sources = [
+        src
+        for src in sources
+        if chapter_id is None
+        or src.chapter_id is None
+        or int(src.chapter_id) == int(chapter_id)
+    ]
+
+    # Build lookup index matching export resolution priority
+    source_by_key: dict[str, BookChapterSource] = {}
+    for src in sources:
+        if src.citation_key:
+            source_by_key.setdefault(str(src.citation_key), src)
+
+    json_by_key: dict[str, dict[str, Any]] = {}
+    for ch in chapters:
+        for k, v in _raw_entry_map(ch).items():
+            json_by_key.setdefault(k, v)
+
+    unresolved_handles: list[dict[str, Any]] = []
+    used_keys: set[str] = set()
+    used_key_chapters: dict[str, set[int]] = {}
+    chapter_coverage: list[dict[str, Any]] = []
+    total_citations = 0
+
+    for ch in scoped_chapters:
+        text = ch.content_md or ""
+        lines = text.splitlines()
+        ch_citation_count = 0
+        ch_unresolved_count = 0
+        ch_used_keys: set[str] = set()
+        for line_idx, line in enumerate(lines, start=1):
+            for match in CITATION_HANDLE_RE.finditer(line):
+                key = match.group(1)
+                total_citations += 1
+                ch_citation_count += 1
+                if key in source_by_key or key in json_by_key:
+                    used_keys.add(key)
+                    ch_used_keys.add(key)
+                    used_key_chapters.setdefault(key, set()).add(int(ch.id))
+                else:
+                    ch_unresolved_count += 1
+                    unresolved_handles.append(
+                        {
+                            "key": key,
+                            "chapter_id": int(ch.id),
+                            "chapter_key": str(ch.chapter_key),
+                            "chapter_title": str(ch.title),
+                            "line_number": line_idx,
+                            "snippet": line.strip()[:160],
+                        }
+                    )
+
+        ch_bound = [
+            src
+            for src in sources
+            if src.chapter_id is not None and int(src.chapter_id) == int(ch.id)
+        ]
+        ch_unused = [
+            src
+            for src in ch_bound
+            if not src.citation_key or str(src.citation_key) not in ch_used_keys
+        ]
+        chapter_coverage.append(
+            {
+                "chapter_id": int(ch.id),
+                "chapter_title": str(ch.title),
+                "citation_count": ch_citation_count,
+                "bound_source_count": len(ch_bound),
+                "unresolved_count": ch_unresolved_count,
+                "unused_source_count": len(ch_unused),
+            }
+        )
+
+    unused_sources: list[dict[str, Any]] = []
+    source_distribution: dict[str, int] = {}
+    for src in scoped_sources:
+        stype = str(src.source_type or "manual_snippet")
+        source_distribution[stype] = source_distribution.get(stype, 0) + 1
+        if not src.citation_key or str(src.citation_key) not in used_keys:
+            unused_sources.append(
+                {
+                    "source_id": int(src.id),
+                    "chapter_id": int(src.chapter_id)
+                    if src.chapter_id is not None
+                    else None,
+                    "citation_key": str(src.citation_key or ""),
+                    "title": str(src.title),
+                    "source_type": stype,
+                    "usage_role": str(src.usage_role),
+                }
+            )
+
+    missing_locator_citations: list[dict[str, Any]] = []
+    for key in sorted(used_keys):
+        src = source_by_key.get(key)
+        if src is not None:
+            stype = str(src.source_type or "manual_snippet")
+            loc = src.locator if isinstance(src.locator, dict) else None
+            if not _has_valid_locator(stype, loc):
+                missing_locator_citations.append(
+                    {
+                        "key": key,
+                        "source_id": int(src.id),
+                        "title": str(src.title),
+                        "source_type": stype,
+                        "chapter_ids": sorted(used_key_chapters.get(key, set())),
+                    }
+                )
+        else:
+            raw = json_by_key.get(key, {})
+            parsed = _source_from_json(key, raw)
+            if not _has_valid_locator(parsed.source_type, parsed.locator):
+                missing_locator_citations.append(
+                    {
+                        "key": key,
+                        "source_id": None,
+                        "title": parsed.title,
+                        "source_type": parsed.source_type,
+                        "chapter_ids": sorted(used_key_chapters.get(key, set())),
+                    }
+                )
+
+    return {
+        "summary": {
+            "total_citations": total_citations,
+            "unique_resolved_keys": len(used_keys),
+            "unresolved_count": len(unresolved_handles),
+            "unused_sources_count": len(unused_sources),
+            "missing_locator_count": len(missing_locator_citations),
+        },
+        "unresolved_handles": unresolved_handles,
+        "unused_sources": unused_sources,
+        "missing_locator_citations": missing_locator_citations,
+        "chapter_coverage": chapter_coverage,
+        "source_distribution": source_distribution,
+    }
 
 
 def _raw_entry_map(chapter: BookChapter) -> dict[str, dict[str, Any]]:
