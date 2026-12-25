@@ -118,6 +118,8 @@ async def main():
         app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(is_active=True)
         assert (await c.get("/api/v1/system/capabilities")).json() == {
             "profile":"server","features":{"team_management":True,"semantic_search":True,"task_center":True,"settings_editable":False,"maintenance_actions":False},"version":app.version}
+        assert (await c.put("/api/v1/local/settings",json={})).status_code==404
+        assert (await c.post("/api/v1/local/settings/test",json={})).status_code==404
         view = await c.get("/api/v1/system/settings")
         assert view.status_code==200 and not view.json()["editable"]
         assert all(k not in view.text for k in ("BASE_URL","DEEPL_API_URL","ZENKB_COLLECTION_IDS","masked"))

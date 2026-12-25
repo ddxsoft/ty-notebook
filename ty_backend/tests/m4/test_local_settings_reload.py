@@ -1,7 +1,8 @@
 def test_reload_and_runner(probe):
     probe(
         """
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch
+import subprocess, sys
 import os
 from app.config import config
 from app.infrastructure import local_settings as s
@@ -28,7 +29,13 @@ async def main():
             await llm.get_agent_llm()
             assert ctor.call_args.kwargs["api_key"]=="changed"
             assert os.environ["ANTHROPIC_API_KEY"]=="old"
-        save(LLM_MODEL="next",LONG_TERM_MEMORY_ENABLED=False)
+        # Simulate the API publishing a new revision while the runner stays alive.
+        subprocess.run([sys.executable, "-s", "-c", '''
+from app.config import config
+from app.infrastructure import local_settings as s
+s.write_local_settings_patch(s.settings_file_path(), config.SECRET_KEY,
+    values={"LLM_MODEL":"next","LONG_TERM_MEMORY_ENABLED":False})
+'''], check=True, timeout=60)
         async def handler():
             assert config.LLM_MODEL==config.LLM_SUMMARY_MODEL=="next"
             return True
