@@ -1,6 +1,8 @@
-# Local 一键启停与维护说明（v0.7.0 研著贯通版）
+# Local 一键启停与维护说明（v0.8.0 桌面发行版 / CLI 模式）
 
-v0.7.0 Local 模式仅需本机 Python 与 Node.js 运行时，**无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat**。所有监听端口仅绑定回环地址（`127.0.0.1`），未配置大模型仍可阅读、记批注与写作。日常模型/API Key/功能开关、任务管理与基础维护均可直接在 Web 界面完成。
+> 如需面向非技术用户的免环境安装包与系统托盘体验，请参阅 [desktop/README.md](../../desktop/README.md)。
+
+v0.8.0 Local CLI 模式仅需本机 Python 与 Node.js 运行时，**无需 Docker、PostgreSQL、Redis、Celery Worker 或 Beat**。所有监听端口仅绑定回环地址（`127.0.0.1`），未配置大模型仍可阅读、记批注与写作。日常模型/API Key/功能开关、任务管理与基础维护均可直接在 Web 界面完成。
 
 ## 1. 前置准备
 

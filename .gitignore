@@ -18,6 +18,10 @@ deploy/server/data/
 .pytest_cache/
 __pycache__/
 
+# Desktop build artifacts
+desktop/dist/
+desktop/launcher/target/
+
 # Local logs and OS noise
 *.log
 .DS_Store

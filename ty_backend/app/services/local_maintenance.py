@@ -1,6 +1,7 @@
 """Coordinate the Local runner, in-flight API file writes and maintenance."""
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -174,6 +175,7 @@ def resolve_safe_backup_dir(backups_root, name):
 def _summary(folder, manifest):
     name = folder.name
     data_dir = str(folder.parent.parent).replace("'", "''")
+    desktop_mode = os.getenv("TY_DESKTOP_MODE", "").strip() == "1"
     return {
         "name": name,
         "created_at": manifest["created_at"],
@@ -182,6 +184,11 @@ def _summary(folder, manifest):
         "schema_version": manifest["schema_version"],
         "pending_tasks": manifest.get("pending_tasks", {}),
         "restore_command": f".\\deploy\\local\\restore.ps1 -DataDir '{data_dir}' -BackupDir '{data_dir}\\backups\\{name}'",
+        "desktop_restore_hint": (
+            "可在桌面托盘菜单点击「从备份恢复…」，并选择此备份目录完成一键恢复。"
+            if desktop_mode
+            else None
+        ),
     }
 
 

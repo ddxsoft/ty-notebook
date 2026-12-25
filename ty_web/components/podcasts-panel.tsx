@@ -11,8 +11,14 @@ import {
     Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useCapabilities } from "@/components/capabilities"
 import { cn } from "@/lib/utils"
 import { podcastRowRecovery } from "@/lib/task-recovery"
+import {
+    getSystemRuntime,
+    installLocalFfmpeg,
+    type OptionalCapabilities,
+} from "@/lib/api/settings"
 import {
     deletePodcast,
     fetchPodcastAudioBlob,
@@ -32,6 +38,7 @@ function sanitizeFilename(title: string): string {
 }
 
 export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
+    const capabilities = useCapabilities()
     const [task, setTask] = React.useState<PodcastTask | null>(null)
     const requestId = React.useRef(0)
     const [podcasts, setPodcasts] = React.useState<Podcast[]>([])
@@ -39,6 +46,44 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
     const [loading, setLoading] = React.useState(true)
     const [error, setError] = React.useState<string | null>(null)
     const [deletingId, setDeletingId] = React.useState<number | null>(null)
+    const [optionalCaps, setOptionalCaps] = React.useState<OptionalCapabilities | null>(null)
+    const [installingFfmpeg, setInstallingFfmpeg] = React.useState(false)
+    const [ffmpegError, setFfmpegError] = React.useState<string | null>(null)
+
+    React.useEffect(() => {
+        if (capabilities.profile !== "local") {
+            setOptionalCaps(null)
+            return
+        }
+        let cancelled = false
+        void getSystemRuntime()
+            .then((runtime) => {
+                if (!cancelled) {
+                    setOptionalCaps(runtime.optional_capabilities ?? null)
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setOptionalCaps(null)
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [capabilities.profile])
+
+    const handleInstallFfmpeg = async () => {
+        if (installingFfmpeg) return
+        setInstallingFfmpeg(true)
+        setFfmpegError(null)
+        try {
+            await installLocalFfmpeg()
+            const runtime = await getSystemRuntime()
+            setOptionalCaps(runtime.optional_capabilities ?? null)
+        } catch (err) {
+            setFfmpegError(err instanceof Error ? err.message : "下载 FFmpeg 失败，请稍后重试。")
+        } finally {
+            setInstallingFfmpeg(false)
+        }
+    }
 
     const [audioObjectUrl, setAudioObjectUrl] = React.useState<string | null>(null)
     const [audioLoading, setAudioLoading] = React.useState(false)
@@ -232,9 +277,10 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                 tempUrl = URL.createObjectURL(blob)
                 downloadUrl = tempUrl
             }
+            const ext = podcast.file_location?.toLowerCase().endsWith(".wav") ? ".wav" : ".mp3"
             const anchor = document.createElement("a")
             anchor.href = downloadUrl
-            anchor.download = `${sanitizeFilename(podcast.title)}.mp3`
+            anchor.download = `${sanitizeFilename(podcast.title)}${ext}`
             anchor.rel = "noopener noreferrer"
             document.body.appendChild(anchor)
             anchor.click()
@@ -276,6 +322,47 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                     刷新
                 </Button>
             </div>
+
+            {optionalCaps && !optionalCaps.tts.ready && (
+                <div
+                    role="status"
+                    className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-5 text-amber-900 dark:text-amber-200"
+                >
+                    当前未配置云端语音合成，请在「设置 → 模型与开关 → 语音与播客」配置{" "}
+                    <code className="rounded bg-background/70 px-1 py-0.5 font-mono">openai/tts-1</code>{" "}
+                    与 API Key 后即可生成播客。
+                </div>
+            )}
+
+            {optionalCaps && optionalCaps.tts.ready && !optionalCaps.ffmpeg.available && (
+                <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-xs text-muted-foreground"
+                >
+                    <div>
+                        <p className="text-foreground">
+                            当前未安装 FFmpeg，云端 TTS 播客将直接无损输出 WAV 音频。
+                        </p>
+                        {ffmpegError && (
+                            <p role="alert" className="mt-1 text-destructive">
+                                {ffmpegError}
+                            </p>
+                        )}
+                    </div>
+                    {capabilities.features.maintenance_actions && (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={installingFfmpeg}
+                            onClick={() => void handleInstallFfmpeg()}
+                            className="h-7 rounded-full text-xs"
+                        >
+                            {installingFfmpeg ? "正在下载 FFmpeg…" : "下载 FFmpeg（开启 MP3 压缩）"}
+                        </Button>
+                    )}
+                </div>
+            )}
 
             {task?.status === "pending_reconcile" && (
                 <div role="status" className="rounded-lg border p-3 text-sm">

@@ -920,6 +920,14 @@ async def process_attachment(
 
     except HTTPException:
         raise
+    except ModuleNotFoundError as exc:
+        with contextlib.suppress(Exception):
+            os.unlink(temp_path)
+        missing = exc.name or "optional ML dependency"
+        raise HTTPException(
+            status_code=503,
+            detail=f"当前轻量桌面环境未安装该功能所需的可选扩展（{missing}），请改用内置解析器或云端服务。",
+        ) from exc
     except Exception as e:
         # Clean up temp file on error
         with contextlib.suppress(Exception):

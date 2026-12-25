@@ -1,8 +1,6 @@
 import logging
 from typing import Any, Optional
 
-from rerankers import Document as RerankerDocument
-
 
 class RerankerService:
     """
@@ -39,6 +37,8 @@ class RerankerService:
             return documents
 
         try:
+            from rerankers import Document as RerankerDocument
+
             # Create Document objects for the rerankers library
             reranker_docs = []
             for i, doc in enumerate(documents):

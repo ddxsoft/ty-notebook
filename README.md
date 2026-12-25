@@ -1,8 +1,14 @@
 # Ty Notebook
 
-Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前候选版本：**v0.7.0「研著贯通版」**（打通阅读高亮批注、DeepAgent 跨书研究、Chat → Book、双模真相库可视化、实时引用体检与离线出版模板完整闭环）。
+Taiyi Notebook 是一个基于 FastAPI、Next.js 与 DeepAgents/LangGraph 的个人知识库问答与研究工作台。当前版本：**v0.8.0「桌面发行版」**（提供跨平台纯 Rust 无窗口桌面启动器 + 系统托盘、轻量核心桌面安装包/便携包、云端 OpenAI 兼容 TTS + 无 FFmpeg WAV 无损拼接与按需 FFmpeg 管理、系统 Edge/Chrome 离线 PDF 导出，同时保持 Local CLI 与 Server PG16/Redis/Celery 双模完全同源）。
 
-## v0.7.0 变更说明
+## v0.8.0 变更说明
+
+- **轻量核心桌面分发（M1–M4）**：将 ~2.3 GB 重型本地 ML 与 Server 专属依赖拆入 `[project.optional-dependencies]`（`server`、`ml`、`docx`、`all`），推出纯 Rust 无窗口桌面启动器与系统托盘（`desktop/launcher`，Windows Release 仅 ~0.8 MB 零黑窗），内置单实例复用、Win32 Job Object 防孤儿进程、安装/便携（`portable.flag`）彻底隔离、旧库先备份校验后升级以及托盘「从备份恢复…」。桌面使用与打包说明见 [desktop/README.md](desktop/README.md)。
+- **离线 PDF 浏览器复用与云端 TTS / 按需 FFmpeg**：离线 PDF 导出自动复用系统 Edge/Chrome/Chromium；播客支持 OpenAI 兼容云端 TTS（加密保存 `TTS_API_KEY`），无 FFmpeg 时自动无损拼接 WAV，可在 Web「设置 → 运行与维护」或播客页一键下载/移除托管 FFmpeg。
+- **双模同源零迁移**：SQLite 保持 `0006_reader_annotations`，PostgreSQL 保持 `f1a2b3c4d5e6`，Local 桌面版、Local CLI 脚本与 Server 模式共用同一代码库与 `0.8.0` 版本号。验收记录见 `docs/verification/2026-12-25-v0.8.0-m4.md`。
+
+### v0.7.0 变更说明（历史归档）
 
 v0.7.0「研著贯通版」在 v0.6.1 轻舟顺手版基础上，原生兼顾非虚构/学术/技术与长篇小说双模创作，仅新增 1 次双端同步可逆迁移、零新增运行时依赖，Local 与 Server 100% 同步受益：
 

@@ -14,7 +14,9 @@ import {
     SlidersHorizontal,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useCapabilities } from "@/components/capabilities";
 import { cn } from "@/lib/utils";
+import { getSystemRuntime } from "@/lib/api/settings";
 import {
     createBookJob,
     downloadBookExport,
@@ -360,7 +362,31 @@ export function BookExportPanel({
     const [createSnapshot, setCreateSnapshot] = React.useState(false);
     const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
+    const capabilities = useCapabilities();
+    const [pdfBrowserAvailable, setPdfBrowserAvailable] = React.useState<boolean | null>(null);
     const [jobs, setJobs] = React.useState<BookJobRead[]>([]);
+
+    React.useEffect(() => {
+        if (capabilities.profile !== "local") {
+            setPdfBrowserAvailable(null);
+            return;
+        }
+        let cancelled = false;
+        void getSystemRuntime()
+            .then((runtime) => {
+                if (!cancelled) {
+                    setPdfBrowserAvailable(
+                        runtime.optional_capabilities?.pdf_export?.available ?? null,
+                    );
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setPdfBrowserAvailable(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [capabilities.profile]);
     const [jobsError, setJobsError] = React.useState<string | null>(null);
     const [starting, setStarting] = React.useState(false);
     const [downloadingId, setDownloadingId] = React.useState<number | null>(
@@ -840,6 +866,10 @@ export function BookExportPanel({
                 {!available.has("pdf") ? (
                     <p className="text-[10px] text-muted-foreground">
                         后端未安装 Playwright，PDF 导出不可用。
+                    </p>
+                ) : pdfBrowserAvailable === false ? (
+                    <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-800 dark:text-amber-200">
+                        未检测到系统 Edge/Chrome，导出 PDF 可能失败，建议安装 Edge / Chrome 或改选 EPUB / DOCX。
                     </p>
                 ) : null}
 

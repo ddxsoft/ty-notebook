@@ -1,0 +1,68 @@
+name: Desktop Release Bundles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ty_web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux tray build libraries
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+
+      - name: Run Rust launcher tests
+        run: cargo test --manifest-path desktop/launcher/Cargo.toml
+
+      - name: Install Web dependencies
+        working-directory: ty_web
+        run: npm ci --no-audit --no-fund
+
+      - name: Build desktop bundle
+        run: python desktop/scripts/build_desktop.py --platform ${{ matrix.platform }} --output-dir desktop/dist
+
+      - name: Run desktop build gate unit tests
+        working-directory: ty_backend
+        run: uv run --locked pytest tests/m4/test_desktop_build_checks.py -v
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taiyi-notebook-${{ matrix.platform }}
+          path: |
+            desktop/dist/*.zip
+            desktop/dist/*.exe
+            desktop/dist/*.dmg
+            desktop/dist/*.tar.gz
+            desktop/dist/SHA256SUMS.txt
+          if-no-files-found: error

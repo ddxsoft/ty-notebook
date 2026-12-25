@@ -241,9 +241,11 @@ async def stream_podcast(
 
         # FileResponse natively supports HTTP Range requests (206 Partial Content),
         # Content-Length, Accept-Ranges: bytes, and ETag/Last-Modified.
+        suffix = Path(file_path).suffix.lower()
+        media_type = "audio/wav" if suffix == ".wav" else "audio/mpeg"
         return FileResponse(
             path=file_path,
-            media_type="audio/mpeg",
+            media_type=media_type,
             filename=Path(file_path).name,
             content_disposition_type="inline",
         )

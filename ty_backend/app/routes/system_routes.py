@@ -29,6 +29,7 @@ _PUBLIC_FIELDS = frozenset(
         "ZENKB_ENABLED",
         "ZENKB_ALLOW_DEGRADED",
         "TTS_SERVICE",
+        "TTS_BASE_URL",
         "STT_SERVICE",
     ]
 )
@@ -119,9 +120,12 @@ async def runtime(
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
 ):
+    import os
+
     result = {
         "profile": "local" if config.is_local else "server",
         "version": request.app.version,
+        "desktop_mode": os.getenv("TY_DESKTOP_MODE", "").strip() == "1",
         "search_mode": "hybrid_pgvector",
         "features": {
             k: getattr(config, k) for k in _PUBLIC_FIELDS if k.endswith("_ENABLED")
@@ -133,10 +137,15 @@ async def runtime(
         from app.bootstrap import current_settings
         from app.infrastructure.database.local_search import search_status
         from app.services.local_maintenance import runtime_details
+        from app.services.local_tools import collect_optional_capabilities
 
         status = await search_status(session)
         result["search_mode"] = "fts" if status.mode == "fts" else "degraded"
         if await is_bound_local_owner(session, user):
-            result.update(await asyncio.to_thread(runtime_details, current_settings()))
+            settings = current_settings()
+            result.update(await asyncio.to_thread(runtime_details, settings))
             result["fts_index"] = {"mode": status.mode, "reason": status.reason}
+            result["optional_capabilities"] = await asyncio.to_thread(
+                collect_optional_capabilities, settings
+            )
     return result

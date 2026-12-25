@@ -19,9 +19,17 @@ export type SettingsPatch = {
     secrets: Record<string, string | {action: "clear" | "unset"}>
     unset: string[]
 }
+export type OptionalCapabilities = {
+    pdf_export: { available: boolean; provider?: string | null }
+    docx_export: { available: boolean }
+    ffmpeg: { available: boolean; source: "data_dir" | "system" | "static_ffmpeg" | "none"; managed: boolean }
+    tts: { service?: string | null; mode: "cloud" | "local_kokoro" | "unconfigured"; ready: boolean; output_format: "mp3" | "wav" }
+    local_ml: { available: boolean }
+}
 export type RuntimeView = {
     profile: "local" | "server"
     version: string
+    desktop_mode?: boolean
     search_mode: string
     features: Record<string, boolean>
     instance_id?: string
@@ -29,11 +37,12 @@ export type RuntimeView = {
     runner?: {alive: boolean; status: "idle" | "busy" | "offline"; current_task?: {name:string} }
     storage?: {data_dir:string; database_bytes:number; checkpoint_bytes:number; files_bytes:number; exports_bytes:number; backups_bytes:number; backup_count:number}
     fts_index?: {mode:string; reason?:string}
+    optional_capabilities?: OptionalCapabilities
 }
 export type IndexReport = { mode:string; total:number; pending_repairs:number; reason?:string }
 export type Backup = {
     name:string; created_at:string; total_bytes:number; file_count:number; schema_version:string
-    pending_tasks:Record<string,number>; restore_command:string
+    pending_tasks:Record<string,number>; restore_command:string; desktop_restore_hint?:string | null
 }
 
 async function request<T>(path:string, method="GET", body?:unknown):Promise<T> {
@@ -46,6 +55,14 @@ async function request<T>(path:string, method="GET", body?:unknown):Promise<T> {
         if (response.status === 409) throw new Error("有任务或维护操作正在进行，请稍后重试。")
         if (response.status === 422) throw new Error("请检查配置格式、地址和数值范围。")
         if (response.status === 403) throw new Error("此操作仅限本地所有者。")
+        if (response.status === 400) {
+            try {
+                const err = await response.json()
+                if (typeof err?.detail === "string" && err.detail.trim()) throw new Error(err.detail)
+            } catch (parsed) {
+                if (parsed instanceof Error && parsed.message) throw parsed
+            }
+        }
         throw new Error("请求失败，请检查服务状态后重试。")
     }
     return response.json()
@@ -66,3 +83,11 @@ export const listLocalBackups = () => request<{backups:Backup[]}>(backups)
 export const createLocalBackup = () => request<Backup>(backups,"POST")
 export const verifyLocalBackup = (name:string) => request<{ok:boolean;detail:string}>(backups+"/"+encodeURIComponent(name)+"/verify","POST")
 export const deleteLocalBackup = (name:string) => request<{deleted:boolean}>(backups+"/"+encodeURIComponent(name),"DELETE")
+export const installLocalFfmpeg = (payload?: { download_url?: string; expected_sha256?: string }) =>
+    request<{available:boolean; source:string; path?:string; version?:string}>(
+        maintenance + "/tools/ffmpeg/install",
+        "POST",
+        payload && Object.keys(payload).length > 0 ? payload : undefined,
+    )
+export const removeLocalFfmpeg = () =>
+    request<{removed:boolean}>(maintenance + "/tools/ffmpeg", "DELETE")

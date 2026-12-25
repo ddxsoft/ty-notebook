@@ -12,6 +12,9 @@ import base64
 import html
 import os
 import re
+import shutil
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +322,124 @@ async def _guard_route(route: Any) -> None:
     await route.continue_()
 
 
+@dataclass(frozen=True, slots=True)
+class PdfBrowserTarget:
+    """Resolved Chromium-compatible browser executable for offline PDF export."""
+
+    provider: str
+    executable_path: str | None
+
+
+def _system_browser_candidates(
+    platform_name: str | None = None,
+) -> list[tuple[str, str]]:
+    """Return ordered (provider, path) candidates for system Edge/Chrome/Chromium."""
+    plat = platform_name or sys.platform
+    candidates: list[tuple[str, str]] = []
+
+    if plat == "win32":
+        prog_x86 = os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+        prog = os.getenv("PROGRAMFILES", r"C:\Program Files")
+        local_app = os.getenv("LOCALAPPDATA", "")
+        raw_paths: list[tuple[str, str]] = [
+            ("edge", str(Path(prog_x86) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
+            ("edge", str(Path(prog) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
+            ("chrome", str(Path(prog) / "Google" / "Chrome" / "Application" / "chrome.exe")),
+            ("chrome", str(Path(prog_x86) / "Google" / "Chrome" / "Application" / "chrome.exe")),
+        ]
+        if local_app:
+            raw_paths.extend(
+                [
+                    ("edge", str(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
+                    ("chrome", str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe")),
+                ]
+            )
+        for provider, exe in raw_paths:
+            candidates.append((provider, exe))
+        for provider, binary in (("edge", "msedge"), ("chrome", "chrome")):
+            found = shutil.which(binary)
+            if found:
+                candidates.append((provider, found))
+    elif plat == "darwin":
+        candidates.extend(
+            [
+                ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                ("edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                ("chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            ]
+        )
+    else:
+        for provider, binary in (
+            ("chrome", "google-chrome"),
+            ("chrome", "google-chrome-stable"),
+            ("edge", "microsoft-edge"),
+            ("edge", "microsoft-edge-stable"),
+            ("chromium", "chromium"),
+            ("chromium", "chromium-browser"),
+        ):
+            found = shutil.which(binary)
+            if found:
+                candidates.append((provider, found))
+
+    return candidates
+
+
+def _playwright_bundled_executable() -> str | None:
+    """Return Playwright's installed Chromium binary if present on disk."""
+    try:
+        from playwright._impl._driver import compute_driver_executable  # noqa: F401
+    except Exception:
+        return None
+    cache_roots: list[Path] = []
+    custom_root = os.getenv("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if custom_root and custom_root != "0":
+        cache_roots.append(Path(custom_root))
+    else:
+        if sys.platform == "win32":
+            local_app = os.getenv("LOCALAPPDATA", "")
+            if local_app:
+                cache_roots.append(Path(local_app) / "ms-playwright")
+        elif sys.platform == "darwin":
+            cache_roots.append(Path.home() / "Library" / "Caches" / "ms-playwright")
+        else:
+            cache_roots.append(Path.home() / ".cache" / "ms-playwright")
+
+    exe_patterns = (
+        ("chromium-*", "chrome-win/chrome.exe"),
+        ("chromium-*", "chrome-win64/chrome.exe"),
+        ("chromium_headless_shell-*", "chrome-win/headless_shell.exe"),
+        ("chromium-*", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
+        ("chromium-*", "chrome-linux/chrome"),
+    )
+    for root in cache_roots:
+        if not root.is_dir():
+            continue
+        for dir_glob, rel_exe in exe_patterns:
+            for match_dir in sorted(root.glob(dir_glob), reverse=True):
+                candidate = match_dir / rel_exe
+                if candidate.is_file():
+                    return str(candidate)
+    return None
+
+
+def resolve_pdf_browser_target() -> PdfBrowserTarget | None:
+    """Resolve an available Chromium/Edge browser for offline PDF export."""
+    for env_name in ("TY_PDF_BROWSER_PATH", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
+        explicit = os.getenv(env_name, "").strip()
+        if explicit and Path(explicit).is_file():
+            return PdfBrowserTarget(provider="env", executable_path=explicit)
+
+    for provider, exe_path in _system_browser_candidates():
+        if exe_path and Path(exe_path).is_file():
+            return PdfBrowserTarget(provider=provider, executable_path=exe_path)
+
+    bundled = _playwright_bundled_executable()
+    if bundled and Path(bundled).is_file():
+        return PdfBrowserTarget(provider="playwright", executable_path=bundled)
+
+    return None
+
+
 async def export_pdf(
     book: CompiledBook,
     output_path: str | Path,
@@ -327,6 +448,12 @@ async def export_pdf(
     katex_css_inline: str | None = None,
 ) -> Path:
     """Render ``book`` to ``output_path`` with a single short-lived Chromium."""
+    browser_target = resolve_pdf_browser_target()
+    if browser_target is None:
+        raise RuntimeError(
+            "未检测到可用的 Edge / Chrome 浏览器，暂无法导出 PDF。请安装 Edge 或 Chrome，或选择导出 EPUB / DOCX / Markdown。"
+        )
+
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     export_options = options or book.options
@@ -336,7 +463,10 @@ async def export_pdf(
     browser: Any = None
     context: Any = None
     try:
-        browser = await playwright.chromium.launch()
+        launch_kwargs: dict[str, Any] = {}
+        if browser_target.executable_path:
+            launch_kwargs["executable_path"] = browser_target.executable_path
+        browser = await playwright.chromium.launch(**launch_kwargs)
         context = await browser.new_context()
         page = await context.new_page()
         await page.route("**/*", _guard_route)
@@ -360,8 +490,10 @@ async def export_pdf(
 
 
 __all__ = [
+    "PdfBrowserTarget",
     "build_print_html",
     "export_pdf",
     "resolve_katex_css",
     "resolve_katex_js",
+    "resolve_pdf_browser_target",
 ]

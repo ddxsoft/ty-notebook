@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
-
-import redis
+from typing import TYPE_CHECKING, Any
 
 from app.infrastructure.tasks import namespace as task_namespace
+
+if TYPE_CHECKING:
+    import redis
 
 PODCAST_ACTIVE_TTL_SECONDS = 1800
 PODCAST_TASK_TTL_SECONDS = 86400
@@ -41,6 +42,8 @@ def _client(
 ) -> redis.Redis:
     if client is not None:
         return client
+    import redis
+
     resolved = namespace or task_namespace.runtime_task_namespace()
     return redis.Redis.from_url(
         resolved.broker_url,

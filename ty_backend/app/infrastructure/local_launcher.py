@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +27,10 @@ from app.bootstrap import bootstrap
 from app.infrastructure.database.local import (
     LocalDatabaseError,
     check_local,
+    head_revision,
     init_local,
+    known_revisions,
+    upgrade_local,
 )
 from app.infrastructure.database.settings import DatabaseSettings, DatabaseSettingsError
 from app.infrastructure.tasks.namespace import (
@@ -220,6 +227,233 @@ def _pending_summary(settings: DatabaseSettings) -> dict[str, Any]:
     }
 
 
+def _inspect(
+    settings: DatabaseSettings, *, data_dir: Path | None = None
+) -> dict[str, Any]:
+    db_path = settings.database_path.resolve()
+    checkpoint_path = settings.checkpoint_path.resolve()
+    target_head = head_revision()
+
+    def _result(
+        state: str,
+        *,
+        current_revision: str | None = None,
+        pending_tasks: dict[str, int] | None = None,
+        reason_code: str | None = None,
+        message: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "state": state,
+            "current_revision": current_revision,
+            "head_revision": target_head,
+            "pending_tasks": pending_tasks or {},
+            "reason_code": reason_code,
+            "message": message,
+        }
+
+    if data_dir is not None and data_dir.resolve() != db_path.parent:
+        return _result(
+            "blocked",
+            reason_code="path_mismatch",
+            message="配置冲突：DATABASE_URL 所在目录与 --data-dir 不一致。",
+        )
+
+    db_exists = db_path.is_file()
+    cp_exists = checkpoint_path.is_file()
+    if not db_exists and not cp_exists:
+        if _is_clean_for_init(db_path.parent):
+            return _result(
+                "empty_clean",
+                message="目标目录干净，可直接初始化新数据库。",
+            )
+        return _result(
+            "blocked",
+            reason_code="dirty_dir",
+            message="目标数据目录非空且缺少有效 Local 数据库，禁止默建空库。",
+        )
+
+    if db_exists != cp_exists:
+        return _result(
+            "blocked",
+            reason_code="missing_pair",
+            message="配套文件缺失：业务库与检查点文件必须成对存在。",
+        )
+
+    try:
+        with closing(sqlite3.connect(checkpoint_path.as_uri() + "?mode=ro", uri=True)) as cp_conn:
+            cp_conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchall()
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "local_alembic_version" not in tables:
+                return _result(
+                    "blocked",
+                    reason_code="invalid_db",
+                    message="业务库缺少版本表，无法识别为有效的 Local 数据库。",
+                )
+            row = conn.execute(
+                "SELECT version_num FROM local_alembic_version LIMIT 1"
+            ).fetchone()
+            current_rev = str(row[0]) if row and row[0] else None
+    except sqlite3.Error as exc:
+        return _result(
+            "blocked",
+            reason_code="invalid_db",
+            message=f"无法读取本地数据库文件：{exc}",
+        )
+
+    if not current_rev:
+        return _result(
+            "blocked",
+            reason_code="invalid_db",
+            message="业务库版本记录为空，拒绝自动升级。",
+        )
+
+    pending_info = _pending_summary(settings)
+    pending_map = pending_info["pending"]
+
+    if current_rev == target_head:
+        return _result(
+            "ready",
+            current_revision=current_rev,
+            pending_tasks=pending_map,
+            message="数据库版本与当前应用一致。",
+        )
+
+    if current_rev in known_revisions():
+        return _result(
+            "needs_upgrade",
+            current_revision=current_rev,
+            pending_tasks=pending_map,
+            reason_code="needs_upgrade",
+            message=f"数据库处于旧版本 {current_rev}，可自动备份后安全升级至 {target_head}。",
+        )
+
+    return _result(
+        "blocked",
+        current_revision=current_rev,
+        pending_tasks=pending_map,
+        reason_code="unknown_revision",
+        message=f"无法识别的数据库版本 {current_rev}，请检查应用版本是否过旧。",
+    )
+
+
+async def _safe_upgrade(
+    settings: DatabaseSettings, *, data_dir: Path | None = None
+) -> dict[str, Any]:
+    from scripts import m5_transfer as m5
+
+    inspected = _inspect(settings, data_dir=data_dir)
+    if inspected["state"] != "needs_upgrade":
+        raise LocalDatabaseError(
+            f"当前目录状态为 {inspected['state']}（{inspected.get('message') or '无需或无法升级'}），已中止安全升级。"
+        )
+
+    from_rev = str(inspected["current_revision"])
+    to_rev = str(inspected["head_revision"])
+    db_root = settings.database_path.resolve().parent
+    backups_root = db_root / "backups"
+    backups_root.mkdir(parents=True, exist_ok=True)
+
+    prefix = f"pre-upgrade-{from_rev}-to-{to_rev}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    backup_dir = backups_root / prefix
+    seq = 1
+    while backup_dir.exists() or backup_dir.is_symlink():
+        seq += 1
+        backup_dir = backups_root / f"{prefix}-{seq}"
+
+    temp_backup = Path(tempfile.mkdtemp(prefix=".tmp-pre-upgrade-", dir=backups_root))
+    try:
+        layout = m5.target_layout(db_root)
+        try:
+            m5.write_backup_snapshot(layout, temp_backup)
+            m5.verify_backup_snapshot(temp_backup)
+        except (m5.M5Error, sqlite3.Error, OSError) as exc:
+            raise LocalDatabaseError(
+                f"升级前自动备份或校验失败，已中止且未修改原库：{exc}"
+            ) from exc
+        temp_backup.rename(backup_dir)
+    finally:
+        if temp_backup.exists():
+            with contextlib.suppress(OSError):
+                shutil.rmtree(temp_backup)
+
+    upgrade_pair_tmp = Path(
+        tempfile.mkdtemp(prefix=".tmp-upgrade-pair-", dir=backups_root)
+    )
+    try:
+        await upgrade_local(settings, backup_dir=upgrade_pair_tmp)
+    finally:
+        if upgrade_pair_tmp.exists():
+            with contextlib.suppress(OSError):
+                shutil.rmtree(upgrade_pair_tmp)
+    after = _inspect(settings, data_dir=data_dir)
+    if after["state"] != "ready" or after["current_revision"] != to_rev:
+        raise LocalDatabaseError(
+            f"升级后版本核验未通过（当前：{after['current_revision']}，期望：{to_rev}）。"
+        )
+
+    return {
+        "status": "ok",
+        "from_revision": from_rev,
+        "to_revision": to_rev,
+        "backup_dir": str(backup_dir),
+        "pending_tasks": after["pending_tasks"],
+    }
+
+
+def _active_task(
+    settings: DatabaseSettings, *, data_dir: Path | None = None
+) -> dict[str, Any]:
+    db_path = settings.database_path.resolve()
+    if data_dir is not None and data_dir.resolve() != db_path.parent:
+        raise LocalDatabaseError("配置冲突：DATABASE_URL 所在目录与 --data-dir 不一致")
+    if not db_path.is_file():
+        return {
+            "status": "ok",
+            "has_active_task": False,
+            "task_id": None,
+            "task_name": None,
+        }
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_executions'"
+        ).fetchone()
+        if not exists:
+            return {
+                "status": "ok",
+                "has_active_task": False,
+                "task_id": None,
+                "task_name": None,
+            }
+        row = conn.execute(
+            """
+            SELECT task_id, name FROM local_executions
+            WHERE instance_id=(SELECT instance_id FROM local_instance LIMIT 1)
+              AND state IN ('running', 'cancelling')
+            LIMIT 1
+            """
+        ).fetchone()
+    if not row:
+        return {
+            "status": "ok",
+            "has_active_task": False,
+            "task_id": None,
+            "task_name": None,
+        }
+    return {
+        "status": "ok",
+        "has_active_task": True,
+        "task_id": str(row[0]),
+        "task_name": str(row[1]),
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.infrastructure.local_launcher",
@@ -230,6 +464,15 @@ def build_parser() -> argparse.ArgumentParser:
     prep = sub.add_parser("prepare", help="校验 Local 目录、版本与所有者状态")
     prep.add_argument("--data-dir", type=Path, default=None)
     prep.add_argument("--allow-init", action="store_true")
+
+    inspect_cmd = sub.add_parser("inspect", help="纯只读探测 Local 数据目录与版本状态")
+    inspect_cmd.add_argument("--data-dir", type=Path, default=None)
+
+    upgrade_cmd = sub.add_parser("safe-upgrade", help="自动备份校验后执行受锁安全升级")
+    upgrade_cmd.add_argument("--data-dir", type=Path, default=None)
+
+    active_cmd = sub.add_parser("active-task", help="只读查询当前是否存在运行中任务")
+    active_cmd.add_argument("--data-dir", type=Path, default=None)
 
     ticket = sub.add_parser("issue-ticket", help="签发一次性启动票据")
     ticket.add_argument("--ttl", type=int, default=60)
@@ -259,6 +502,18 @@ def main(argv: list[str] | None = None) -> int:
                     allow_init=bool(args.allow_init),
                 )
             )
+            _emit_json(result)
+            return 0
+        if args.command == "inspect":
+            result = _inspect(settings, data_dir=args.data_dir)
+            _emit_json(result)
+            return 0
+        if args.command == "safe-upgrade":
+            result = asyncio.run(_safe_upgrade(settings, data_dir=args.data_dir))
+            _emit_json(result)
+            return 0
+        if args.command == "active-task":
+            result = _active_task(settings, data_dir=args.data_dir)
             _emit_json(result)
             return 0
         if args.command == "issue-ticket":

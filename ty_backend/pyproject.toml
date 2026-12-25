@@ -1,35 +1,20 @@
 [project]
 name = "ty-new-backend"
-version = "0.7.0"
+version = "0.8.0"
 description = "Taiyi Backend"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.13.0",
-    "asyncpg>=0.30.0",
     "beautifulsoup4>=4.12.0",
-    "docling>=2.15.0",
     "ebooklib>=0.18",
     "fastapi>=0.115.8",
-    "kokoro>=0.9.4",
-    "misaki[zh]>=0.9.4",
-    "llama-cloud-services>=0.6.25",
     "markdownify>=0.14.1",
-    "numpy>=1.24.0",
-    "pgvector>=0.3.6",
     "playwright>=1.50.0",
     "pypdf>=5.1.0",
-    "python-ffmpeg>=2.0.12",
-    "rerankers[flashrank]>=0.7.1",
-    "soundfile>=0.13.1",
-    "static-ffmpeg>=2.13",
-    "unstructured[pdf]>=0.16.25",
+    "python-docx>=1.1.0",
     "uvicorn[standard]>=0.34.0",
-    "faster-whisper>=1.1.0",
-    "celery[redis]>=5.5.3",
-    "redis>=5.2.1",
     "langchain-community>=0.3.31",
-    "langchain-unstructured>=1.0.0",
     "langchain-anthropic>=0.1.23",
     "langchain-openai>=0.2.0",
     "langgraph>=1.0.5",
@@ -38,16 +23,38 @@ dependencies = [
     "trafilatura>=2.0.0",
     "fastapi-users[oauth,sqlalchemy]>=15.0.3",
     "chonkie>=1.5.0",
-    "langgraph-checkpoint-postgres>=3.0.2",
-    "psycopg[binary,pool]>=3.3.2",
     "aiosqlite>=0.20",
     "langgraph-checkpoint-sqlite==3.2.0",
 ]
 
 [project.optional-dependencies]
-# Optional Word export; the exporter degrades to a clear 503-style error when
-# this extra is not installed.
+# Server mode dependencies (PostgreSQL + pgvector + Celery/Redis).
+server = [
+    "asyncpg>=0.30.0",
+    "pgvector>=0.3.6",
+    "psycopg[binary,pool]>=3.3.2",
+    "langgraph-checkpoint-postgres>=3.0.2",
+    "celery[redis]>=5.5.3",
+    "redis>=5.2.1",
+]
+# Heavy local ML / document ETL / local TTS & STT / bundled FFmpeg dependencies.
+ml = [
+    "docling>=2.15.0",
+    "kokoro>=0.9.4",
+    "misaki[zh]>=0.9.4",
+    "faster-whisper>=1.1.0",
+    "unstructured[pdf]>=0.16.25",
+    "langchain-unstructured>=1.0.0",
+    "llama-cloud-services>=0.6.25",
+    "rerankers[flashrank]>=0.7.1",
+    "soundfile>=0.13.1",
+    "numpy>=1.24.0",
+    "python-ffmpeg>=2.0.12",
+    "static-ffmpeg>=2.13",
+]
+# Compatibility alias: python-docx is now included in core dependencies.
 docx = ["python-docx>=1.1.0"]
+all = ["ty-new-backend[server,ml]"]
 
 [dependency-groups]
 dev = [

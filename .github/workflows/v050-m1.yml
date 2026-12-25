@@ -30,7 +30,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
       - name: Install locked dependencies
-        run: uv sync --locked --group dev
+        run: uv sync --locked --extra server --extra ml --group dev
       - name: Run local database tests
         shell: pwsh
         run: |
@@ -76,7 +76,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
       - name: Install locked dependencies
-        run: uv sync --locked --group dev
+        run: uv sync --locked --extra server --extra ml --group dev
       - name: Provision one-shot roles and databases
         run: |
           set -euo pipefail
@@ -169,7 +169,7 @@ jobs:
       - name: Install temporary Redis server
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - name: Install locked backend dependencies
-        run: uv sync --locked --group dev
+        run: uv sync --locked --extra server --extra ml --group dev
       - name: Run M4 real Redis and SQLite checks
         run: |
           uv run --locked pytest -q \
@@ -202,7 +202,7 @@ jobs:
       - name: Install temporary Redis server
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - name: Install locked backend dependencies
-        run: uv sync --locked --group dev
+        run: uv sync --locked --extra server --extra ml --group dev
       - name: Install locked Web dependencies
         working-directory: ty_web
         run: npm ci --no-audit --no-fund
@@ -237,7 +237,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
       - name: Install locked backend dependencies
-        run: uv sync --locked --group dev
+        run: uv sync --locked --extra server --extra ml --group dev
       - name: Enable pgvector in the disposable service database
         env:
           PGPASSWORD: postgres

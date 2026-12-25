@@ -10,7 +10,7 @@ from app.infrastructure.database.search_index import (
     rebuild_local_index,
 )
 from app.routes.system_routes import require_local_owner
-from app.services import local_maintenance as maintenance
+from app.services import local_maintenance as maintenance, local_tools
 
 router = APIRouter(
     prefix="/local/maintenance", dependencies=[Depends(require_local_owner)]
@@ -20,6 +20,12 @@ router = APIRouter(
 class IndexRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     space_id: PositiveInt | None = None
+
+
+class FfmpegInstallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    download_url: str | None = None
+    expected_sha256: str | None = None
 
 
 def _index(space_id, rebuild):
@@ -68,3 +74,35 @@ async def verify(name: str):
 @router.delete("/backups/{name}")
 async def delete(name: str):
     return await _run(maintenance.delete_backup, current_settings(), name)
+
+
+@router.post("/tools/ffmpeg/install")
+async def install_ffmpeg(body: FfmpegInstallRequest | None = None):
+    req = body or FfmpegInstallRequest()
+    try:
+        return await asyncio.to_thread(
+            local_tools.install_managed_ffmpeg,
+            current_settings(),
+            download_url=req.download_url,
+            expected_sha256=req.expected_sha256,
+        )
+    except maintenance.MaintenanceBusyError as exc:
+        raise HTTPException(409, str(exc) or "FFmpeg 正在安装中，请稍后重试。") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except OSError as exc:
+        raise HTTPException(400, f"FFmpeg 安装失败：{exc}") from None
+
+
+@router.delete("/tools/ffmpeg")
+async def remove_ffmpeg():
+    try:
+        return await asyncio.to_thread(
+            local_tools.remove_managed_ffmpeg, current_settings()
+        )
+    except maintenance.MaintenanceBusyError as exc:
+        raise HTTPException(409, str(exc) or "FFmpeg 正在操作中，请稍后重试。") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except OSError as exc:
+        raise HTTPException(400, f"卸载 FFmpeg 失败：{exc}") from None

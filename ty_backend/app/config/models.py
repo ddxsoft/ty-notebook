@@ -118,7 +118,12 @@ def build_chunkers(embedding_model: Any | None = None) -> tuple[Any, Any]:
 def build_reranker(config: Any) -> Any:
     if not getattr(config, "RERANKERS_ENABLED", False):
         return None
-    from rerankers import Reranker
+    try:
+        from rerankers import Reranker
+    except ImportError as exc:
+        raise RuntimeError(
+            "当前轻量桌面环境未安装本地重排扩展（rerankers），请关闭 RERANKERS_ENABLED 或安装 [ml] 扩展。"
+        ) from exc
 
     return Reranker(
         model_name=config.RERANKERS_MODEL_NAME,

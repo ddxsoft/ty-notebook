@@ -6,12 +6,10 @@ import asyncio
 import logging
 import os
 from contextlib import AsyncExitStack
+from typing import Any
 
 from langgraph.store.base import BaseStore
-from langgraph.store.postgres.aio import AsyncPostgresStore
 from langgraph.store.sqlite.aio import AsyncSqliteStore
-from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
 
 from app.agents.new_chat.checkpointer import (
     checkpoint_connection,
@@ -22,7 +20,7 @@ from app.config import config
 logger = logging.getLogger(__name__)
 
 _local_stack = AsyncExitStack()
-_store_pool: AsyncConnectionPool | None = None
+_store_pool: Any = None
 _store: BaseStore | None = None
 _store_initialized: bool = False
 _init_lock = asyncio.Lock()
@@ -58,6 +56,10 @@ async def get_memory_store() -> BaseStore | None:
                 _store = store
                 _store_initialized = True
                 return store
+
+        from langgraph.store.postgres.aio import AsyncPostgresStore
+        from psycopg.rows import dict_row
+        from psycopg_pool import AsyncConnectionPool
 
         opened_pool_here = False
         try:

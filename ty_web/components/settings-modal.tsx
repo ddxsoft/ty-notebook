@@ -10,7 +10,8 @@ import { THEME_OPTIONS, type AppTheme } from "@/lib/theme"
 import {
     getSystemSettings, getSystemRuntime, testLocalSettings, updateLocalSettings,
     checkLocalIndex, rebuildLocalIndex, listLocalBackups, createLocalBackup,
-    verifyLocalBackup, deleteLocalBackup, type SettingsView, type SettingsPatch,
+    verifyLocalBackup, deleteLocalBackup, installLocalFfmpeg, removeLocalFfmpeg,
+    type SettingsView, type SettingsPatch,
     type SettingValue, type RuntimeView, type IndexReport, type Backup,
 } from "@/lib/api/settings"
 import {
@@ -24,6 +25,7 @@ import {
 interface Props {
     open: boolean
     onClose: () => void
+    initialTab?: "工作区" | "模型与开关" | "运行与维护"
     searchSpaces: SearchSpace[]
     activeSpaceId: number | null
     onSelectSpace: (id:number) => void
@@ -36,9 +38,9 @@ export function WorkspaceSettingsModal(props:Props) {
     return props.open ? <SettingsContent {...props} /> : null
 }
 
-function SettingsContent({ open:settingsOpen, onClose, searchSpaces, activeSpaceId, onSelectSpace, onCreateSpace, activeTheme, onSelectTheme }:Props) {
-    const [tab, setTab] = React.useState("工作区")
-    const [visited, setVisited] = React.useState(false)
+function SettingsContent({ open:settingsOpen, onClose, initialTab, searchSpaces, activeSpaceId, onSelectSpace, onCreateSpace, activeTheme, onSelectTheme }:Props) {
+    const [tab, setTab] = React.useState<string>(initialTab ?? "工作区")
+    const [visited, setVisited] = React.useState(initialTab === "模型与开关")
     const {features} = useCapabilities()
     const [translationStatus, setTranslationStatus] =
         React.useState<TranslationStatusResponse | null>(null)
@@ -379,7 +381,11 @@ const labels: Record<string,string> = {
     DEEPAGENT_SUBAGENT_ENABLED:"启用子助手", SKILLS_ENABLED:"技能", LONG_TERM_MEMORY_ENABLED:"长期记忆",
     ZENKB_ENABLED:"启用 ZenKB", ZENKB_BASE_URL:"ZenKB 地址", ZENKB_API_TOKEN:"ZenKB 令牌",
     ZENKB_COLLECTION_IDS:"集合 ID（逗号分隔）", ZENKB_SEARCH_DEADLINE_MS:"检索时限 (ms)", ZENKB_ALLOW_DEGRADED:"允许降级",
-    TTS_SERVICE:"语音合成服务", STT_SERVICE:"语音转写服务",
+    TTS_SERVICE:"语音合成服务", TTS_BASE_URL:"语音合成服务地址", TTS_API_KEY:"语音合成密钥", STT_SERVICE:"语音转写服务",
+}
+const placeholders: Record<string,string> = {
+    TTS_SERVICE:"openai/tts-1",
+    TTS_BASE_URL:"https://api.openai.com/v1",
 }
 const providers: Record<string,string[]> = {
     LLM_PROVIDER:["auto","openai_compatible","anthropic"],
@@ -478,7 +484,7 @@ function Models({editable}:{editable:boolean}) {
                         </select> :
                         <input className={input} id={key} autoComplete={secret?"new-password":"off"} spellCheck={false}
                             type={secret?"password":numeric?"number":"text"} step={numeric?"any":undefined}
-                            placeholder={mode==="unset"?"已置空":mode==="clear"?"回退环境配置":field.masked??"未设置"}
+                            placeholder={mode==="unset"?"已置空":mode==="clear"?"回退环境配置":field.masked??placeholders[key]??"未设置"}
                             value={mode==="clear"||mode==="unset"?"":display(value)}
                             onChange={e=>change(key,numeric && e.target.value!==""?Number(e.target.value):e.target.value)}/>}
                         <select aria-label={key+" 处理方式"} value={mode} className={input+" text-xs"}
@@ -513,6 +519,8 @@ function Runtime({allowed,space}:{allowed:boolean;space:number|null}) {
     const [message,setMessage]=React.useState("")
     const [error,setError]=React.useState("")
     const [all,setAll]=React.useState(false)
+    const [showMirror,setShowMirror]=React.useState(false)
+    const [mirrorUrl,setMirrorUrl]=React.useState("")
     React.useEffect(()=>{
         let live=true
         async function load() {
@@ -547,6 +555,7 @@ function Runtime({allowed,space}:{allowed:boolean;space:number|null}) {
     }
     const storage=info?.storage
     const runner=info?.runner
+    const caps=info?.optional_capabilities
     const manage=allowed && info?.profile==="local"
     return <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-sm">
         {(error||message||busy) && <p role={error?"alert":"status"} className="sticky top-0 z-10 rounded-lg border bg-background p-3 shadow-sm">{busy?"正在处理，请稍候…":error||message}</p>}
@@ -562,6 +571,71 @@ function Runtime({allowed,space}:{allowed:boolean;space:number|null}) {
                 {Object.entries({"业务库":storage.database_bytes,"检查点":storage.checkpoint_bytes,"附件":storage.files_bytes,"导出":storage.exports_bytes,"备份":storage.backups_bytes}).map(([k,v])=>
                     <div className="rounded-xl bg-muted/60 p-3" key={k}><p className="text-xs text-muted-foreground">{k}</p><strong>{bytes(v)}</strong></div>)}
             </div>}
+        </section>}
+        {caps && <section className={card}>
+            <h3 className="font-semibold">本机可选能力与工具</h3>
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+                <div className="rounded-xl bg-muted/60 p-3">
+                    <p className="text-muted-foreground">离线 PDF 导出</p>
+                    <p className="mt-0.5 font-medium">{caps.pdf_export.available ? `已就绪（${caps.pdf_export.provider ?? "系统浏览器"}）` : "未检测到 Edge / Chrome"}</p>
+                </div>
+                <div className="rounded-xl bg-muted/60 p-3">
+                    <p className="text-muted-foreground">DOCX 导出</p>
+                    <p className="mt-0.5 font-medium">{caps.docx_export.available ? "已就绪" : "未安装"}</p>
+                </div>
+                <div className="rounded-xl bg-muted/60 p-3">
+                    <p className="text-muted-foreground">播客语音合成（TTS）</p>
+                    <p className="mt-0.5 font-medium">{caps.tts.ready ? `已就绪 · 输出 ${caps.tts.output_format.toUpperCase()}` : "未配置云端 TTS"}</p>
+                </div>
+                <div className="rounded-xl bg-muted/60 p-3">
+                    <p className="text-muted-foreground">本地重型 ML 扩展</p>
+                    <p className="mt-0.5 font-medium">{caps.local_ml.available ? "已安装" : "轻量核心模式（未安装）"}</p>
+                </div>
+            </div>
+            <div className="space-y-2 border-t pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p className="font-medium">FFmpeg 音频工具</p>
+                        <p className="text-xs text-muted-foreground">
+                            {caps.ffmpeg.available
+                                ? (caps.ffmpeg.source === "data_dir" ? "已安装（数据目录托管，播客自动压缩 MP3）" : "已检测到系统 FFmpeg（播客自动压缩 MP3）")
+                                : "未安装（云端 TTS 播客仍可直接无损输出 WAV）"}
+                        </p>
+                    </div>
+                    {manage && (
+                        caps.ffmpeg.source === "data_dir" ? (
+                            <button className={action+" text-destructive"} disabled={busy} onClick={()=>{
+                                if(window.confirm("移除数据目录中的托管 FFmpeg？移除后播客将回退为 WAV 输出。")) void run(async()=>{
+                                    await removeLocalFfmpeg()
+                                    setInfo(await getSystemRuntime())
+                                    return "已移除托管 FFmpeg"
+                                })
+                            }}>移除托管 FFmpeg</button>
+                        ) : !caps.ffmpeg.available ? (
+                            <div className="flex items-center gap-2">
+                                <button type="button" className={action} disabled={busy} onClick={()=>setShowMirror(v=>!v)}>自定义镜像地址</button>
+                                <button type="button" className={action} disabled={busy} onClick={()=>void run(async()=>{
+                                    const trimmed=mirrorUrl.trim()
+                                    await installLocalFfmpeg(trimmed ? {download_url:trimmed} : undefined)
+                                    setInfo(await getSystemRuntime())
+                                    setMirrorUrl("")
+                                    setShowMirror(false)
+                                    return "FFmpeg 已下载并校验就绪"
+                                })}>一键下载 FFmpeg</button>
+                            </div>
+                        ) : null
+                    )}
+                </div>
+                {manage && !caps.ffmpeg.available && showMirror && (
+                    <input
+                        aria-label="FFmpeg 自定义下载地址"
+                        className={input}
+                        placeholder="可选：输入 https:// 镜像地址（留空使用官方默认源）"
+                        value={mirrorUrl}
+                        onChange={e=>setMirrorUrl(e.target.value)}
+                    />
+                )}
+            </div>
         </section>}
         {manage && <fieldset disabled={busy} className="space-y-4">
             <section className={card}>
@@ -585,14 +659,25 @@ function Runtime({allowed,space}:{allowed:boolean;space:number|null}) {
                         return "已创建并校验备份"
                     })}>创建备份</Button>
                 </div>
-                <p className="text-xs leading-5 text-muted-foreground">备份不包含本地密钥和模型配置。恢复前请停止实例，在项目根目录执行复制的命令。恢复会创建新目录，快照后的修改不会自动合并。</p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                    {info?.desktop_mode
+                        ? "备份不包含本地密钥和模型配置。如需恢复，请在系统托盘菜单选择「从备份恢复…」并指向目标备份目录。"
+                        : "备份不包含本地密钥和模型配置。恢复前请停止实例，在项目根目录执行复制的命令。恢复会创建新目录，快照后的修改不会自动合并。"}
+                </p>
                 {backups.map(b=><div className="space-y-2 border-t pt-3" key={b.name}>
                     <p className="break-all font-medium">{b.name} · {bytes(b.total_bytes)}</p>
                     <p className="text-xs text-muted-foreground">{b.created_at && new Date(b.created_at).toLocaleString()} · {b.file_count} 个文件 · {b.schema_version}
                         {Object.values(b.pending_tasks).some(n=>n>0)?" · 含未决任务":""}</p>
+                    {info?.desktop_mode && (
+                        <p className="text-xs text-muted-foreground">
+                            {b.desktop_restore_hint ?? "可在桌面托盘菜单点击「从备份恢复…」，并选择此备份目录完成一键恢复。"}
+                        </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
                         <button className={action} onClick={()=>run(async()=> (await verifyLocalBackup(b.name)).detail)}>校验</button>
-                        <button className={action} onClick={()=>run(async()=>{await navigator.clipboard.writeText(b.restore_command);return "已复制恢复命令"})}>复制恢复命令</button>
+                        {!info?.desktop_mode && (
+                            <button className={action} onClick={()=>run(async()=>{await navigator.clipboard.writeText(b.restore_command);return "已复制恢复命令"})}>复制恢复命令</button>
+                        )}
                         <button className={action+" ml-auto text-destructive"} onClick={()=>{
                             if(window.confirm("永久删除备份 "+b.name+"？此操作无法撤销。")) void run(async()=>{
                                 await deleteLocalBackup(b.name)

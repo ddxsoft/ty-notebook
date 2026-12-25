@@ -38,19 +38,32 @@ def is_ffmpeg_installed():
 
 
 def ensure_ffmpeg() -> None:
-    """首次需要 FFmpeg 时探测并按需回退到 static_ffmpeg。"""
+    """首次需要 FFmpeg 时探测 <DataDir>/tools/ffmpeg、系统 PATH，最后按需回退到 static_ffmpeg。"""
     global _ffmpeg_ready
     if _ffmpeg_ready:
         return
     if not is_ffmpeg_installed():
-        import static_ffmpeg
+        from app.services.local_tools import resolve_ffmpeg_binary
+
+        resolved, _source = resolve_ffmpeg_binary()
+        if resolved:
+            bin_dir = str(Path(resolved).parent)
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+            _ffmpeg_ready = True
+            return
+        try:
+            import static_ffmpeg
+        except ImportError as exc:
+            raise ValueError(
+                "当前未检测到 FFmpeg，请在「设置 → 运行与维护」一键下载或安装系统 FFmpeg 后重试。"
+            ) from exc
 
         # ffmpeg installed on first call to add_paths(), threadsafe.
         static_ffmpeg.add_paths()
         # check if ffmpeg is installed again
         if not is_ffmpeg_installed():
             raise ValueError(
-                "FFmpeg is not installed on the system. Please install it to use the Taiyi Podcaster."
+                "当前未检测到 FFmpeg，请在「设置 → 运行与维护」一键下载或安装系统 FFmpeg 后重试。"
             )
     _ffmpeg_ready = True
 
@@ -141,6 +154,8 @@ class Config:
 
     # TTS Configuration
     TTS_SERVICE = os.getenv("TTS_SERVICE")
+    TTS_BASE_URL = os.getenv("TTS_BASE_URL", "").strip()
+    TTS_API_KEY = os.getenv("TTS_API_KEY", "").strip()
 
     # STT Configuration
     STT_SERVICE = os.getenv("STT_SERVICE")

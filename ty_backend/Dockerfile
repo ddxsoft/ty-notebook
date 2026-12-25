@@ -38,7 +38,7 @@ RUN if [ "$(uname -m)" = "x86_64" ]; then \
 
 # Install python dependencies
 RUN pip install --no-cache-dir uv && \
-    uv pip install --system --no-cache-dir -e .
+    uv pip install --system --no-cache-dir -e ".[server,ml]"
 
 # Set SSL environment variables dynamically
 RUN CERTIFI_PATH=$(python -c "import certifi; print(certifi.where())") && \

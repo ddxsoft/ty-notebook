@@ -23,12 +23,13 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import psycopg
-from psycopg.rows import dict_row
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
+
+if TYPE_CHECKING:
+    import psycopg
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 DB_NAME = "ty-notebook.db"
@@ -141,6 +142,9 @@ def _source_dsn(url: str) -> str:
 @contextmanager
 def source_snapshot(url: str) -> Iterator[psycopg.Connection]:
     """在同一 REPEATABLE READ 只读事务中读取源库。"""
+    import psycopg
+    from psycopg.rows import dict_row
+
     connection = psycopg.connect(
         _source_dsn(url),
         autocommit=True,
