@@ -213,3 +213,19 @@ class LocalTaskDispatcher:
             json.loads(row.result) if row.result else None,
             "Local task failed" if row.state == "failed" else None,
         )
+
+
+async def dismiss_pending_reconcile(
+    session, *, task_id: str, expected_name: TaskName
+) -> bool:
+    """Release the delivery slot in the caller's business transaction."""
+    result = await session.execute(
+        text("""UPDATE local_executions SET state='cancelled',external_pending=0
+        WHERE instance_id=:instance AND task_id=:task AND name=:name AND state='pending_reconcile'"""),
+        {
+            "instance": runtime_task_namespace().instance_id,
+            "task": task_id,
+            "name": expected_name,
+        },
+    )
+    return result.rowcount == 1
