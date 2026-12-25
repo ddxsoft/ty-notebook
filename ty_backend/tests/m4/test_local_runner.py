@@ -30,7 +30,7 @@ asyncio.run(main())
 """)
 
 
-def test_local_import(probe):
+def test_local_import_reader_reindex(probe):
     probe(r"""
 import httpx
 from sqlalchemy import text
@@ -59,6 +59,8 @@ async def main():
             async with db.async_session_maker() as session:
                 local_id = str(await session.scalar(text("SELECT instance_id FROM local_instance")))
 
+            from app.config import config
+            config.READER_ASYNC_PARSE_THRESHOLD_BYTES = 1
             original = "# Reader Source\n\nOriginal bamboo reader phrase.\n".encode()
             uploaded = await client.post(
                 "/api/v1/reader/import/file",
@@ -68,7 +70,7 @@ async def main():
             )
             assert uploaded.status_code == 200, uploaded.text
             item_id = uploaded.json()["item_id"]
-            assert uploaded.json()["parse_status"] == "ready"
+            assert uploaded.json()["parse_status"] == "parsing"
             with instance_lock():
                 try:
                     with instance_lock():
@@ -76,7 +78,17 @@ async def main():
                 except BlockingIOError:
                     pass
                 assert await run_once()
+                assert await run_once()
                 assert not await run_once()
+                async with db.async_session_maker() as session:
+                    assert await session.scalar(text("SELECT parse_status FROM reader_items")) == "ready"
+                    doc_id = await session.scalar(text("SELECT id FROM documents"))
+                    from app.services.local_document_write import current_generation
+                    generation = await current_generation(session, doc_id)
+                await d.submit("reindex_document", (doc_id, user_id),
+                    dict(instance_id=local_id, expected_generation=generation), task_id="index")
+                assert await run_once()
+                assert (await d.state("index")).state == "COMPLETED"
                 await d.submit("writing.run_book_job", (99,), {}, task_id="cancel")
                 await d.revoke("cancel")
                 assert not await run_once()

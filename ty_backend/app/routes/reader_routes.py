@@ -1393,14 +1393,22 @@ async def import_reader_file(
                     **(existing.item_metadata or {}),
                     "_local_parse": state,
                 }
-                await session.commit()
+                from functools import partial
+                from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+                local_queue = isinstance(dispatcher, LocalTaskDispatcher)
+                if not local_queue:
+                    await session.commit()
                 try:
-                    await dispatcher.submit(
+                    submit = partial(dispatcher.enqueue, session) if local_queue else dispatcher.submit
+                    await submit(
                         "parse_reader_item_task",
                         (existing.id, relative_path, format_value),
                         {"instance_id": local_id, "request_id": request_id},
                         task_id=str(uuid4()),
                     )
+                    if local_queue:
+                        await session.commit()
                 except Exception as exc:
                     logger.warning(
                         "Unable to enqueue Reader parse for item %s (%s)",

@@ -51,6 +51,14 @@ async def execute(name, args, kwargs, task_id):
                 {"id": kwargs["request_id"]},
             )
         return status in (None, "cleanup_failed")
+    if name == "parse_reader_item_task":
+        from app.services.reader_handler import _parse_reader_item_async
+
+        return await _parse_reader_item_async(*args, **kwargs)
+    if name == "reindex_document":
+        from app.services.document_reindex_handler import _reindex_document
+
+        return bool(await _reindex_document(*args, **kwargs))
     raise ValueError("Unknown task name")
 
 
