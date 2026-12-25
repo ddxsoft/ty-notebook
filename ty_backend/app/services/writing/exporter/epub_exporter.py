@@ -12,6 +12,7 @@ from ebooklib import epub
 from app.services.writing.exporter.citation_resolver import bibliography_line
 from app.services.writing.exporter.markdown_exporter import safe_slug
 from app.services.writing.exporter.models import CompiledBook, CompiledChapter
+from app.services.writing.exporter.templates import render_epub_css
 
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})\s*([^\s`]*)\s*$")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -354,7 +355,7 @@ def export_epub(book: CompiledBook, output_path: str | Path) -> Path:
         uid="style-book",
         file_name="style/book.css",
         media_type="text/css",
-        content=_CSS,
+        content=render_epub_css(book.options),
     )
     epub_book.add_item(style)
 

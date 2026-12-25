@@ -82,6 +82,7 @@ from app.services.writing.exporter.citation_resolver import audit_book_citations
 from app.services.writing.exporter.export_service import (
     list_available_export_formats,
 )
+from app.services.writing.exporter.templates import normalize_export_preset
 from app.services.writing.exporter.models import ExportOptions
 from app.services.writing.proposal_service import (
     ProposalConflictError,
@@ -390,6 +391,18 @@ async def update_book(
         if not title:
             raise HTTPException(status_code=400, detail="Book title must not be empty")
         book.title = title
+    if "cover_config" in data and isinstance(data["cover_config"], dict):
+        cover_cfg = dict(data["cover_config"])
+        if "export_preset" in cover_cfg and cover_cfg["export_preset"] is not None:
+            try:
+                cover_cfg["export_preset"] = normalize_export_preset(
+                    cover_cfg["export_preset"],
+                    strict=True,
+                    book_type=str(data.get("book_type") or book.book_type),
+                )
+            except ValueError as exc:
+                raise _validation_error(exc) from exc
+        data["cover_config"] = cover_cfg
     for field in (
         "subtitle",
         "author",

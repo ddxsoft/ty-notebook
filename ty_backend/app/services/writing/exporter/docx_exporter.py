@@ -120,14 +120,22 @@ def export_docx(
     """Render the compiled book as a Word document."""
     try:
         from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
         from docx.shared import Pt
     except ImportError as exc:
         raise ExportFormatUnavailableError("python-docx is not installed") from exc
 
+    export_options = options or book.options
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     document = Document()
+    normal_style = document.styles["Normal"]
+    if normal_style is not None:
+        normal_style.font.size = Pt(float(export_options.font_size_pt or 11.0))
+        normal_style.paragraph_format.line_spacing = float(
+            export_options.line_height or 1.75
+        )
     document.add_heading(book.title, level=0)
     if book.author:
         document.add_paragraph(book.author)
@@ -136,7 +144,9 @@ def export_docx(
 
     for chapter in book.chapters:
         level = min(3, max(1, int(chapter.level or 1)))
-        document.add_heading(chapter.display_title, level=level)
+        heading = document.add_heading(chapter.display_title, level=level)
+        if export_options.chapter_heading_style in ("centered", "ornamental"):
+            heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         for kind, payload in _blocks(chapter.content_md):
             if kind == "heading":
                 heading_level, text = payload

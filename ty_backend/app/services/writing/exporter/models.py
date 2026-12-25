@@ -8,9 +8,33 @@ from typing import Any, Literal
 ExportFormat = Literal["markdown_zip", "epub", "pdf", "docx"]
 CitationExportMode = Literal["endnotes", "chapter_notes", "inline"]
 PdfPageSize = Literal["A4", "B5", "6x9in"]
+ExportTemplateId = Literal[
+    "classic_book",
+    "academic_monograph",
+    "technical_manual",
+    "warm_fiction",
+    "minimal_report",
+]
+ExportFontFamily = Literal["serif_sc", "sans_sc", "academic_cn"]
+ExportFooterStyle = Literal["page_of_total", "page_number", "none"]
+ChapterHeadingStyle = Literal["standard", "centered", "ornamental"]
 
 EXPORT_FORMATS: tuple[str, ...] = ("markdown_zip", "epub", "pdf", "docx")
 PDF_PAGE_SIZES: tuple[str, ...] = ("A4", "B5", "6x9in")
+EXPORT_TEMPLATES: tuple[str, ...] = (
+    "classic_book",
+    "academic_monograph",
+    "technical_manual",
+    "warm_fiction",
+    "minimal_report",
+)
+EXPORT_FONT_FAMILIES: tuple[str, ...] = ("serif_sc", "sans_sc", "academic_cn")
+EXPORT_FOOTER_STYLES: tuple[str, ...] = ("page_of_total", "page_number", "none")
+CHAPTER_HEADING_STYLES: tuple[str, ...] = ("standard", "centered", "ornamental")
+MIN_FONT_SIZE_PT = 9.5
+MAX_FONT_SIZE_PT = 14.0
+MIN_LINE_HEIGHT = 1.4
+MAX_LINE_HEIGHT = 2.2
 
 
 @dataclass(slots=True)
@@ -27,6 +51,13 @@ class ExportOptions:
     include_toc: bool = True
     bibliography_title: str = "参考文献"
     create_export_snapshot: bool = False
+    template_id: ExportTemplateId = "classic_book"
+    font_family: ExportFontFamily = "serif_sc"
+    font_size_pt: float = 11.0
+    line_height: float = 1.75
+    header_text: str | None = None
+    footer_style: ExportFooterStyle = "page_of_total"
+    chapter_heading_style: ChapterHeadingStyle = "standard"
 
 
 @dataclass(slots=True)
@@ -99,13 +130,25 @@ class CompiledBook:
 
 
 __all__ = [
+    "CHAPTER_HEADING_STYLES",
+    "EXPORT_FONT_FAMILIES",
+    "EXPORT_FOOTER_STYLES",
     "EXPORT_FORMATS",
+    "EXPORT_TEMPLATES",
+    "MAX_FONT_SIZE_PT",
+    "MAX_LINE_HEIGHT",
+    "MIN_FONT_SIZE_PT",
+    "MIN_LINE_HEIGHT",
     "PDF_PAGE_SIZES",
+    "ChapterHeadingStyle",
     "CitationExportMode",
     "CompiledBook",
     "CompiledChapter",
     "CompiledCitation",
+    "ExportFontFamily",
+    "ExportFooterStyle",
     "ExportFormat",
     "ExportOptions",
+    "ExportTemplateId",
     "PdfPageSize",
 ]

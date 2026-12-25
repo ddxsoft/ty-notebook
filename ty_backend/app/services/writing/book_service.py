@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Book, BookChapter, BookChapterSnapshot
+from app.services.writing.exporter.templates import normalize_export_preset
 from app.services.writing.snapshot_service import create_chapter_snapshot
 from app.services.writing.stats import recalculate_book_stats
 from app.services.writing.templates import (
@@ -197,6 +198,12 @@ async def create_book_with_optional_template(
     if target_word_count <= 0:
         raise ValueError("target_word_count must be positive")
 
+    cover_config = dict(payload.get("cover_config") or {})
+    if "export_preset" in cover_config and cover_config["export_preset"] is not None:
+        cover_config["export_preset"] = normalize_export_preset(
+            cover_config["export_preset"], strict=True, book_type=spec.key
+        )
+
     book = Book(
         search_space_id=search_space_id,
         created_by_id=user_id,
@@ -211,7 +218,7 @@ async def create_book_with_optional_template(
         target_word_count=target_word_count,
         style_guide=merge_style_guide(spec.key, payload.get("style_guide")),
         source_scope=dict(payload.get("source_scope") or {}),
-        cover_config=dict(payload.get("cover_config") or {}),
+        cover_config=cover_config,
         total_chapters=0,
         total_word_count=0,
     )

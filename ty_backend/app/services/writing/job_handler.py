@@ -29,6 +29,7 @@ from app.services.writing.exporter.export_service import (
     run_book_export,
 )
 from app.services.writing.exporter.models import PDF_PAGE_SIZES, ExportOptions
+from app.services.writing.exporter.templates import options_from_preset
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,12 @@ EXPORT_JOB_TYPES = frozenset({"export_book"})
 _CITATION_MODES = frozenset({"endnotes", "chapter_notes", "inline"})
 
 
-def _export_options_from_params(params: dict[str, Any]) -> ExportOptions:
+def _export_options_from_params(
+    params: dict[str, Any],
+    *,
+    book_cover_config: dict[str, Any] | None = None,
+    book_type: str | None = None,
+) -> ExportOptions:
     """Translate a queued job's JSON params into validated export options."""
     raw_statuses = params.get("include_statuses")
     include_statuses = (
@@ -52,7 +58,7 @@ def _export_options_from_params(params: dict[str, Any]) -> ExportOptions:
     page_size = str(params.get("pdf_page_size") or "A4")
     if page_size not in PDF_PAGE_SIZES:
         page_size = "A4"
-    return ExportOptions(
+    base = ExportOptions(
         include_statuses=include_statuses,
         auto_number_chapters=bool(params.get("auto_number_chapters", True)),
         normalize_typography=bool(params.get("normalize_typography", True)),
@@ -63,6 +69,25 @@ def _export_options_from_params(params: dict[str, Any]) -> ExportOptions:
         include_toc=bool(params.get("include_toc", True)),
         create_export_snapshot=bool(params.get("create_export_snapshot", False)),
     )
+    saved_preset = (
+        book_cover_config.get("export_preset")
+        if isinstance(book_cover_config, dict)
+        and isinstance(book_cover_config.get("export_preset"), dict)
+        else {}
+    )
+    merged_preset = dict(saved_preset)
+    for key in (
+        "template_id",
+        "font_family",
+        "font_size_pt",
+        "line_height",
+        "header_text",
+        "footer_style",
+        "chapter_heading_style",
+    ):
+        if key in params and params[key] is not None:
+            merged_preset[key] = params[key]
+    return options_from_preset(merged_preset, base=base, book_type=book_type)
 
 
 async def _job_status(
@@ -323,7 +348,11 @@ async def _execute_book_job(
                     session,
                     book=book,
                     export_format=export_format,
-                    options=_export_options_from_params(params),
+                    options=_export_options_from_params(
+                        params,
+                        book_cover_config=book.cover_config,
+                        book_type=book.book_type,
+                    ),
                     user_id=created_by_id,
                     progress_callback=progress_callback,
                     is_cancelled=is_cancelled,

@@ -21,6 +21,11 @@ from app.config import BASE_DIR
 from app.services.writing.exporter.citation_resolver import bibliography_line
 from app.services.writing.exporter.epub_exporter import render_markdown_xhtml
 from app.services.writing.exporter.models import CompiledBook, ExportOptions
+from app.services.writing.exporter.templates import (
+    render_pdf_css,
+    render_pdf_footer_template,
+    render_pdf_header_template,
+)
 
 _PAGE_SIZE_CSS: dict[str, str] = {
     "A4": "A4",
@@ -215,8 +220,7 @@ def build_print_html(
     """Build the complete, network-free HTML document printed to PDF."""
     export_options = options or book.options
     citation_mode = str(export_options.citation_mode or "endnotes")
-    page_size = _PAGE_SIZE_CSS.get(str(export_options.pdf_page_size), "A4")
-    css = _PRINT_CSS.replace("__PAGE_SIZE__", page_size)
+    css = render_pdf_css(export_options)
     stylesheet = katex_css_inline
     if stylesheet is None:
         stylesheet = resolve_katex_css()
@@ -325,7 +329,8 @@ async def export_pdf(
     """Render ``book`` to ``output_path`` with a single short-lived Chromium."""
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    document = build_print_html(book, options, katex_css_inline=katex_css_inline)
+    export_options = options or book.options
+    document = build_print_html(book, export_options, katex_css_inline=katex_css_inline)
 
     playwright = await async_playwright().start()
     browser: Any = None
@@ -341,8 +346,8 @@ async def export_pdf(
             print_background=True,
             display_header_footer=True,
             prefer_css_page_size=True,
-            header_template=_HEADER_TEMPLATE,
-            footer_template=_FOOTER_TEMPLATE,
+            header_template=render_pdf_header_template(export_options, book.title),
+            footer_template=render_pdf_footer_template(export_options),
             margin={"top": "20mm", "bottom": "22mm", "left": "18mm", "right": "18mm"},
         )
     finally:

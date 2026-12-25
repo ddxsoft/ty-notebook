@@ -46,6 +46,7 @@ from app.services.writing.exporter.export_service import (
     resolve_safe_export_path,
 )
 from app.services.writing.exporter.models import EXPORT_FORMATS
+from app.services.writing.exporter.templates import normalize_export_preset
 from app.users import current_active_user
 from app.utils.rbac import check_permission, get_user_permissions
 
@@ -182,6 +183,23 @@ async def create_book_job(
                 status_code=503,
                 detail=f"Export format {export_format!r} is not available on this host",
             )
+        preset_keys = {
+            "template_id",
+            "font_family",
+            "font_size_pt",
+            "line_height",
+            "header_text",
+            "footer_style",
+            "chapter_heading_style",
+        }
+        preset_overrides = {
+            k: params[k] for k in preset_keys if k in params and params[k] is not None
+        }
+        if preset_overrides:
+            try:
+                normalize_export_preset(preset_overrides, strict=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     elif job_type in AI_JOB_TYPES:
         await _require_writing_ai_enabled()
 

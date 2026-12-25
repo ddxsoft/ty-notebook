@@ -75,6 +75,10 @@ def _quarto_config(book: CompiledBook, chapter_files: list[str]) -> str:
             "    toc: true",
             "  pdf:",
             "    documentclass: book",
+            f"    template-id: {_yaml_string(book.options.template_id)}",
+            f"    fontsize: {_yaml_string(f'{book.options.font_size_pt:g}pt')}",
+            f"    linestretch: {round(float(book.options.line_height), 2):g}",
+            f"    papersize: {_yaml_string(book.options.pdf_page_size)}",
             "",
         ]
     )
@@ -91,6 +95,14 @@ def _book_json(book: CompiledBook, chapter_files: list[str]) -> str:
         "author": book.author,
         "language": book.language,
         "book_type": book.book_type,
+        "export_template": {
+            "template_id": book.options.template_id,
+            "font_family": book.options.font_family,
+            "font_size_pt": book.options.font_size_pt,
+            "line_height": book.options.line_height,
+            "footer_style": book.options.footer_style,
+            "chapter_heading_style": book.options.chapter_heading_style,
+        },
         "total_word_count": book.total_word_count,
         "citation_count": len(book.citations),
         "unresolved_handles": list(book.unresolved_handles),
