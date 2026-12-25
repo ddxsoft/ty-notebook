@@ -6,6 +6,7 @@ import {
     BookPlus,
     Check,
     Copy,
+    Highlighter,
     NotebookPen,
     Pencil,
     RefreshCw,
@@ -15,12 +16,18 @@ import { MarkdownViewer } from "@/components/markdown-viewer"
 import {
     saveBlockTranslation,
     type BlockTranslationRead,
+    type ReaderAnnotationRead,
     type ReaderBlockRead,
     type ReaderViewMode,
     type TranslationStyle,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { BlockTranslationState } from "@/lib/use-viewport-translation"
+import {
+    ANNOTATION_COLOR_META,
+    buildSafeInlineSegments,
+} from "./annotation-meta"
+import type { AnnotationDraftContext } from "./annotation-editor-popover"
 
 const STYLE_OPTIONS: Array<{ value: TranslationStyle; label: string }> = [
     { value: "standard", label: "标准" },
@@ -36,6 +43,7 @@ export interface BilingualBlockRowProps {
     fontClassName?: string
     highlighted?: boolean
     virtualized?: boolean
+    annotations?: ReaderAnnotationRead[]
     translationState?: BlockTranslationState
     onRetranslate: (blockId: number, overrideStyle?: TranslationStyle) => void
     onRetry: (blockId: number) => void
@@ -49,6 +57,7 @@ export interface BilingualBlockRowProps {
         block: ReaderBlockRead,
         translation?: BlockTranslationRead,
     ) => void
+    onAnnotate?: (draft: AnnotationDraftContext) => void
 }
 
 export const BilingualBlockRow = React.memo(function BilingualBlockRow({
@@ -59,6 +68,7 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
     fontClassName,
     highlighted = false,
     virtualized = false,
+    annotations = [],
     translationState,
     onRetranslate,
     onRetry,
@@ -66,6 +76,7 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
     onAskAI,
     onExcerptToNote,
     onSendToBook,
+    onAnnotate,
 }: BilingualBlockRowProps) {
     const [styleMenuOpen, setStyleMenuOpen] = React.useState(false)
     const [editing, setEditing] = React.useState(false)
@@ -115,7 +126,93 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
     const showTranslationToolbar =
         mode !== "original" && isTranslatable && status === "done" && !editing
 
-    const originalViewer = (
+    const sourceAnnotations = React.useMemo(
+        () => annotations.filter((a) => a.target_side === "source"),
+        [annotations],
+    )
+    const matchingTranslationAnnotations = React.useMemo(
+        () =>
+            annotations.filter(
+                (a) =>
+                    a.target_side === "translation" &&
+                    (!a.target_lang || a.target_lang === targetLang) &&
+                    (!a.translation_style || a.translation_style === style),
+            ),
+        [annotations, targetLang, style],
+    )
+    const sourceSegments = React.useMemo(
+        () => buildSafeInlineSegments(block.source_text, sourceAnnotations),
+        [block.source_text, sourceAnnotations],
+    )
+    const translationSegments = React.useMemo(
+        () =>
+            buildSafeInlineSegments(
+                translatedText,
+                matchingTranslationAnnotations,
+            ),
+        [translatedText, matchingTranslationAnnotations],
+    )
+    const leadAnnotationColor =
+        annotations.length > 0
+            ? (ANNOTATION_COLOR_META[annotations[0].color] ??
+              ANNOTATION_COLOR_META.amber)
+            : null
+
+    const triggerAnnotateFromToolbar = () => {
+        if (!onAnnotate) return
+        const selectionText =
+            typeof window !== "undefined"
+                ? (window.getSelection()?.toString() ?? "").trim()
+                : ""
+        const preferTranslation =
+            mode === "translation-only" && Boolean(translatedText.trim())
+        const baseText = preferTranslation ? translatedText : block.source_text
+        const quote = selectionText || baseText.slice(0, 400)
+        const offset =
+            selectionText && baseText.includes(selectionText)
+                ? baseText.indexOf(selectionText)
+                : null
+        onAnnotate({
+            blockId: block.id,
+            targetSide: preferTranslation ? "translation" : "source",
+            targetLang: preferTranslation ? targetLang : null,
+            translationStyle: preferTranslation ? style : null,
+            quoteText: quote,
+            startOffset: offset,
+            endOffset:
+                offset !== null ? offset + selectionText.length : null,
+        })
+    }
+
+    const originalViewer = sourceSegments ? (
+        <div
+            className={cn(
+                "prose prose-sm max-w-none whitespace-pre-wrap leading-relaxed text-foreground",
+                fontClassName,
+                block.block_type === "heading" &&
+                    "font-display text-2xl font-semibold text-foreground",
+            )}
+        >
+            {sourceSegments.map((seg, idx) =>
+                seg.annotation ? (
+                    <mark
+                        key={`${seg.annotation.id}-${idx}`}
+                        title={seg.annotation.note_text || seg.annotation.quote_text}
+                        className={
+                            (
+                                ANNOTATION_COLOR_META[seg.annotation.color] ??
+                                ANNOTATION_COLOR_META.amber
+                            ).markClass
+                        }
+                    >
+                        {seg.text}
+                    </mark>
+                ) : (
+                    <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                ),
+            )}
+        </div>
+    ) : (
         <MarkdownViewer
             content={block.source_text}
             className={cn(
@@ -264,14 +361,50 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
                             已校对
                         </span>
                     )}
-                    <MarkdownViewer
-                        content={translatedText}
-                        className={cn(
-                            fontClassName,
-                            block.block_type === "heading" &&
-                                "font-display text-2xl font-semibold text-foreground",
-                        )}
-                    />
+                    {translationSegments ? (
+                        <div
+                            className={cn(
+                                "prose prose-sm max-w-none whitespace-pre-wrap leading-relaxed text-foreground",
+                                fontClassName,
+                                block.block_type === "heading" &&
+                                    "font-display text-2xl font-semibold text-foreground",
+                            )}
+                        >
+                            {translationSegments.map((seg, idx) =>
+                                seg.annotation ? (
+                                    <mark
+                                        key={`${seg.annotation.id}-${idx}`}
+                                        title={
+                                            seg.annotation.note_text ||
+                                            seg.annotation.quote_text
+                                        }
+                                        className={
+                                            (
+                                                ANNOTATION_COLOR_META[
+                                                    seg.annotation.color
+                                                ] ?? ANNOTATION_COLOR_META.amber
+                                            ).markClass
+                                        }
+                                    >
+                                        {seg.text}
+                                    </mark>
+                                ) : (
+                                    <React.Fragment key={idx}>
+                                        {seg.text}
+                                    </React.Fragment>
+                                ),
+                            )}
+                        </div>
+                    ) : (
+                        <MarkdownViewer
+                            content={translatedText}
+                            className={cn(
+                                fontClassName,
+                                block.block_type === "heading" &&
+                                    "font-display text-2xl font-semibold text-foreground",
+                            )}
+                        />
+                    )}
                 </div>
             )
         }
@@ -295,6 +428,17 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
                     >
                         <Sparkles className="h-3 w-3" />
                         问 AI
+                    </button>
+                )}
+                {onAnnotate && (
+                    <button
+                        type="button"
+                        onClick={triggerAnnotateFromToolbar}
+                        title="高亮并批注本段（支持先划词）"
+                        className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10px] font-semibold text-muted-foreground transition hover:bg-amber-500/15 hover:text-amber-700 dark:hover:text-amber-300"
+                    >
+                        <Highlighter className="h-3 w-3" />
+                        高亮批注
                     </button>
                 )}
                 {onExcerptToNote && (
@@ -403,6 +547,16 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
           } as React.CSSProperties)
         : undefined
 
+    const annotationBadge =
+        annotations.length > 0 ? (
+            <div className="mb-1.5 flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-50/90 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+                    <Highlighter className="h-2.5 w-2.5" />
+                    {annotations.length} 条批注
+                </span>
+            </div>
+        ) : null
+
     if (isOriginalOnly) {
         return (
             <div
@@ -411,11 +565,14 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
                 style={rowStyle}
                 className={cn(
                     "group relative scroll-mt-28 rounded-2xl bg-transparent transition-colors duration-1000",
+                    leadAnnotationColor &&
+                        cn("border-l-2 pl-3", leadAnnotationColor.borderClass),
                     highlighted &&
                         "-mx-3 bg-amber-100/80 px-3 py-3 ring-1 ring-amber-300/70 dark:bg-amber-500/15 dark:ring-amber-400/30",
                 )}
             >
                 {showCompanionToolbar && toolbar}
+                {annotationBadge}
                 {originalViewer}
             </div>
         )
@@ -440,11 +597,14 @@ export const BilingualBlockRow = React.memo(function BilingualBlockRow({
             style={rowStyle}
             className={cn(
                 "group relative scroll-mt-28 rounded-2xl bg-transparent transition-colors duration-300 hover:bg-primary/[0.04] focus-within:bg-primary/[0.04]",
+                leadAnnotationColor &&
+                    cn("border-l-2 pl-3", leadAnnotationColor.borderClass),
                 highlighted &&
                     "-mx-3 bg-amber-100/80 px-3 py-3 ring-1 ring-amber-300/70 duration-1000 dark:bg-amber-500/15 dark:ring-amber-400/30",
             )}
         >
             {showCompanionToolbar && toolbar}
+            {annotationBadge}
 
             {mode === "side-by-side" ? (
                 <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2">

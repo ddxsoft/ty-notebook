@@ -33,8 +33,14 @@ import {
     type ReaderFontSize,
 } from "@/components/reader/reader-toolbar"
 import { Button } from "@/components/ui/button"
+import {
+    AnnotationEditorPopover,
+    type AnnotationDraftContext,
+} from "@/components/reader/annotation-editor-popover"
 import { SendToBookModal } from "@/components/books/send-to-book-modal"
 import {
+    createItemAnnotation,
+    getItemAnnotations,
     getTranslationStatus,
     getReaderChapterBlocks,
     getReaderItem,
@@ -43,6 +49,9 @@ import {
     saveReadingProgress,
     syncReaderItem,
     type BlockTranslationRead,
+    type ReaderAnnotationColor,
+    type ReaderAnnotationKind,
+    type ReaderAnnotationRead,
     type ReaderBlockRead,
     type ReaderBookmark,
     type ReaderChapterNode,
@@ -173,6 +182,16 @@ export function ReaderShell({
         number | null
     >(null)
     const [bookmarks, setBookmarks] = React.useState<ReaderBookmark[]>([])
+    const [annotations, setAnnotations] = React.useState<
+        ReaderAnnotationRead[]
+    >([])
+    const [annotationsLoading, setAnnotationsLoading] = React.useState(false)
+    const [annotationDraft, setAnnotationDraft] =
+        React.useState<AnnotationDraftContext | null>(null)
+    const [savingAnnotation, setSavingAnnotation] = React.useState(false)
+    const [annotationError, setAnnotationError] = React.useState<string | null>(
+        null,
+    )
     const [sendToBook, setSendToBook] =
         React.useState<BookSourceDraftInput | null>(null)
     const [fontSize, setFontSize] = React.useState<FontSize>("M")
@@ -198,6 +217,77 @@ export function ReaderShell({
     const [syncingRevision, setSyncingRevision] = React.useState(false)
     const [syncError, setSyncError] = React.useState<string | null>(null)
     const [syncNotice, setSyncNotice] = React.useState<string | null>(null)
+
+    React.useEffect(() => {
+        if (!item?.id) {
+            setAnnotations([])
+            return
+        }
+        let cancelled = false
+        setAnnotationsLoading(true)
+        void getItemAnnotations(item.id, { includeOrphaned: true })
+            .then((res) => {
+                if (!cancelled) setAnnotations(res.items)
+            })
+            .catch(() => {
+                if (!cancelled) setAnnotations([])
+            })
+            .finally(() => {
+                if (!cancelled) setAnnotationsLoading(false)
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [item?.id])
+
+    const annotationsByBlockId = React.useMemo(() => {
+        const grouped: Record<number, ReaderAnnotationRead[]> = {}
+        for (const ann of annotations) {
+            if (ann.block_id !== null) {
+                if (!grouped[ann.block_id]) grouped[ann.block_id] = []
+                grouped[ann.block_id].push(ann)
+            }
+        }
+        return grouped
+    }, [annotations])
+
+    const handleCreateAnnotationSubmit = React.useCallback(
+        async (values: {
+            quoteText: string
+            color: ReaderAnnotationColor
+            kind: ReaderAnnotationKind
+            noteText: string
+            tags: string[]
+        }) => {
+            if (!item || !annotationDraft) return
+            setSavingAnnotation(true)
+            setAnnotationError(null)
+            try {
+                const created = await createItemAnnotation(item.id, {
+                    block_id: annotationDraft.blockId,
+                    target_side: annotationDraft.targetSide,
+                    target_lang: annotationDraft.targetLang ?? null,
+                    translation_style: annotationDraft.translationStyle ?? null,
+                    quote_text: values.quoteText,
+                    start_offset: annotationDraft.startOffset ?? null,
+                    end_offset: annotationDraft.endOffset ?? null,
+                    color: values.color,
+                    kind: values.kind,
+                    note_text: values.noteText,
+                    tags: values.tags,
+                })
+                setAnnotations((prev) => [created, ...prev])
+                setAnnotationDraft(null)
+            } catch (err) {
+                setAnnotationError(
+                    err instanceof Error ? err.message : "保存批注失败",
+                )
+            } finally {
+                setSavingAnnotation(false)
+            }
+        },
+        [item, annotationDraft],
+    )
     const syncNoticeTimerRef = React.useRef<number | null>(null)
 
     const scrollRef = React.useRef<HTMLDivElement | null>(null)
@@ -1559,6 +1649,7 @@ export function ReaderShell({
                                 style={translationStyle}
                                 fontClassName={FONT_CLASSES[fontSize]}
                                 highlightBlockId={highlightBlockId}
+                                annotationsByBlockId={annotationsByBlockId}
                                 scrollContainerRef={scrollRef}
                                 prevChapterId={prevChapterId}
                                 nextChapterId={nextChapterId}
@@ -1569,6 +1660,10 @@ export function ReaderShell({
                                 onAskAI={handleAskAI}
                                 onExcerptToNote={handleExcerptToNote}
                                 onSendToBook={handleSendToBook}
+                                onAnnotate={(draft) => {
+                                    setAnnotationError(null)
+                                    setAnnotationDraft(draft)
+                                }}
                             />
 
                             <div className="mt-5 flex min-h-5 items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
@@ -1615,6 +1710,43 @@ export function ReaderShell({
                 pendingExcerpt={pendingExcerpt}
                 onPendingAskConsumed={handlePendingAskConsumed}
                 onPendingExcerptConsumed={handlePendingExcerptConsumed}
+                currentChapterId={currentChapterId}
+                annotations={annotations}
+                annotationsLoading={annotationsLoading}
+                onJumpToBlock={(chapterId, blockId) => {
+                    if (blockId === null) return
+                    if (chapterId === null || chapterId === currentChapterId) {
+                        locateBlockInCurrentChapter(blockId, true)
+                    } else {
+                        setHighlightBlockId(null)
+                        pendingLocateRef.current = {
+                            blockId,
+                            highlight: true,
+                            scrollToTop: false,
+                        }
+                        setCurrentChapterId(chapterId)
+                    }
+                }}
+                onAnnotationUpdated={(updated) =>
+                    setAnnotations((prev) =>
+                        prev.map((a) => (a.id === updated.id ? updated : a)),
+                    )
+                }
+                onAnnotationDeleted={(deletedId) =>
+                    setAnnotations((prev) =>
+                        prev.filter((a) => a.id !== deletedId),
+                    )
+                }
+                onSendToBook={(source) => setSendToBook(source)}
+            />
+
+            <AnnotationEditorPopover
+                open={annotationDraft !== null}
+                draft={annotationDraft}
+                submitting={savingAnnotation}
+                error={annotationError}
+                onClose={() => setAnnotationDraft(null)}
+                onSubmit={handleCreateAnnotationSubmit}
             />
 
             {item ? (

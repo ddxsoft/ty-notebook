@@ -3,9 +3,15 @@
 import * as React from "react"
 import { GripVertical, X } from "lucide-react"
 import { CitationDrawer } from "@/components/citation-drawer"
-import type { ReaderItem, ZenKBCitationEntry } from "@/lib/api"
+import type {
+    BookSourceDraftInput,
+    ReaderAnnotationRead,
+    ReaderItem,
+    ZenKBCitationEntry,
+} from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { CompanionAiTab } from "./companion/companion-ai-tab"
+import { CompanionAnnotationsTab } from "./companion/companion-annotations-tab"
 import { CompanionNotesTab } from "./companion/companion-notes-tab"
 import { CompanionTermsTab } from "./companion/companion-terms-tab"
 import type {
@@ -32,6 +38,13 @@ interface ReaderCompanionDrawerProps {
     pendingExcerpt: CompanionPendingExcerpt | null
     onPendingAskConsumed: () => void
     onPendingExcerptConsumed: () => void
+    currentChapterId?: number | null
+    annotations?: ReaderAnnotationRead[]
+    annotationsLoading?: boolean
+    onJumpToBlock?: (chapterId: number | null, blockId: number | null) => void
+    onAnnotationUpdated?: (updated: ReaderAnnotationRead) => void
+    onAnnotationDeleted?: (annotationId: number) => void
+    onSendToBook?: (source: BookSourceDraftInput) => void
 }
 
 const TABS: Array<{ id: CompanionTab; label: string }> = [
@@ -69,7 +82,17 @@ export function ReaderCompanionDrawer({
     pendingExcerpt,
     onPendingAskConsumed,
     onPendingExcerptConsumed,
+    currentChapterId = null,
+    annotations = [],
+    annotationsLoading = false,
+    onJumpToBlock,
+    onAnnotationUpdated,
+    onAnnotationDeleted,
+    onSendToBook,
 }: ReaderCompanionDrawerProps) {
+    const [notesSubTab, setNotesSubTab] = React.useState<
+        "annotations" | "notes"
+    >("annotations")
     const [activeCitationId, setActiveCitationId] = React.useState<
         string | null
     >(null)
@@ -304,14 +327,65 @@ export function ReaderCompanionDrawer({
                     onSelectCitation={handleSelectCitation}
                 />
 
-                <CompanionNotesTab
-                    open={open}
-                    active={activeTab === "notes"}
-                    searchSpaceId={searchSpaceId}
-                    item={item}
-                    pendingExcerpt={pendingExcerpt}
-                    onPendingExcerptConsumed={onPendingExcerptConsumed}
-                />
+                {activeTab === "notes" && (
+                    <div className="flex min-h-0 flex-1 flex-col px-4 py-3">
+                        <div className="mb-3 flex rounded-xl border border-border/70 bg-background/60 p-0.5 text-[11px]">
+                            <button
+                                type="button"
+                                onClick={() => setNotesSubTab("annotations")}
+                                className={cn(
+                                    "flex-1 rounded-lg py-1 font-medium transition",
+                                    notesSubTab === "annotations"
+                                        ? "bg-card text-foreground shadow-sm"
+                                        : "text-muted-foreground hover:text-foreground",
+                                )}
+                            >
+                                批注卡片 ({annotations.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setNotesSubTab("notes")}
+                                className={cn(
+                                    "flex-1 rounded-lg py-1 font-medium transition",
+                                    notesSubTab === "notes"
+                                        ? "bg-card text-foreground shadow-sm"
+                                        : "text-muted-foreground hover:text-foreground",
+                                )}
+                            >
+                                空间笔记
+                            </button>
+                        </div>
+                        {notesSubTab === "annotations" ? (
+                            <CompanionAnnotationsTab
+                                item={item}
+                                currentChapterId={currentChapterId}
+                                annotations={annotations}
+                                loading={annotationsLoading}
+                                onJumpToBlock={(chId, blkId) =>
+                                    onJumpToBlock?.(chId, blkId)
+                                }
+                                onAnnotationUpdated={(u) =>
+                                    onAnnotationUpdated?.(u)
+                                }
+                                onAnnotationDeleted={(id) =>
+                                    onAnnotationDeleted?.(id)
+                                }
+                                onSendToBook={onSendToBook}
+                            />
+                        ) : (
+                            <CompanionNotesTab
+                                open={open}
+                                active={true}
+                                searchSpaceId={searchSpaceId}
+                                item={item}
+                                pendingExcerpt={pendingExcerpt}
+                                onPendingExcerptConsumed={
+                                    onPendingExcerptConsumed
+                                }
+                            />
+                        )}
+                    </div>
+                )}
 
                 <CompanionTermsTab
                     open={open}

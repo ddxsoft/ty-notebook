@@ -5,10 +5,12 @@ import { ArrowLeft, ArrowRight } from "lucide-react"
 import { BilingualBlockRow } from "@/components/reader/bilingual-block-row"
 import type {
     BlockTranslationRead,
+    ReaderAnnotationRead,
     ReaderBlockRead,
     ReaderViewMode,
     TranslationStyle,
 } from "@/lib/api"
+import type { AnnotationDraftContext } from "@/components/reader/annotation-editor-popover"
 import {
     useViewportTranslation,
     type BlockTranslationStateMap,
@@ -24,6 +26,7 @@ export interface BilingualCanvasProps {
     style: TranslationStyle
     fontClassName?: string
     highlightBlockId: number | null
+    annotationsByBlockId?: Record<number, ReaderAnnotationRead[]>
     scrollContainerRef: React.RefObject<HTMLDivElement | null>
     prevChapterId: number | null
     nextChapterId: number | null
@@ -43,6 +46,7 @@ export interface BilingualCanvasProps {
         block: ReaderBlockRead,
         translation?: BlockTranslationRead,
     ) => void
+    onAnnotate?: (draft: AnnotationDraftContext) => void
 }
 
 export function BilingualCanvas({
@@ -55,6 +59,7 @@ export function BilingualCanvas({
     style,
     fontClassName,
     highlightBlockId,
+    annotationsByBlockId,
     scrollContainerRef,
     prevChapterId,
     nextChapterId,
@@ -65,6 +70,7 @@ export function BilingualCanvas({
     onAskAI,
     onExcerptToNote,
     onSendToBook,
+    onAnnotate,
 }: BilingualCanvasProps) {
     const {
         translations,
@@ -106,6 +112,7 @@ export function BilingualCanvas({
                         fontClassName={fontClassName}
                         highlighted={highlightBlockId === block.id}
                         virtualized={virtualize}
+                        annotations={annotationsByBlockId?.[block.id]}
                         translationState={stateMap[block.id]}
                         onRetranslate={retranslateBlock}
                         onRetry={retryBlock}
@@ -113,6 +120,7 @@ export function BilingualCanvas({
                         onAskAI={onAskAI}
                         onExcerptToNote={onExcerptToNote}
                         onSendToBook={onSendToBook}
+                        onAnnotate={onAnnotate}
                     />
                 ))}
             </div>

@@ -81,6 +81,8 @@ export interface ReaderSyncResponse {
     latest_revision_id?: string | null;
     inherited_translations: number;
     preserved_user_edits: number;
+    preserved_annotations?: number;
+    orphaned_annotations?: number;
     total_chapters: number;
     total_blocks: number;
 }
@@ -716,6 +718,284 @@ export async function deleteGlossaryTerm(
     if (!res.ok) {
         throw new Error(
             await readApiError(res, "Failed to delete glossary term"),
+        );
+    }
+    return res.json();
+}
+
+export type ReaderAnnotationColor =
+    | "amber"
+    | "emerald"
+    | "sky"
+    | "rose"
+    | "violet";
+
+export type ReaderAnnotationKind =
+    | "note"
+    | "evidence"
+    | "claim"
+    | "counterpoint"
+    | "question"
+    | "lore"
+    | "foreshadow"
+    | "quote";
+
+export interface ReaderAnnotationRead {
+    id: number;
+    search_space_id: number;
+    reader_item_id: number;
+    chapter_id: number | null;
+    block_id: number | null;
+    created_by_id?: string | null;
+    target_side: "source" | "translation";
+    target_lang: string | null;
+    translation_style: string | null;
+    quote_text: string;
+    content_hash: string;
+    start_offset: number | null;
+    end_offset: number | null;
+    color: ReaderAnnotationColor;
+    kind: ReaderAnnotationKind;
+    note_text: string;
+    tags: string[];
+    is_orphaned: boolean;
+    created_at?: string | null;
+    updated_at?: string | null;
+    item_title?: string | null;
+    item_source_type?: string | null;
+    chapter_title?: string | null;
+    locator?: Record<string, unknown> | null;
+}
+
+export interface ReaderAnnotationListResponse {
+    items: ReaderAnnotationRead[];
+    total: number;
+}
+
+export interface ReaderAnnotationCreateInput {
+    block_id: number;
+    target_side?: "source" | "translation";
+    target_lang?: string | null;
+    translation_style?: string | null;
+    quote_text: string;
+    start_offset?: number | null;
+    end_offset?: number | null;
+    color?: ReaderAnnotationColor;
+    kind?: ReaderAnnotationKind;
+    note_text?: string;
+    tags?: string[];
+}
+
+export interface ReaderAnnotationUpdateInput {
+    color?: ReaderAnnotationColor;
+    kind?: ReaderAnnotationKind;
+    note_text?: string;
+    tags?: string[];
+    quote_text?: string;
+}
+
+export interface ReaderCitationNeighbor {
+    block_id: number;
+    order_index: number;
+    source_text: string;
+}
+
+export interface ReaderCitationResolved {
+    reader_item_id: number;
+    item_title: string;
+    item_author?: string | null;
+    source_type: string;
+    format: string;
+    chapter_id: number | null;
+    chapter_title: string | null;
+    block_id: number | null;
+    order_index: number | null;
+    source_text: string;
+    translation?: BlockTranslationRead | null;
+    neighbors: ReaderCitationNeighbor[];
+    annotations: ReaderAnnotationRead[];
+    locator: Record<string, unknown>;
+    is_orphaned: boolean;
+}
+
+export async function getItemAnnotations(
+    itemId: number,
+    options?: {
+        chapterId?: number | null;
+        kind?: string;
+        tag?: string;
+        q?: string;
+        includeOrphaned?: boolean;
+    },
+): Promise<ReaderAnnotationListResponse> {
+    const params = new URLSearchParams();
+    if (typeof options?.chapterId === "number") {
+        params.set("chapter_id", String(options.chapterId));
+    }
+    if (options?.kind) params.set("kind", options.kind);
+    if (options?.tag) params.set("tag", options.tag);
+    if (options?.q) params.set("q", options.q);
+    if (typeof options?.includeOrphaned === "boolean") {
+        params.set("include_orphaned", String(options.includeOrphaned));
+    }
+    const suffix = params.size > 0 ? `?${params.toString()}` : "";
+    const res = await fetch(
+        `${BACKEND_URL}/reader/items/${itemId}/annotations${suffix}`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to fetch reader annotations"),
+        );
+    }
+    return res.json();
+}
+
+export async function getSpaceAnnotations(
+    searchSpaceId: number,
+    options?: {
+        readerItemId?: number | null;
+        kind?: string;
+        tag?: string;
+        q?: string;
+        includeOrphaned?: boolean;
+        limit?: number;
+        offset?: number;
+    },
+): Promise<ReaderAnnotationListResponse> {
+    const params = new URLSearchParams({
+        search_space_id: String(searchSpaceId),
+    });
+    if (typeof options?.readerItemId === "number") {
+        params.set("reader_item_id", String(options.readerItemId));
+    }
+    if (options?.kind) params.set("kind", options.kind);
+    if (options?.tag) params.set("tag", options.tag);
+    if (options?.q) params.set("q", options.q);
+    if (typeof options?.includeOrphaned === "boolean") {
+        params.set("include_orphaned", String(options.includeOrphaned));
+    }
+    if (typeof options?.limit === "number") {
+        params.set("limit", String(options.limit));
+    }
+    if (typeof options?.offset === "number") {
+        params.set("offset", String(options.offset));
+    }
+    const res = await fetch(
+        `${BACKEND_URL}/reader/annotations?${params.toString()}`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to fetch space annotations"),
+        );
+    }
+    return res.json();
+}
+
+export async function createItemAnnotation(
+    itemId: number,
+    payload: ReaderAnnotationCreateInput,
+): Promise<ReaderAnnotationRead> {
+    const res = await fetch(
+        `${BACKEND_URL}/reader/items/${itemId}/annotations`,
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...getAuthHeaders(),
+            },
+            body: JSON.stringify(payload),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to create reader annotation"),
+        );
+    }
+    return res.json();
+}
+
+export async function updateReaderAnnotation(
+    annotationId: number,
+    payload: ReaderAnnotationUpdateInput,
+): Promise<ReaderAnnotationRead> {
+    const res = await fetch(
+        `${BACKEND_URL}/reader/annotations/${annotationId}`,
+        {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                ...getAuthHeaders(),
+            },
+            body: JSON.stringify(payload),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to update reader annotation"),
+        );
+    }
+    return res.json();
+}
+
+export async function deleteReaderAnnotation(
+    annotationId: number,
+): Promise<void> {
+    const res = await fetch(
+        `${BACKEND_URL}/reader/annotations/${annotationId}`,
+        {
+            method: "DELETE",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to delete reader annotation"),
+        );
+    }
+}
+
+export async function resolveReaderCitation(params: {
+    searchSpaceId: number;
+    readerItemId: number;
+    blockId?: number | null;
+    annotationId?: number | null;
+    targetLang?: string | null;
+    translationStyle?: string | null;
+}): Promise<ReaderCitationResolved> {
+    const query = new URLSearchParams({
+        search_space_id: String(params.searchSpaceId),
+        reader_item_id: String(params.readerItemId),
+    });
+    if (typeof params.blockId === "number") {
+        query.set("block_id", String(params.blockId));
+    }
+    if (typeof params.annotationId === "number") {
+        query.set("annotation_id", String(params.annotationId));
+    }
+    if (params.targetLang) {
+        query.set("target_lang", params.targetLang);
+    }
+    if (params.translationStyle) {
+        query.set("translation_style", params.translationStyle);
+    }
+    const res = await fetch(
+        `${BACKEND_URL}/reader/citations/resolve?${query.toString()}`,
+        {
+            cache: "no-store",
+            headers: getAuthHeaders(),
+        },
+    );
+    if (!res.ok) {
+        throw new Error(
+            await readApiError(res, "Failed to resolve reader citation"),
         );
     }
     return res.json();
