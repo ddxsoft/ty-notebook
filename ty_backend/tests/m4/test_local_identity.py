@@ -67,7 +67,7 @@ async def main():
         c.headers["Authorization"] = "Bearer "+token
         assert (await c.get("/api/v1/searchspaces")).status_code == 200
         assert (await c.get("/api/v1/system/capabilities")).json() == {
-            "profile":"local","features":{"team_management":False,"semantic_search":False}}
+            "profile":"local","features":{"team_management":False,"semantic_search":False,"task_center":True,"settings_editable":True,"maintenance_actions":True},"version":app.version}
         print("CREDENTIAL", token, issue_launch_ticket())
 asyncio.run(main())
 """,
@@ -117,7 +117,10 @@ async def main():
         from app.users import current_active_user
         app.dependency_overrides[current_active_user] = lambda: SimpleNamespace(is_active=True)
         assert (await c.get("/api/v1/system/capabilities")).json() == {
-            "profile":"server","features":{"team_management":True,"semantic_search":True}}
+            "profile":"server","features":{"team_management":True,"semantic_search":True,"task_center":True,"settings_editable":False,"maintenance_actions":False},"version":app.version}
+        view = await c.get("/api/v1/system/settings")
+        assert view.status_code==200 and not view.json()["editable"]
+        assert all(k not in view.text for k in ("BASE_URL","DEEPL_API_URL","ZENKB_COLLECTION_IDS","masked"))
 asyncio.run(main())
 """,
         ],
