@@ -120,10 +120,10 @@ def test_two_event_loops_can_open_the_same_database(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "module",
     [
-        "app/tasks/celery_tasks/document_tasks.py",
-        "app/tasks/celery_tasks/document_reindex_tasks.py",
+        "app/services/import_handler.py",
+        "app/services/document_reindex_handler.py",
         "app/tasks/celery_tasks/blocknote_migration_tasks.py",
-        "app/tasks/celery_tasks/podcast_tasks.py",
+        "app/services/podcast_handler.py",
     ],
 )
 def test_task_modules_use_the_shared_engine_factory(module: str) -> None:

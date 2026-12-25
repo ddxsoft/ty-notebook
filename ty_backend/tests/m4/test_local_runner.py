@@ -127,3 +127,51 @@ async def main():
     assert (await d.state("snapshot")).state == "PENDING_RECONCILE"
 asyncio.run(main())
 """)
+
+
+def test_local_podcast(probe):
+    probe("""
+from types import SimpleNamespace
+from unittest.mock import patch, AsyncMock
+from fastapi import HTTPException
+from app import db
+from app.agents.new_chat.tools import podcast as tool
+from app.routes import podcasts_routes as routes
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+from app.infrastructure.tasks.local_runner import run_once
+from app.services import podcast_activity
+
+async def main():
+    d = LocalTaskDispatcher()
+    async with db.async_session_maker() as session:
+        user = db.User(email="audio@example.com", hashed_password="x", is_active=True)
+        other = db.User(email="other@example.com", hashed_password="x", is_active=True)
+        session.add_all([user,other])
+        await session.flush()
+        space = db.SearchSpace(name="Podcast", user_id=user.id)
+        session.add(space)
+        await session.commit()
+        runtime = SimpleNamespace(context=SimpleNamespace(search_space_id=space.id,user_id=str(user.id)))
+        generate = tool.create_generate_podcast_tool().coroutine
+        with patch.object(tool, "get_task_dispatcher", return_value=d), patch.object(podcast_activity, "_client", side_effect=AssertionError("Redis")):
+            first = await generate(source_content="text", runtime=runtime)
+            assert first["status"] == "processing", first
+            task = first["task_id"]
+            busy = await generate(source_content="text", runtime=runtime)
+            assert busy["status"] == "already_generating" and busy["task_id"] == task
+            for action in [routes.get_podcast_task_status, routes.retry_podcast_task]:
+                try:
+                    await action(task, session=session, user=other, dispatcher=d)
+                except HTTPException as exc:
+                    assert exc.status_code == 403, exc
+                else:
+                    raise AssertionError("foreign user allowed")
+            from app.services.podcast_handler import podcaster_graph
+            with patch.object(podcaster_graph, "ainvoke", new=AsyncMock(return_value={"final_podcast_file_path":"fixture.mp3"})):
+                assert await run_once()
+            assert (await d.state(task)).state == "COMPLETED", await d.state(task)
+            owner = await d.podcast_owner(session, task)
+            assert owner["search_space_id"] == space.id and owner["podcast_id"]
+            assert not await run_once()
+asyncio.run(main())
+""")

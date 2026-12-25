@@ -31,6 +31,7 @@ from app.infrastructure.tasks.dispatcher import (
     TaskDispatcher,
     get_task_dispatcher,
 )
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
 from app.infrastructure.tasks.namespace import runtime_task_namespace
 from app.schemas import PodcastRead
 from app.services.podcast_activity import (
@@ -250,7 +251,11 @@ async def get_podcast_task_status(
     """
     namespace = runtime_task_namespace()
     try:
-        owner = get_podcast_task_owner(namespace.instance_id, task_id)
+        owner = (
+            await dispatcher.podcast_owner(session, task_id)
+            if isinstance(dispatcher, LocalTaskDispatcher)
+            else get_podcast_task_owner(namespace.instance_id, task_id)
+        )
     except Exception:
         raise HTTPException(
             status_code=503, detail="Podcast task ownership is unavailable"
@@ -324,6 +329,7 @@ async def retry_podcast_task(
     session: AsyncSession = Depends(get_async_session),
     user: User = Depends(current_active_user),
     dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+    confirm_duplicate_cost: bool = False,
 ):
     """Re-deliver an unsettled podcast task with a fresh execution ID.
 
@@ -334,7 +340,11 @@ async def retry_podcast_task(
     """
     namespace = runtime_task_namespace()
     try:
-        owner = get_podcast_task_owner(namespace.instance_id, task_id)
+        owner = (
+            await dispatcher.podcast_owner(session, task_id)
+            if isinstance(dispatcher, LocalTaskDispatcher)
+            else get_podcast_task_owner(namespace.instance_id, task_id)
+        )
     except Exception:
         raise HTTPException(
             status_code=503, detail="Podcast task ownership is unavailable"
@@ -373,6 +383,16 @@ async def retry_podcast_task(
         raise HTTPException(status_code=409, detail="Podcast task is active or completed")
 
     new_task_id = str(uuid4())
+    if isinstance(dispatcher, LocalTaskDispatcher):
+        if snapshot.state == "PENDING_RECONCILE" and not confirm_duplicate_cost:
+            raise HTTPException(status_code=409, detail="Confirm possible duplicate charges")
+        try:
+            await dispatcher.retry_podcast(session, owner, new_task_id)
+        except DispatchUnavailable:
+            await session.rollback()
+            raise HTTPException(status_code=409, detail="Podcast cannot be retried") from None
+        return {"status": "processing", "task_id": new_task_id}
+
     try:
         acquired = acquire_active_podcast(
             namespace.instance_id, search_space_id, new_task_id

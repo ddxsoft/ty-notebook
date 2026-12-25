@@ -67,6 +67,12 @@ async def execute(name, args, kwargs, task_id):
         from app.services.writing.job_handler import _run_book_job_with_owned_engine
 
         return await _run_book_job_with_owned_engine(*args, **kwargs, task_id=task_id)
+    if name == "generate_content_podcast":
+        from app.services.podcast_handler import _generate_content_podcast
+
+        return await _generate_content_podcast(
+            *args, **kwargs, task_id=task_id, local=True
+        )
     raise ValueError("Unknown task name")
 
 
@@ -82,7 +88,7 @@ async def recover(*, restored=False):
                 OR (:restored AND state='queued' AND name IN
                     ('writing.run_book_job','translate_reader_item_task','generate_content_podcast')))
         """),
-                dict(instance=instance, restored=restored),
+                {"instance": instance, "restored": restored},
             )
         ).all()
         for row in rows:
@@ -139,6 +145,21 @@ async def recover(*, restored=False):
                     state = "failed"
                 else:
                     state = "queued"
+            elif row.name == "generate_content_podcast":
+                from app.db import Podcast
+                from app.infrastructure.tasks.local_dispatcher import (
+                    LocalTaskDispatcher,
+                )
+
+                owner = await LocalTaskDispatcher().podcast_owner(session, row.task_id)
+                if owner and owner.get("podcast_id"):
+                    podcast = await session.get(Podcast, owner["podcast_id"])
+                    if (
+                        podcast
+                        and podcast.search_space_id == owner["search_space_id"]
+                        and podcast.file_location
+                    ):
+                        state = "completed"
             elif row.name == "reindex_document":
                 state = "queued"
             if row.state == "cancelling" and state == "queued":
@@ -146,12 +167,12 @@ async def recover(*, restored=False):
             await session.execute(
                 text("""UPDATE local_executions SET state=:state,
                 external_pending=:pending WHERE task_id=:id AND state=:old"""),
-                dict(
-                    id=row.task_id,
-                    state=state,
-                    old=row.state,
-                    pending=state == "pending_reconcile",
-                ),
+                {
+                    "id": row.task_id,
+                    "state": state,
+                    "old": row.state,
+                    "pending": state == "pending_reconcile",
+                },
             )
         await session.commit()
 
@@ -177,6 +198,10 @@ async def run_once() -> bool:
         args, kwargs = json.loads(row.payload)
         result = await execute(row.name, args, kwargs, row.task_id)
         state = "failed" if result is False else "completed"
+        if row.name == "generate_content_podcast":
+            state = {"success": "completed", "cancelled": "cancelled"}.get(
+                result.get("status"), "pending_reconcile"
+            )
     except Exception as exc:
         logger.error("Local task %s failed (%s)", row.task_id, type(exc).__name__)
         state = "failed"
@@ -184,14 +209,14 @@ async def run_once() -> bool:
         await session.execute(
             text("""UPDATE local_executions SET state=CASE
             WHEN state='cancelling' THEN 'cancelled' ELSE :state END,
-            external_pending=0, result=:result WHERE task_id=:id AND instance_id=:instance
+            external_pending=(:state='pending_reconcile'), result=:result WHERE task_id=:id AND instance_id=:instance
             AND state IN ('running','cancelling')"""),
-            dict(
-                state=state,
-                result=json.dumps(result),
-                id=row.task_id,
-                instance=instance,
-            ),
+            {
+                "state": state,
+                "result": json.dumps(result),
+                "id": row.task_id,
+                "instance": instance,
+            },
         )
         await session.commit()
     return True

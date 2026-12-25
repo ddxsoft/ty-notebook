@@ -103,6 +103,8 @@ def classify_podcast_receipt(
         return TaskRecoveryDecision("cancelled", False, True)
     if status in {"failed", "failure", "error"}:
         return TaskRecoveryDecision("failed", False, True)
+    if status == "pending_reconcile":
+        return TaskRecoveryDecision("pending_reconcile", True, False)
     if has_business_record:
         if age_seconds >= PODCAST_STALE_SECONDS and status in {
             "queued",

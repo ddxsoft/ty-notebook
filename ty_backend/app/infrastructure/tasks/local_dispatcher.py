@@ -36,23 +36,29 @@ class LocalTaskDispatcher:
                 .relative_to(ns.file_root.resolve())
                 .as_posix()
             )
-        data = dict(
-            id=task_id,
-            instance=ns.instance_id,
-            name=name,
-            payload=json.dumps([values, kwargs], sort_keys=True, allow_nan=False),
-        )
+        data = {
+            "id": task_id,
+            "instance": ns.instance_id,
+            "name": name,
+            "payload": json.dumps([values, kwargs], sort_keys=True, allow_nan=False),
+        }
         if name == "generate_content_podcast":
+            from app.services.podcast_activity import encode_podcast_task_owner
+
+            space = int(kwargs["search_space_id"])
+            owner = encode_podcast_task_owner(
+                instance_id=ns.instance_id,
+                task_id=task_id,
+                space_id=space,
+                payload=kwargs,
+                podcast_id=kwargs.get("podcast_id"),
+            )
             await session.execute(
-                text("""UPDATE local_executions SET state='queued',payload=:payload
-                WHERE instance_id=:instance AND task_id=:id AND name=:name
-                AND state='reserved' AND owner IS NOT NULL AND space_id=:space"""),
-                dict(
-                    data,
-                    space=kwargs.get(
-                        "search_space_id", values[1] if len(values) > 1 else None
-                    ),
-                ),
+                text("""INSERT INTO local_executions
+                (task_id,instance_id,name,payload,state,space_id,owner)
+                VALUES(:id,:instance,:name,:payload,'queued',:space,:owner)
+                ON CONFLICT DO NOTHING"""),
+                dict(data, space=space, owner=owner),
             )
         else:
             await session.execute(
@@ -78,9 +84,49 @@ class LocalTaskDispatcher:
             await session.commit()
         return task_id
 
+    async def podcast_owner(self, session, task_id):
+        from app.services.podcast_activity import decode_podcast_task_owner
+
+        instance = runtime_task_namespace().instance_id
+        raw = await session.scalar(
+            text("""SELECT owner FROM local_executions
+            WHERE instance_id=:instance AND task_id=:id AND name='generate_content_podcast'"""),
+            {"instance": instance, "id": task_id},
+        )
+        return decode_podcast_task_owner(raw, instance_id=instance, task_id=task_id)
+
+    async def active_podcast(self, space_id):
+        async with task_session() as session:
+            return await session.scalar(
+                text("""SELECT task_id FROM local_executions
+                WHERE instance_id=:instance AND space_id=:space AND name='generate_content_podcast'
+                AND state IN ('queued','running','cancelling','pending_reconcile')"""),
+                {"instance": runtime_task_namespace().instance_id, "space": space_id},
+            )
+
+    async def retry_podcast(self, session, owner, new_id):
+        changed = await session.execute(
+            text("""UPDATE local_executions SET state='superseded'
+            WHERE task_id=:task_id AND instance_id=:instance_id AND space_id=:search_space_id
+            AND state IN ('failed','pending_reconcile','cancelled')"""),
+            owner,
+        )
+        if not changed.rowcount:
+            raise DispatchUnavailable("Podcast is not eligible for retry")
+        kwargs = dict(
+            owner["payload"],
+            search_space_id=owner["search_space_id"],
+            podcast_id=owner.get("podcast_id"),
+        )
+        await self.enqueue(
+            session, "generate_content_podcast", (), kwargs, task_id=new_id
+        )
+        await session.commit()
+
     async def retry_job(self, session, job, name: TaskName) -> bool:
         """Caller authorizes the job and obtains explicit confirmation first."""
         from uuid import uuid4
+
         from sqlalchemy import update
 
         old = job.celery_task_id
@@ -89,7 +135,7 @@ class LocalTaskDispatcher:
             text("""UPDATE local_executions SET state='superseded'
             WHERE instance_id=:instance AND task_id=:id AND name=:name
             AND state='pending_reconcile' RETURNING payload"""),
-            dict(instance=runtime_task_namespace().instance_id, id=old, name=name),
+            {"instance": runtime_task_namespace().instance_id, "id": old, "name": name},
         )
         if not payload:
             return False
@@ -122,7 +168,7 @@ class LocalTaskDispatcher:
                 text("""UPDATE local_executions SET state=CASE state
                 WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END
                 WHERE instance_id=:instance AND task_id=:id AND state IN ('queued','running')"""),
-                dict(instance=runtime_task_namespace().instance_id, id=task_id),
+                {"instance": runtime_task_namespace().instance_id, "id": task_id},
             )
             await session.commit()
 
@@ -132,7 +178,7 @@ class LocalTaskDispatcher:
                 await session.execute(
                     text("""SELECT state,result FROM local_executions
                 WHERE instance_id=:instance AND task_id=:id"""),
-                    dict(instance=runtime_task_namespace().instance_id, id=task_id),
+                    {"instance": runtime_task_namespace().instance_id, "id": task_id},
                 )
             ).first()
         if not row:
