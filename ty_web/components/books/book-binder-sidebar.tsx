@@ -558,6 +558,7 @@ export function BookBinderSidebar({
             ) : tab === "sources" ? (
                 <BookSourcesPanel
                     bookId={book.id}
+                    searchSpaceId={book.search_space_id}
                     chapterId={activeChapterId}
                     refreshToken={sourcesRefreshToken}
                     onInsertSourceCitation={onInsertSourceCitation}

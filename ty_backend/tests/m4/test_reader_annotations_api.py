@@ -376,7 +376,9 @@ asyncio.run(main())
     )
 
 
-def test_revision_sync_preserves_duplicate_hash_and_orphans_removed_blocks(probe) -> None:
+def test_revision_sync_preserves_duplicate_hash_and_orphans_removed_blocks(
+    probe,
+) -> None:
     probe(
         """
 from app import db

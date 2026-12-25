@@ -567,16 +567,22 @@ async def sync_reader_item_revision(
                             )
                         )
                     elif snap.target_lang:
-                        for (b_id, t_lang, _style), row in inherited_trans_by_key.items():
-                            if b_id == int(target_block.id) and t_lang == snap.target_lang:
+                        for (
+                            b_id,
+                            t_lang,
+                            _style,
+                        ), row in inherited_trans_by_key.items():
+                            if (
+                                b_id == int(target_block.id)
+                                and t_lang == snap.target_lang
+                            ):
                                 matched_trans = row
                                 break
                     if matched_trans is None:
                         snap.annotation.start_offset = None
                         snap.annotation.end_offset = None
-                    elif (
-                        snap.end_offset is not None
-                        and snap.end_offset > len(matched_trans.translated_text or "")
+                    elif snap.end_offset is not None and snap.end_offset > len(
+                        matched_trans.translated_text or ""
                     ):
                         snap.annotation.start_offset = None
                         snap.annotation.end_offset = None

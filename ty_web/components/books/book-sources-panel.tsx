@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
     ExternalLink,
+    Highlighter,
     Loader2,
     Plus,
     Search,
@@ -12,6 +13,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { ImportAnnotationsModal } from "./import-annotations-modal";
 import {
     createBookSource,
     deleteBookSource,
@@ -22,6 +24,7 @@ import {
 
 export interface BookSourcesPanelProps {
     bookId: number;
+    searchSpaceId?: number;
     chapterId: number | null;
     refreshToken?: number;
     onInsertSourceCitation?: (source: BookSourceRead) => void;
@@ -50,6 +53,7 @@ const USAGE_META: Record<string, { label: string; className: string }> = {
 
 export function BookSourcesPanel({
     bookId,
+    searchSpaceId,
     chapterId,
     refreshToken = 0,
     onInsertSourceCitation,
@@ -61,6 +65,8 @@ export function BookSourcesPanel({
     const [query, setQuery] = React.useState("");
     const [scope, setScope] = React.useState<"chapter" | "all">("chapter");
     const [manualOpen, setManualOpen] = React.useState(false);
+    const [importAnnotationsOpen, setImportAnnotationsOpen] =
+        React.useState(false);
     const [manualTitle, setManualTitle] = React.useState("");
     const [manualExcerpt, setManualExcerpt] = React.useState("");
     const [manualRole, setManualRole] =
@@ -275,6 +281,20 @@ export function BookSourcesPanel({
                         全书
                     </button>
                 </div>
+                {typeof searchSpaceId === "number" && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1 rounded-full px-2 text-[10px]"
+                        aria-label="从阅读批注导入"
+                        title="从空间阅读批注卡片批量导入"
+                        onClick={() => setImportAnnotationsOpen(true)}
+                    >
+                        <Highlighter className="h-3 w-3" />
+                        批注
+                    </Button>
+                )}
                 <Button
                     type="button"
                     size="sm"
@@ -377,6 +397,16 @@ export function BookSourcesPanel({
                     </div>
                 )}
             </div>
+            {typeof searchSpaceId === "number" && (
+                <ImportAnnotationsModal
+                    open={importAnnotationsOpen}
+                    searchSpaceId={searchSpaceId}
+                    bookId={bookId}
+                    chapterId={chapterId}
+                    onClose={() => setImportAnnotationsOpen(false)}
+                    onImported={() => void reload()}
+                />
+            )}
         </div>
     );
 }

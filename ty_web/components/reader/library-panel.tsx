@@ -10,6 +10,7 @@ import {
     Database,
     FileText,
     Globe,
+    Highlighter,
     Link2,
     Loader2,
     Plus,
@@ -32,6 +33,7 @@ import {
     type ZenKBDocumentListResponse,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { SpaceAnnotationsPanel } from "./space-annotations-panel"
 
 type SourceFilter = "all" | "local" | "zenkb"
 type KindFilter = "all" | "book" | "article"
@@ -261,6 +263,9 @@ function ShelfCover({
 
 export function LibraryPanel({ searchSpaceId }: ReaderLibraryProps) {
     const router = useRouter()
+    const [activeSection, setActiveSection] = React.useState<
+        "library" | "annotations"
+    >("library")
     const [sourceFilter, setSourceFilter] = React.useState<SourceFilter>("all")
     const [kindFilter, setKindFilter] = React.useState<KindFilter>("all")
     const [selectedCollectionId, setSelectedCollectionId] = React.useState<
@@ -509,6 +514,34 @@ export function LibraryPanel({ searchSpaceId }: ReaderLibraryProps) {
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex rounded-full border border-border/70 bg-card/70 p-0.5 text-xs">
+                        <button
+                            type="button"
+                            onClick={() => setActiveSection("library")}
+                            className={cn(
+                                "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition",
+                                activeSection === "library"
+                                    ? "bg-primary text-primary-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            <BookOpen className="h-3.5 w-3.5" />
+                            书库
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveSection("annotations")}
+                            className={cn(
+                                "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition",
+                                activeSection === "annotations"
+                                    ? "bg-primary text-primary-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground",
+                            )}
+                        >
+                            <Highlighter className="h-3.5 w-3.5" />
+                            批注卡片
+                        </button>
+                    </div>
                     <Button
                         type="button"
                         className="gap-2 rounded-full shadow-sm"
@@ -551,6 +584,8 @@ export function LibraryPanel({ searchSpaceId }: ReaderLibraryProps) {
                 <div className="flex min-h-52 flex-1 items-center justify-center rounded-[2rem] border border-dashed border-border/70 bg-card/50 text-sm text-muted-foreground">
                     正在准备当前空间的书架，请稍候…
                 </div>
+            ) : activeSection === "annotations" ? (
+                <SpaceAnnotationsPanel searchSpaceId={searchSpaceId} />
             ) : (
                 <>
                     {continueEntries.length > 0 && (

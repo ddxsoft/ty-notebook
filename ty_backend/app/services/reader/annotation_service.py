@@ -217,9 +217,7 @@ async def create_annotation(
         else None
     )
     cleaned_style = (
-        _clean_optional_short(
-            translation_style, field="translation_style", max_len=32
-        )
+        _clean_optional_short(translation_style, field="translation_style", max_len=32)
         if side == "translation"
         else None
     )

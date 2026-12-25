@@ -7,10 +7,7 @@ from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PG_MIGRATION_PATH = (
-    BACKEND_ROOT
-    / "alembic"
-    / "versions"
-    / "f1a2b3c4d5e6_add_reader_annotations.py"
+    BACKEND_ROOT / "alembic" / "versions" / "f1a2b3c4d5e6_add_reader_annotations.py"
 )
 
 
