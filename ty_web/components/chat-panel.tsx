@@ -3,6 +3,7 @@
 import * as React from "react"
 import {
     AlertTriangle,
+    BookPlus,
     Bot,
     Check,
     ChevronDown,
@@ -18,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { MarkdownViewer } from "@/components/markdown-viewer"
 import { CitationDrawer } from "@/components/citation-drawer"
+import { SendChatToBookModal } from "@/components/books/send-chat-to-book-modal"
 import { ZenKBSpaceSettings } from "@/components/zenkb-space-settings"
 import {
     createChatThread,
@@ -259,6 +261,8 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
     )
     const [activeCitation, setActiveCitation] =
         React.useState<ZenKBCitationEntry | null>(null)
+    const [chatToBookMessage, setChatToBookMessage] =
+        React.useState<TaiyiChatMessage | null>(null)
 
     const closeCitation = React.useCallback(() => {
         setActiveCitationId(null)
@@ -513,6 +517,25 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
                                                     : "text-card-foreground",
                                             )}
                                         />
+                                        {message.role === "assistant" &&
+                                            Boolean(message.content?.trim()) &&
+                                            !isLoading &&
+                                            searchSpaceId && (
+                                                <div className="mt-2.5 flex items-center justify-end border-t border-border/40 pt-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setChatToBookMessage(
+                                                                message,
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition hover:bg-primary/10 hover:text-primary"
+                                                    >
+                                                        <BookPlus className="h-3.5 w-3.5" />
+                                                        转入书稿
+                                                    </button>
+                                                </div>
+                                            )}
                                     </div>
 
                                     {message.role === "user" && (
@@ -590,6 +613,15 @@ export function ChatPanel({ searchSpaceId, selectedDocumentIds }: ChatPanelProps
                 searchSpaceId={searchSpaceId}
                 citation={activeCitation}
                 onClose={closeCitation}
+            />
+
+            <SendChatToBookModal
+                open={chatToBookMessage !== null}
+                searchSpaceId={searchSpaceId}
+                messageId={chatToBookMessage?.id ?? ""}
+                content={chatToBookMessage?.content ?? ""}
+                citations={chatToBookMessage?.citations}
+                onClose={() => setChatToBookMessage(null)}
             />
         </div>
     )

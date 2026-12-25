@@ -1051,9 +1051,7 @@ async def _require_writing_ai_enabled() -> None:
     if not config.WRITING_ENABLED:
         raise HTTPException(status_code=503, detail="Book writing studio is disabled")
     if not config.WRITING_AI_ENABLED:
-        raise HTTPException(
-            status_code=503, detail="Writing AI features are disabled"
-        )
+        raise HTTPException(status_code=503, detail="Writing AI features are disabled")
 
 
 @router.post(

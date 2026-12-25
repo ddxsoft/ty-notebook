@@ -108,7 +108,9 @@ asyncio.run(main())
     )
 
 
-def test_from_research_apply_append_defers_sources_and_remaps_colliding_keys(probe) -> None:
+def test_from_research_apply_append_defers_sources_and_remaps_colliding_keys(
+    probe,
+) -> None:
     probe(
         """
 import httpx

@@ -208,17 +208,46 @@ export function BookProposalsTab({
             );
         }
         const chapters = payload.chapters;
+        const isAppend = asText(payload.mode) === "append";
+        const pendingSources = Array.isArray(payload.sources_to_create)
+            ? payload.sources_to_create.length
+            : 0;
         return (
-            <div className="space-y-1 text-[10px] text-muted-foreground">
+            <div className="space-y-1.5 text-[10px] text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {isAppend && (
+                        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-semibold text-emerald-700">
+                            仅追加（不覆盖既有章节）
+                        </span>
+                    )}
+                    {pendingSources > 0 && (
+                        <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[9px] text-primary">
+                            采纳后同步入库 {pendingSources} 条素材
+                        </span>
+                    )}
+                </div>
                 {Array.isArray(chapters)
-                    ? chapters.map((chapter, index) => (
-                          <p key={index}>
-                              {asText(
-                                  (chapter as Record<string, unknown>)
-                                      .chapter_key,
-                              ) || `章节 ${index + 1}`}
-                          </p>
-                      ))
+                    ? chapters.map((chapter, index) => {
+                          const row = chapter as Record<string, unknown>;
+                          const level = Number(row.level ?? 1);
+                          const title =
+                              asText(row.title) ||
+                              asText(row.chapter_key) ||
+                              `章节 ${index + 1}`;
+                          return (
+                              <p
+                                  key={index}
+                                  style={{
+                                      paddingLeft: `${Math.max(0, level - 1) * 12}px`,
+                                  }}
+                              >
+                                  <span className="mr-1 font-mono text-[9px] opacity-70">
+                                      [{asText(row.node_kind) || "chapter"}]
+                                  </span>
+                                  {title}
+                              </p>
+                          );
+                      })
                     : null}
             </div>
         );

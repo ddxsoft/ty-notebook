@@ -215,9 +215,7 @@ def create_search_reader_library_tool():
                         blocks_map[int(b.id)] = b
 
                 # Hydrate translations for blocks that matched only on source_text
-                unhydrated = [
-                    b_id for b_id in blocks_map if b_id not in trans_by_block
-                ]
+                unhydrated = [b_id for b_id in blocks_map if b_id not in trans_by_block]
                 if unhydrated:
                     tr_res = await db.execute(
                         select(BlockTranslation)

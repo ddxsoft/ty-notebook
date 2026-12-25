@@ -56,7 +56,9 @@ def stable_citation_key(
         return f"zk-{digest}"
 
     if stype in {"local_document", "local_note"}:
-        ref = str(source_ref_id or chunk_id or document_id or fallback_key or "").strip()
+        ref = str(
+            source_ref_id or chunk_id or document_id or fallback_key or ""
+        ).strip()
         if ref:
             return ref
 
@@ -256,7 +258,9 @@ def _fallback_outline_preview(
     book_type: str,
     citation_keys: list[str],
 ) -> dict[str, Any]:
-    lines = [line.strip() for line in (research_text or "").splitlines() if line.strip()]
+    lines = [
+        line.strip() for line in (research_text or "").splitlines() if line.strip()
+    ]
     headings = [line.lstrip("#").strip() for line in lines if line.startswith("#")]
     title = headings[0][:120] if headings else "研究综合书稿"
     chapters: list[dict[str, Any]] = []
@@ -315,7 +319,11 @@ async def preview_book_from_research(
         '"node_kind": "part|chapter|section", "level": 1, "title": "标题", '
         '"outline_brief": "细纲", "beat_sheet": [], "citation_keys": []}]}\n'
         f"偏好书型: {book_type}\n"
-        + (f"目标已有书名（将作为追加大纲）: {target_book_title}\n" if target_book_title else "")
+        + (
+            f"目标已有书名（将作为追加大纲）: {target_book_title}\n"
+            if target_book_title
+            else ""
+        )
         + (f"可用持久引用键: {', '.join(citation_keys)}\n" if citation_keys else "")
         + f"\n研究内容:\n{rewritten_md[:8000]}"
     )
@@ -333,7 +341,9 @@ async def preview_book_from_research(
         if not isinstance(parsed, dict) or not isinstance(parsed.get("chapters"), list):
             return _fallback_outline_preview(rewritten_md, book_type, citation_keys)
         return {
-            "title": str(parsed.get("title") or target_book_title or "研究综合书稿")[:500],
+            "title": str(parsed.get("title") or target_book_title or "研究综合书稿")[
+                :500
+            ],
             "book_type": str(parsed.get("book_type") or book_type),
             "description": str(parsed.get("description") or "")[:1000],
             "chapters": parsed["chapters"],
@@ -442,7 +452,9 @@ async def apply_book_from_research(
             chapter_key=ch_key,
             node_kind=str(entry.get("node_kind") or "chapter"),
             order_index=idx,
-            level=int(entry.get("level") or (parent_obj.level + 1 if parent_obj else 1)),
+            level=int(
+                entry.get("level") or (parent_obj.level + 1 if parent_obj else 1)
+            ),
             title=str(entry.get("title") or ch_key).strip()[:500],
             status="outlined",
             outline_brief=entry.get("outline_brief"),

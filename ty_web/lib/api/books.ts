@@ -339,6 +339,7 @@ export type SourceType =
     | "zenkb_chunk"
     | "reader_block"
     | "reader_annotation"
+    | "chat_synthesis"
     | "manual_snippet";
 
 export type SourceUsageRole =
@@ -1340,5 +1341,116 @@ export async function publishBookToReader(
             }),
         },
         "发布到阅读器失败",
+    );
+}
+
+export interface ResearchOutlineNode {
+    chapter_key: string;
+    parent_key?: string | null;
+    node_kind: ChapterNodeKind;
+    level: number;
+    title: string;
+    outline_brief?: string | null;
+    beat_sheet?: unknown[];
+    citation_keys?: string[];
+}
+
+export interface FromResearchPreviewResponse {
+    title: string;
+    book_type: BookType;
+    description: string;
+    chapters: ResearchOutlineNode[];
+}
+
+export interface FromResearchApplyResponse {
+    mode: "create_new" | "append";
+    book_id: number;
+    proposal_id: number | null;
+    created_chapter_ids: number[];
+}
+
+export async function importChatToBookSources(
+    bookId: number,
+    payload: {
+        chapter_id?: number | null;
+        title: string;
+        content_md: string;
+        usage_role?: SourceUsageRole;
+        author_note?: string | null;
+        include_citations?: boolean;
+        citations?: Record<string, unknown>;
+        source_ref_id?: string | null;
+    },
+): Promise<BookSourceRead[]> {
+    return requestJson<BookSourceRead[]>(
+        `/books/${bookId}/from-chat/sources`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "保存研究结论为素材失败",
+    );
+}
+
+export async function createChapterDraftFromChat(
+    bookId: number,
+    payload: {
+        title: string;
+        content_md: string;
+        parent_id?: number | null;
+        node_kind?: ChapterNodeKind;
+        status?: ChapterStatus;
+        citations?: Record<string, unknown>;
+    },
+): Promise<{ chapter: ChapterRead; sources: BookSourceRead[] }> {
+    return requestJson<{ chapter: ChapterRead; sources: BookSourceRead[] }>(
+        `/books/${bookId}/from-chat/draft-chapter`,
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "从研究结论生成草稿章失败",
+    );
+}
+
+export async function previewBookFromResearch(payload: {
+    search_space_id: number;
+    research_text: string;
+    citations?: Record<string, unknown>;
+    target_book_id?: number | null;
+    book_type?: BookType;
+}): Promise<FromResearchPreviewResponse> {
+    return requestJson<FromResearchPreviewResponse>(
+        "/books/from-research/preview",
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "AI 提炼大纲预览失败",
+    );
+}
+
+export async function applyBookFromResearch(payload: {
+    search_space_id: number;
+    mode: "create_new" | "append";
+    target_book_id?: number | null;
+    title: string;
+    book_type?: BookType;
+    description?: string | null;
+    research_text?: string;
+    citations?: Record<string, unknown>;
+    chapters: ResearchOutlineNode[];
+}): Promise<FromResearchApplyResponse> {
+    return requestJson<FromResearchApplyResponse>(
+        "/books/from-research/apply",
+        {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: JSON.stringify(payload),
+        },
+        "应用研究大纲失败",
     );
 }
