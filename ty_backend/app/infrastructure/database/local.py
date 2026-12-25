@@ -308,7 +308,9 @@ async def verified_instance_id(settings: DatabaseSettings) -> str:
             )
 
         differences = await _schema_differences(
-            engine, include_search_tables=target in ("0003_search", "0004_executions")
+            engine,
+            include_search_tables=target
+            in ("0003_search", "0004_executions", "0005_local_owner"),
         )
         if differences:
             preview = "；".join(differences[:10])
@@ -463,7 +465,12 @@ async def _write_business_binding(
             await connection.run_sync(OAuthAccount.__table__.create, checkfirst=True)
         await connection.execute(text(INSTANCE_DDL))
         columns = await connection.exec_driver_sql("PRAGMA table_info(local_instance)")
-        if "auth_branch" not in {row[1] for row in columns}:
+        names = {row[1] for row in columns}
+        if head_revision() == "0005_local_owner" and "owner_user_id" not in names:
+            await connection.exec_driver_sql(
+                "ALTER TABLE local_instance ADD COLUMN owner_user_id TEXT"
+            )
+        if "auth_branch" not in names:
             await connection.exec_driver_sql(
                 "ALTER TABLE local_instance ADD COLUMN auth_branch TEXT"
             )
@@ -650,7 +657,7 @@ async def _schema_differences(
         expected = dict(db.Base.metadata.tables)
         if include_search_tables:
             expected.update(LOCAL_SEARCH_TABLES)
-        if head_revision() == "0004_executions":
+        if head_revision() in ("0004_executions", "0005_local_owner"):
             from app.infrastructure.database.executions_v1 import executions
 
             expected[executions.name] = executions
@@ -668,6 +675,10 @@ async def _schema_differences(
             differences.extend(_compare_table(inspector, expected[name], name))
 
         differences.extend(_compare_auth(inspector, actual_tables))
+        if head_revision() == "0005_local_owner" and "owner_user_id" not in {
+            col["name"] for col in inspector.get_columns(INSTANCE_TABLE)
+        }:
+            differences.append("缺列 local_instance.owner_user_id")
         if "auth_branch" in {
             col["name"] for col in inspector.get_columns(INSTANCE_TABLE)
         }:

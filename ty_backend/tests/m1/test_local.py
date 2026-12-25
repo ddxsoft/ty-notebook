@@ -101,13 +101,15 @@ def test_init_creates_paired_files_and_binding(sandbox: Path, tmp_path: Path) ->
 
     assert result.returncode == 0, result.stderr[-2500:]
     data = _probe(sandbox, tmp_path, "inspect")
-    assert data["version"] == "0004_executions"
+    assert data["version"] == "0005_local_owner"
     assert data["journal_mode"].lower() == "wal"
     assert data["instance_bound"] is True
     assert "local_instance" in data["tables"]
     assert "local_alembic_version" in data["tables"]
     assert "local_import_jobs" in data["tables"]
-    assert len(data["tables"]) == 38  # local_executions + 26 业务 + 3 管理 + 2 绑定/版本 + 6 FTS5
+    assert (
+        len(data["tables"]) == 38
+    )  # local_executions + 26 业务 + 3 管理 + 2 绑定/版本 + 6 FTS5
     assert "local_instance" in data["checkpoint_tables"]
 
 
@@ -284,7 +286,12 @@ def test_upgrade_from_frozen_baseline(sandbox, tmp_path, baseline):
 
     revisions = [
         sandbox / "alembic_sqlite" / "versions" / name
-        for name in ("0002_oauth.py", "0003_search.py", "0004_executions.py")
+        for name in (
+            "0002_oauth.py",
+            "0003_search.py",
+            "0004_executions.py",
+            "0005_local_owner.py",
+        )
         if name > baseline + ".py"
     ]
     saved = [revision.rename(tmp_path / revision.name) for revision in revisions]
