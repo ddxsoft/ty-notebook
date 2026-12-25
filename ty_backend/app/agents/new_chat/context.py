@@ -35,22 +35,24 @@ class CitationEntry:
 
 
 class CitationRegistry:
-    """Per-request registry mapping short handles (`zk-1`) to full citation metadata."""
+    """Per-request registry mapping short handles (`zk-1`, `rd-1`) to full citation metadata."""
 
     def __init__(self, prefix: str = "zk") -> None:
         self._prefix = prefix
         self._entries: dict[str, CitationEntry] = {}
         self._dedupe: dict[tuple[str, str], str] = {}
-        self._counter = 0
+        self._counters: dict[str, int] = {}
 
-    def register(self, entry: CitationEntry) -> str:
+    def register(self, entry: CitationEntry, *, prefix: str | None = None) -> str:
         identity = (entry.source, entry.chunk_id)
         existing = self._dedupe.get(identity)
         if existing is not None:
             return existing
 
-        self._counter += 1
-        key = f"{self._prefix}-{self._counter}"
+        resolved_prefix = (prefix or self._prefix).strip() or self._prefix
+        next_num = self._counters.get(resolved_prefix, 0) + 1
+        self._counters[resolved_prefix] = next_num
+        key = f"{resolved_prefix}-{next_num}"
         self._entries[key] = entry
         self._dedupe[identity] = key
         return key

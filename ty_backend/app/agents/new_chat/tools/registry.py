@@ -44,6 +44,10 @@ from .display_image import create_display_image_tool
 from .knowledge_base import create_search_knowledge_base_tool
 from .link_preview import create_link_preview_tool
 from .podcast import create_generate_podcast_tool
+from .reader import (
+    create_read_reader_blocks_tool,
+    create_search_reader_library_tool,
+)
 from .scrape_webpage import create_scrape_webpage_tool
 from .writing import (
     create_get_book_overview_tool,
@@ -142,6 +146,19 @@ BUILTIN_TOOLS: list[ToolDefinition] = [
         name="read_zenkb_document",
         description="Read a ZenKB document page by page using a citation handle",
         factory=lambda deps: create_read_zenkb_document_tool(),
+        requires=[],
+    ),
+    # Reader library read-only tools - hidden when READER_ENABLED is false
+    ToolDefinition(
+        name="search_reader_library",
+        description="Search ready books, translations, and highlight annotations in the current space's reader library",
+        factory=lambda deps: create_search_reader_library_tool(),
+        requires=[],
+    ),
+    ToolDefinition(
+        name="read_reader_blocks",
+        description="Expand neighboring paragraphs around a reader citation handle or read a chapter slice",
+        factory=lambda deps: create_read_reader_blocks_tool(),
         requires=[],
     ),
     # Book writing tools - hidden by TaiyiDynamicPromptMiddleware outside writing mode

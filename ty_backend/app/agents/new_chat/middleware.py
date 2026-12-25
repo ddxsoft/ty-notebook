@@ -16,6 +16,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from app.agents.new_chat.context import TaiyiContext
 from app.agents.new_chat.progress_events import emit_custom_event
 from app.agents.new_chat.system_prompt import build_zenkb_prompt_addendum
+from app.agents.new_chat.tools.reader import READER_TOOL_NAMES
 from app.agents.new_chat.tools.writing import WRITING_TOOL_NAMES
 from app.agents.new_chat.tools.zenkb import ZENKB_TOOL_NAMES
 from app.config import config
@@ -39,6 +40,13 @@ space or user's memory, and do not claim to remember something that is absent fr
 </long_term_memory>
 """.strip()
 
+READER_LIBRARY_PROMPT_ADDENDUM = """
+<reader_library>
+The current search space has access to the Reader Library (`search_reader_library` and `read_reader_blocks`), covering imported EPUB/PDF/Markdown/Web books, bilingual translations, and user highlight annotations.
+When citing evidence returned by Reader tools, use the exact `[citation:rd-N]` handle returned by the tool and never invent handles that were not returned.
+</reader_library>
+""".strip()
+
 WRITING_WORKSPACE_PROMPT_ADDENDUM = """
 <writing_workspace_context>
 The user is writing a book with Taiyi's book studio. The current run is bound to
@@ -53,7 +61,7 @@ Hard rules (human-in-the-loop):
   patches, outline changes) go through `propose_book_update`, which queues a
   pending proposal for the author to review. Explain what you proposed and why.
 - Cite only handles returned by the tools or present in this context
-  (`[citation:123]`, `[citation:zk-N]`). If evidence is missing, say so or use
+  (`[citation:123]`, `[citation:zk-N]`, `[citation:rd-N]`). If evidence is missing, say so or use
   `propose_book_update` to flag a TODO instead of inventing sources.
 - Follow the book's style guide and forbidden-phrase list exactly.
 
@@ -125,6 +133,11 @@ class TaiyiDynamicPromptMiddleware(AgentMiddleware):
                 hidden_tool_names.add("task")
         else:
             addenda.append(build_zenkb_prompt_addendum(ctx.zenkb_collection_catalog))
+
+        if not config.READER_ENABLED:
+            hidden_tool_names.update(READER_TOOL_NAMES)
+        else:
+            addenda.append(READER_LIBRARY_PROMPT_ADDENDUM)
 
         if not ctx.writing_mode or ctx.book_id is None:
             # Home chat and reader companion runs keep the v0.2.0 tool surface.
