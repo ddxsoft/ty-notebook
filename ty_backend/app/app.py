@@ -65,7 +65,11 @@ async def lifespan(app: FastAPI):
         stack.callback(clear_agent_cache)
         await setup_memory_store_tables()
         await init_zenkb_client()
-        if config.DEV_AUTO_USER:
+        if (current_settings() or bootstrap()).is_local:
+            from app.routes.local_session_routes import clear_launch_ticket
+
+            clear_launch_ticket()
+        elif config.DEV_AUTO_USER:
             from app.services.dev_user_service import ensure_dev_user_token
 
             async for session in get_async_session():
@@ -87,7 +91,12 @@ app = FastAPI(lifespan=lifespan, version="0.4.0")
 
 # Add ProxyHeaders middleware FIRST to trust proxy headers (e.g., from Cloudflare)
 # This ensures FastAPI uses HTTPS in redirects when behind a proxy
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
+if (current_settings() or bootstrap()).is_local:
+    from app.routes.local_session_routes import router as local_router
+
+    app.include_router(local_router, prefix="/api/v1")
+else:
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # Add CORS middleware
 # When using credentials, we must specify exact origins (not "*")

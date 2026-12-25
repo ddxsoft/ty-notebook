@@ -54,6 +54,17 @@ async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db
 
 
 def get_jwt_strategy() -> JWTStrategy[models.UP, models.ID]:
+    from app.bootstrap import current_settings
+
+    settings = current_settings()
+    if settings and settings.is_local:
+        from app.infrastructure.tasks.namespace import runtime_task_namespace
+
+        return JWTStrategy(
+            secret=SECRET,
+            lifetime_seconds=3600 * 24,
+            token_audience=[f"local:{runtime_task_namespace().instance_id}"],
+        )
     return JWTStrategy(secret=SECRET, lifetime_seconds=3600 * 24)
 
 
