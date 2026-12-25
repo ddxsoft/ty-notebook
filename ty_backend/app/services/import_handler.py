@@ -16,6 +16,7 @@ async def _process_file_upload(
     expected_generation: str | None = None,
     instance_id: str | None = None,
     request_id: str | None = None,
+    execution_id: str | None = None,
 ):
     """Process file upload with new session."""
     from pathlib import Path
@@ -35,6 +36,7 @@ async def _process_file_upload(
                 validate_local_import_actor,
             )
 
+            session.info["local_execution_id"] = execution_id
             if not instance_id or not request_id:
                 raise RuntimeError(
                     "Local import message is missing its instance or request id"

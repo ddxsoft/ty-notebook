@@ -163,14 +163,39 @@ class LocalTaskDispatcher:
         return True
 
     async def revoke(self, task_id: str, *, terminate: bool = False) -> None:
+        ns = runtime_task_namespace()
+        staged = None
         async with task_session() as session:
-            await session.execute(
-                text("""UPDATE local_executions SET state=CASE state
-                WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END
-                WHERE instance_id=:instance AND task_id=:id AND state IN ('queued','running')"""),
-                {"instance": runtime_task_namespace().instance_id, "id": task_id},
-            )
+            row = (
+                await session.execute(
+                    text("""UPDATE local_executions SET state=CASE
+                    WHEN state='queued' OR name='process_file_upload' THEN 'cancelled'
+                    ELSE 'cancelling' END
+                    WHERE instance_id=:instance AND task_id=:id AND state IN ('queued','running')
+                    RETURNING name,payload"""),
+                    {"instance": ns.instance_id, "id": task_id},
+                )
+            ).first()
+            if row and row.name == "process_file_upload":
+                _, kwargs = json.loads(row.payload)
+                # The same write lock fences revalidate_local_import before publication.
+                staged = await session.scalar(
+                    text("""DELETE FROM local_import_jobs
+                    WHERE instance_id=:instance AND request_id=:request
+                    AND NOT EXISTS (SELECT 1 FROM local_executions WHERE instance_id=:instance
+                        AND name='process_file_upload' AND state IN ('queued','running')
+                        AND json_extract(payload,'$[1].request_id')=:request)
+                    RETURNING staged_path"""),
+                    {"instance": ns.instance_id, "request": kwargs["request_id"]},
+                )
             await session.commit()
+        if staged:
+            from contextlib import suppress
+
+            path = (ns.file_root / staged).resolve()
+            if path.is_relative_to((ns.file_root / "imports").resolve()):
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
 
     async def state(self, task_id: str) -> TaskSnapshot:
         async with task_session() as session:

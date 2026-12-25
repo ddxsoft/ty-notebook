@@ -277,13 +277,15 @@ def test_celery_refuses_missing_database(sandbox, tmp_path, signal):
     assert not (tmp_path / "data" / "ty-notebook.db").exists()
 
 
-def test_upgrade_from_frozen_baseline(sandbox, tmp_path):
+@pytest.mark.parametrize("baseline", ["0001_local", "0003_search"])
+def test_upgrade_from_frozen_baseline(sandbox, tmp_path, baseline):
     import sqlite3
     from contextlib import closing
 
     revisions = [
         sandbox / "alembic_sqlite" / "versions" / name
         for name in ("0002_oauth.py", "0003_search.py", "0004_executions.py")
+        if name > baseline + ".py"
     ]
     saved = [revision.rename(tmp_path / revision.name) for revision in revisions]
     assert _migrate(sandbox, tmp_path, "init").returncode == 0
@@ -313,7 +315,7 @@ def test_upgrade_from_frozen_baseline(sandbox, tmp_path):
             if file == db:
                 assert saved_db.execute(
                     "select version_num from local_alembic_version"
-                ).fetchone() == ("0001_local",)
+                ).fetchone() == (baseline,)
             else:
                 assert live.execute("select id from sentinel").fetchone() == (42,)
 

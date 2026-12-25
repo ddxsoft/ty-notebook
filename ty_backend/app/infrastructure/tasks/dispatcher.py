@@ -23,7 +23,7 @@ class DispatchUnavailable(RuntimeError):  # noqa: N818 - public contract name
     """The broker, backend or worker connection could not be reached."""
 
 
-class DispatchUnconfirmed(DispatchUnavailable):  # noqa: N818
+class DispatchUnconfirmed(DispatchUnavailable):
     """The sender may still deliver this execution after our wait ends."""
 
 
@@ -58,6 +58,13 @@ class TaskDispatcher(Protocol):
 
 def get_task_dispatcher() -> TaskDispatcher:
     """FastAPI dependency and application assembly entry point."""
+    from app.config import config
+
+    if config.is_local:
+        from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+        return LocalTaskDispatcher()
+
     from app.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
 
     return CeleryTaskDispatcher()

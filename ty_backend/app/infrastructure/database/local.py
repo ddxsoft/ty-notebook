@@ -231,7 +231,7 @@ async def _upgrade_locked(
         raise LocalDatabaseError(
             "不支持移除 Google 认证，请恢复 GOOGLE 配置或恢复切换前的备份"
         )
-    enable_google = current == target and google and not has_oauth
+    enable_google = google and not has_oauth
     if current == target and not enable_google:
         await check_local(settings)
         return {**_summary(settings, db_path, checkpoint_path, created=False)}
@@ -246,7 +246,7 @@ async def _upgrade_locked(
         raise LocalDatabaseError("升级前必须提供 --backup-dir 以保存两个数据库的备份")
     await asyncio.to_thread(_backup_pair, db_path, checkpoint_path, backup_dir)
 
-    if not enable_google:
+    if current != target:
         await asyncio.to_thread(_upgrade_database, settings)
 
     engine = make_engine(settings)
@@ -460,7 +460,7 @@ async def _write_business_binding(
         if enable_google:
             from app.db import OAuthAccount
 
-            await connection.run_sync(OAuthAccount.__table__.create)
+            await connection.run_sync(OAuthAccount.__table__.create, checkfirst=True)
         await connection.execute(text(INSTANCE_DDL))
         columns = await connection.exec_driver_sql("PRAGMA table_info(local_instance)")
         if "auth_branch" not in {row[1] for row in columns}:

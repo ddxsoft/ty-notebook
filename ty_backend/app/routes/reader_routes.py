@@ -1394,7 +1394,10 @@ async def import_reader_file(
                     "_local_parse": state,
                 }
                 from functools import partial
-                from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+                from app.infrastructure.tasks.local_dispatcher import (
+                    LocalTaskDispatcher,
+                )
 
                 local_queue = isinstance(dispatcher, LocalTaskDispatcher)
                 if not local_queue:

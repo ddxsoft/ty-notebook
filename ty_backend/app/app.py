@@ -48,7 +48,8 @@ async def verify_database_startup():
         await check_server(settings)
     namespace = resolve_task_namespace(settings)
     verify_task_target(settings, namespace)
-    configure_task_runtime(namespace)
+    if not settings.is_local:
+        configure_task_runtime(namespace)
     set_active_task_namespace(namespace)
 
 

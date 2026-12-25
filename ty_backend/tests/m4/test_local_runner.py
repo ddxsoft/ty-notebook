@@ -41,10 +41,16 @@ from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
 from app.infrastructure.tasks.local_runner import run_once, instance_lock
 from app.services.knowledge_base_service import KnowledgeBaseService
 
-d = LocalTaskDispatcher()
-app.dependency_overrides[get_task_dispatcher] = lambda: d
+d = get_task_dispatcher()
+assert isinstance(d, LocalTaskDispatcher)
+import sys
+def reject_broker(event, args):
+    if event == "socket.connect" and args[1][1] in {6379, 6381}:
+        raise AssertionError("unexpected Redis connection")
+sys.addaudithook(reject_broker)
 async def main():
     async with app.router.lifespan_context(app):
+        assert "app.celery_app" not in sys.modules
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             registered = await client.post("/auth/register", json={"email": "reader-index@example.com", "password": "reader-password-123"})
@@ -89,13 +95,45 @@ async def main():
                     dict(instance_id=local_id, expected_generation=generation), task_id="index")
                 assert await run_once()
                 assert (await d.state("index")).state == "COMPLETED"
-                await d.submit("writing.run_book_job", (99,), {}, task_id="cancel")
-                await d.revoke("cancel")
+                from app.services.file_import_dispatch import queue_file_import
+                from unittest.mock import patch
+                from app.services import local_document_write
+                async def upload():
+                    async with db.async_session_maker() as session:
+                        return await queue_file_import(session, d, filename="cancel.md",
+                            content=original, search_space_id=space_id, user_id=user_id)
+                first = await upload()
+                await d.revoke(first["task_id"])
+                second = await upload()
+                assert second["status"] == "accepted", second
+                original_check = local_document_write.revalidate_local_import
+                async def cancel_before_write(*args, **kwargs):
+                    await d.revoke(second["task_id"])
+                    await original_check(*args, **kwargs)
+                with patch.object(local_document_write,"revalidate_local_import",cancel_before_write):
+                    assert await run_once()
+                assert (await d.state(second["task_id"])).state == "CANCELLED"
                 assert not await run_once()
             async with db.async_session_maker() as session:
                 assert await session.scalar(text("SELECT count(*) FROM local_import_jobs")) == 0
                 assert await session.scalar(text("SELECT count(*) FROM documents")) == 1
                 assert await KnowledgeBaseService(session).search_documents("bamboo reader phrase", space_id, top_k=20)
+            config.TRANSLATION_ENABLED = True
+            url = f"/api/v1/reader/items/{item_id}/translate-jobs"
+            data = {"target_lang":"zh-CN","style":"standard"}
+            submitted = await client.post(url, headers=auth, json=data)
+            assert submitted.status_code == 200, submitted.text
+            job = submitted.json()
+            from app.infrastructure.tasks.local_runner import recover
+            await recover(restored=True)
+            duplicate = await client.post(url, headers=auth, json=data)
+            assert duplicate.status_code == 409, duplicate.text
+            retry = "/api/v1/reader/translate-jobs/" + str(job["id"]) + "/retry"
+            assert (await client.post(retry,headers=auth)).status_code == 409
+            retried = await client.post(retry+"?confirm_duplicate_cost=true", headers=auth)
+            assert retried.status_code == 200, retried.text
+            assert retried.json()["celery_task_id"] != job["celery_task_id"]
+            assert (await client.post(retry+"?confirm_duplicate_cost=true",headers=auth)).status_code == 409
 asyncio.run(main())
 """)
 
@@ -125,6 +163,12 @@ async def main():
     await runner.recover(restored=True)
     assert not await runner.run_once()
     assert (await d.state("snapshot")).state == "PENDING_RECONCILE"
+    async def receipt_failed(*args):
+        return False
+    runner.execute = receipt_failed
+    await d.submit("translate_reader_item_task", (43,), {}, task_id="uncertain")
+    assert await runner.run_once()
+    assert (await d.state("uncertain")).state == "PENDING_RECONCILE"
 asyncio.run(main())
 """)
 

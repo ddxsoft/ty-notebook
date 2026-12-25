@@ -161,9 +161,13 @@ async def _generate_content_podcast(
                     task_id,
                     type(exc).__name__,
                 )
+                if local:
+                    raise
                 still_owned = False
             if not still_owned:
                 await session.rollback()
+                if local:
+                    return {"status": "pending_reconcile"}
                 return {
                     "status": "cancelled",
                     "error": "Podcast task was superseded",

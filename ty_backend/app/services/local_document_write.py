@@ -155,6 +155,13 @@ async def revalidate_local_import(
         )
         if not locked.rowcount:
             raise StaleLocalImportError("Local import lease expired")
+        if execution_id := session.info.get("local_execution_id"):
+            # Commit the terminal state with the document, so late cancellation loses.
+            saved = await session.execute(text("""UPDATE local_executions
+                SET state='completed' WHERE task_id=:id AND instance_id=:instance
+                AND state='running'"""), {"id":execution_id,"instance":instance_id})
+            if not saved.rowcount:
+                raise StaleLocalImportError("Local delivery was cancelled")
     if await current_instance_id(session) != instance_id:
         raise RuntimeError("Local import instance changed while parsing")
     await validate_local_import_actor(

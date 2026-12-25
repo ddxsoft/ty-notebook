@@ -612,3 +612,13 @@ async def test_timeout_preserves_job_for_reconciliation(monkeypatch):
     assert response.status_code == 200
     assert response.json()["status"] == "queued"
     assert response.json()["error_message"] == "Dispatch confirmation pending"
+
+
+def test_profile_selects_dispatcher(monkeypatch):
+    from app.infrastructure.tasks.celery_dispatcher import CeleryTaskDispatcher
+    from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+
+    monkeypatch.setattr(type(config), "is_local", True)
+    assert isinstance(get_task_dispatcher(), LocalTaskDispatcher)
+    monkeypatch.setattr(type(config), "is_local", False)
+    assert isinstance(get_task_dispatcher(), CeleryTaskDispatcher)

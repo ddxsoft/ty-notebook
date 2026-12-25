@@ -149,9 +149,10 @@ async def exercise_business_flow(stack: dict) -> dict:
     provider = Provider()
     async with db.async_session_maker() as session:
         if config.is_local:
+            from unittest.mock import patch
+
             from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
             from app.infrastructure.tasks.local_runner import run_once
-            from unittest.mock import patch
 
             dispatcher = LocalTaskDispatcher()
             await dispatcher.submit(

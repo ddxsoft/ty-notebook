@@ -228,15 +228,20 @@ def test_explicit_namespace_requires_complete_and_matching_local_binding(
     with pytest.raises(TaskNamespaceError, match="fingerprint"):
         resolve_task_namespace(settings)
     monkeypatch.delenv("TASK_NAMESPACE_FINGERPRINT")
-    for missing in (
-        "TASK_FILE_ROOT",
-        "CELERY_BROKER_URL",
-        "CELERY_RESULT_BACKEND",
-    ):
+    with monkeypatch.context() as context:
+        context.delenv("TASK_FILE_ROOT")
+        with pytest.raises(TaskNamespaceError, match="TASK_FILE_ROOT"):
+            resolve_task_namespace(settings)
+    with monkeypatch.context() as context:
+        context.delenv("CELERY_BROKER_URL")
+        context.delenv("CELERY_RESULT_BACKEND")
+        assert resolve_task_namespace(settings).instance_id == namespace.instance_id
+    for missing in ("TASK_FILE_ROOT", "CELERY_BROKER_URL", "CELERY_RESULT_BACKEND"):
         with monkeypatch.context() as context:
+            server, _, _, _ = _server_namespace(tmp_path, context)
             context.delenv(missing)
             with pytest.raises(TaskNamespaceError, match=missing):
-                resolve_task_namespace(settings)
+                resolve_task_namespace(server)
     monkeypatch.setenv("TASK_INSTANCE_ID", str(uuid.uuid4()))
     with pytest.raises(TaskNamespaceError, match="TASK_INSTANCE_ID"):
         resolve_task_namespace(settings)

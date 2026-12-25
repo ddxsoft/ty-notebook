@@ -43,7 +43,11 @@ from app.schemas.translation import (
     TranslationJobRead,
     TranslationStatusResponse,
 )
-from app.services.task_recovery import PENDING_RECEIPT, classify_task_receipt, settle_dispatch
+from app.services.task_recovery import (
+    PENDING_RECEIPT,
+    classify_task_receipt,
+    settle_dispatch,
+)
 from app.services.translation.base import TranslationConfigError
 from app.services.translation.factory import (
     get_translation_provider,
@@ -292,11 +296,14 @@ async def create_translation_job(
         raise HTTPException(status_code=404, detail="Reader chapter not found")
 
     if not payload.dry_run:
+        active_states = ("queued", "running")
+        if config.is_local:
+            active_states += ("pending_reconcile",)
         active_statement = select(TranslationJob).where(
             TranslationJob.reader_item_id == item_id,
             TranslationJob.target_lang == payload.target_lang,
             TranslationJob.style == payload.style,
-            TranslationJob.status.in_(("queued", "running")),
+            TranslationJob.status.in_(active_states),
         )
         if payload.chapter_id is None:
             active_statement = active_statement.where(
@@ -312,7 +319,11 @@ async def create_translation_job(
             raise HTTPException(
                 status_code=409,
                 detail={
-                    "message": "An equivalent pre-translation job is already active",
+                    "message": (
+                        "Verify the interrupted translation before retrying"
+                        if active_job.status == "pending_reconcile"
+                        else "An equivalent pre-translation job is already active"
+                    ),
                     "job_id": active_job.id,
                 },
             )

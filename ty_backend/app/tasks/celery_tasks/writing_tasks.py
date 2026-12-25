@@ -8,8 +8,8 @@ from app.services.writing.job_handler import (
     _execute_book_job,
     _finish_job,
     _job_status,
-    _update_progress,
     _run_book_job_with_owned_engine,
+    _update_progress,
 )
 
 
@@ -34,7 +34,7 @@ __all__ = [
     "TERMINAL_STATUSES",
     "_execute_book_job",
     "_finish_job",
-    "_update_progress",
     "_job_status",
+    "_update_progress",
     "run_book_job_task",
 ]

@@ -44,7 +44,7 @@ async def execute(name, args, kwargs, task_id):
         from app.services.import_handler import _process_file_upload
 
         args[0] = str(runtime_task_namespace().file_root / args[0])
-        await _process_file_upload(*args, **kwargs)
+        await _process_file_upload(*args, **kwargs, execution_id=task_id)
         async with task_session() as session:
             status = await session.scalar(
                 text("SELECT status FROM local_import_jobs WHERE request_id=:id"),
@@ -76,19 +76,19 @@ async def execute(name, args, kwargs, task_id):
     raise ValueError("Unknown task name")
 
 
-async def recover(*, restored=False):
-    """Called only under the process lock. Never replay uncertain paid work."""
+async def recover(*, restored=False, finished_id=None):
+    """Resolve stale or just-finished deliveries against their business records."""
     instance = runtime_task_namespace().instance_id
     async with task_session() as session:
         rows = (
             await session.execute(
                 text("""
             SELECT task_id,name,payload,state,external_pending FROM local_executions
-            WHERE instance_id=:instance AND (state IN ('running','cancelling')
+            WHERE instance_id=:instance AND (:finished IS NULL OR task_id=:finished) AND (state IN ('running','cancelling')
                 OR (:restored AND state='queued' AND name IN
                     ('writing.run_book_job','translate_reader_item_task','generate_content_podcast')))
         """),
-                {"instance": instance, "restored": restored},
+                {"instance": instance, "restored": restored, "finished": finished_id},
             )
         ).all()
         for row in rows:
@@ -107,7 +107,12 @@ async def recover(*, restored=False):
                     state = "cancelled"
                 elif job and job.status in ("completed", "cancelled", "failed"):
                     state = job.status
-                elif job and job.status == "queued" and not restored:
+                elif (
+                    job
+                    and job.status == "queued"
+                    and not restored
+                    and finished_id is None
+                ):
                     # Both business handlers claim the row before touching the provider.
                     state = "queued"
                 elif job:
@@ -205,10 +210,15 @@ async def run_once() -> bool:
     except Exception as exc:
         logger.error("Local task %s failed (%s)", row.task_id, type(exc).__name__)
         state = "failed"
+    if row.name in ("translate_reader_item_task", "writing.run_book_job") or (
+        state == "failed" and row.name == "generate_content_podcast"
+    ):
+        await recover(finished_id=row.task_id)
+        return True
     async with task_session() as session:
         await session.execute(
             text("""UPDATE local_executions SET state=CASE
-            WHEN state='cancelling' THEN 'cancelled' ELSE :state END,
+            WHEN state='cancelling' AND :state NOT IN ('pending_reconcile','completed') THEN 'cancelled' ELSE :state END,
             external_pending=(:state='pending_reconcile'), result=:result WHERE task_id=:id AND instance_id=:instance
             AND state IN ('running','cancelling')"""),
             {
