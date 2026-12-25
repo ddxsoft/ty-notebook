@@ -33,6 +33,7 @@ asyncio.run(main())
 def test_local_import_reader_reindex(probe):
     probe(r"""
 import httpx
+from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 from app import db
 from app.app import app
@@ -124,10 +125,29 @@ async def main():
             submitted = await client.post(url, headers=auth, json=data)
             assert submitted.status_code == 200, submitted.text
             job = submitted.json()
+            queued = (await client.get(url, headers=auth)).json()[0]
+            assert queued["status"] == "queued" and queued["can_retry_paid"] is False, queued
+            async with db.async_session_maker() as session:
+                await session.execute(
+                    text(
+                        "UPDATE translation_jobs SET created_at=:old, error_message=:receipt "
+                        "WHERE id=:id"
+                    ),
+                    {
+                        "old": (datetime.now(UTC) - timedelta(seconds=120)).isoformat(),
+                        "receipt": "Dispatch confirmation pending",
+                        "id": job["id"],
+                    },
+                )
+                await session.commit()
+            inferred = (await client.get(url, headers=auth)).json()[0]
+            assert inferred["status"] == "pending_reconcile", inferred
+            assert inferred["can_retry_paid"] is False, inferred
             from app.infrastructure.tasks.local_runner import recover
             await recover(restored=True)
             duplicate = await client.post(url, headers=auth, json=data)
             assert duplicate.status_code == 409, duplicate.text
+            assert (await client.get(url,headers=auth)).json()[0]["can_retry_paid"]
             retry = "/api/v1/reader/translate-jobs/" + str(job["id"]) + "/retry"
             assert (await client.post(retry,headers=auth)).status_code == 409
             retried = await client.post(retry+"?confirm_duplicate_cost=true", headers=auth)
@@ -190,10 +210,28 @@ async def main():
     async with db.async_session_maker() as session:
         user = db.User(email="audio@example.com", hashed_password="x", is_active=True)
         other = db.User(email="other@example.com", hashed_password="x", is_active=True)
-        session.add_all([user,other])
+        viewer = db.User(email="audio-viewer@example.com", hashed_password="x", is_active=True)
+        session.add_all([user,other,viewer])
         await session.flush()
         space = db.SearchSpace(name="Podcast", user_id=user.id)
         session.add(space)
+        await session.flush()
+        session.add(db.SearchSpaceMembership(search_space_id=space.id,user_id=user.id,is_owner=True))
+        role = db.SearchSpaceRole(
+            name="Podcast reader",
+            permissions=[db.Permission.PODCASTS_READ.value],
+            search_space_id=space.id,
+        )
+        session.add(role)
+        await session.flush()
+        session.add(
+            db.SearchSpaceMembership(
+                search_space_id=space.id,
+                user_id=viewer.id,
+                role_id=role.id,
+                is_owner=False,
+            )
+        )
         await session.commit()
         runtime = SimpleNamespace(context=SimpleNamespace(search_space_id=space.id,user_id=str(user.id)))
         generate = tool.create_generate_podcast_tool().coroutine
@@ -210,6 +248,45 @@ async def main():
                     assert exc.status_code == 403, exc
                 else:
                     raise AssertionError("foreign user allowed")
+            active = await routes.active_podcast_task(space.id, session, user, d)
+            assert active == {
+                "task_id": task,
+                "status": "processing",
+                "can_retry_paid": False,
+            }, active
+            import time
+            with patch.object(routes.time, "time", return_value=time.time() + 3600):
+                stale = await routes.active_podcast_task(space.id, session, user, d)
+            assert stale == {
+                "task_id": task,
+                "status": "pending_reconcile",
+                "can_retry_paid": False,
+            }, stale
+            from app.infrastructure.tasks.local_runner import recover
+            await recover(restored=True)
+            try:
+                await routes.active_podcast_task(space.id, session, other, d)
+            except HTTPException as exc:
+                assert exc.status_code == 403
+            else:
+                raise AssertionError("foreign active task exposed")
+            active = await routes.active_podcast_task(space.id, session, user, d)
+            assert active == {"task_id":task,"status":"pending_reconcile","can_retry_paid":True}, active
+            restricted = await routes.active_podcast_task(space.id, session, viewer, d)
+            assert restricted == {
+                "task_id": task,
+                "status": "pending_reconcile",
+                "can_retry_paid": False,
+            }, restricted
+            try:
+                await routes.retry_podcast_task(task, session, viewer, d, True)
+            except HTTPException as exc:
+                assert exc.status_code == 403, exc
+            else:
+                raise AssertionError("read-only user retried podcast")
+            retried = await routes.retry_podcast_task(task, session, user, d, True)
+            assert retried["task_id"] != task
+            task = retried["task_id"]
             from app.services.podcast_handler import podcaster_graph
             with patch.object(podcaster_graph, "ainvoke", new=AsyncMock(return_value={"final_podcast_file_path":"fixture.mp3"})):
                 assert await run_once()
@@ -217,5 +294,107 @@ async def main():
             owner = await d.podcast_owner(session, task)
             assert owner["search_space_id"] == space.id and owner["podcast_id"]
             assert not await run_once()
+asyncio.run(main())
+""")
+
+
+def test_local_writing_paid_retry_requires_restored_state(probe):
+    probe(r"""
+from datetime import UTC, datetime, timedelta
+from fastapi import HTTPException
+from app import db
+from app.config import config
+from app.infrastructure.tasks.local_dispatcher import LocalTaskDispatcher
+from app.infrastructure.tasks.local_runner import recover
+from app.routes.writing_jobs_routes import list_book_jobs, retry_book_job
+from app.services.task_recovery import PENDING_RECEIPT
+
+async def main():
+    config.WRITING_ENABLED = True
+    config.WRITING_AI_ENABLED = True
+    dispatcher = LocalTaskDispatcher()
+    now = datetime.now(UTC)
+    async with db.async_session_maker() as session:
+        owner = db.User(email="writer@example.com", hashed_password="x", is_active=True)
+        viewer = db.User(email="writer-viewer@example.com", hashed_password="x", is_active=True)
+        session.add_all([owner, viewer])
+        await session.flush()
+        space = db.SearchSpace(name="Paid writing", user_id=owner.id)
+        session.add(space)
+        await session.flush()
+        session.add(db.SearchSpaceMembership(search_space_id=space.id, user_id=owner.id, is_owner=True))
+        role = db.SearchSpaceRole(
+            name="Reader",
+            permissions=[db.Permission.DOCUMENTS_READ.value],
+            search_space_id=space.id,
+        )
+        session.add(role)
+        await session.flush()
+        session.add(
+            db.SearchSpaceMembership(
+                search_space_id=space.id,
+                user_id=viewer.id,
+                role_id=role.id,
+                is_owner=False,
+            )
+        )
+        book = db.Book(
+            search_space_id=space.id,
+            created_by_id=owner.id,
+            title="Retry book",
+            updated_at=now,
+        )
+        session.add(book)
+        await session.flush()
+        job = db.BookJob(
+            search_space_id=space.id,
+            book_id=book.id,
+            job_type="consistency_check",
+            status="queued",
+            params={},
+            progress_current=0,
+            progress_total=0,
+            celery_task_id="writing-attempt-1",
+            error_message=PENDING_RECEIPT,
+            created_by_id=owner.id,
+            created_at=now - timedelta(seconds=120),
+            updated_at=now - timedelta(seconds=120),
+        )
+        session.add(job)
+        await session.flush()
+        await dispatcher.enqueue(
+            session,
+            "writing.run_book_job",
+            (job.id,),
+            {},
+            task_id="writing-attempt-1",
+        )
+        await session.commit()
+
+        inferred = (await list_book_jobs(book.id, None, None, 20, session, owner))[0]
+        assert inferred.status == "pending_reconcile", inferred
+        assert inferred.can_retry_paid is False, inferred
+
+        await recover(restored=True)
+        await session.refresh(job)
+        await session.refresh(book)
+        explicit = (await list_book_jobs(book.id, None, None, 20, session, owner))[0]
+        assert explicit.status == "pending_reconcile", explicit
+        assert explicit.can_retry_paid is True, explicit
+        restricted = (await list_book_jobs(book.id, None, None, 20, session, viewer))[0]
+        assert restricted.can_retry_paid is False, restricted
+
+        try:
+            await retry_book_job(book.id, job.id, session, owner, dispatcher)
+        except HTTPException as exc:
+            assert exc.status_code == 409, exc
+        else:
+            raise AssertionError("paid retry without confirmation")
+
+        retried = await retry_book_job(book.id, job.id, session, owner, dispatcher, True)
+        assert retried.status == "queued", retried
+        assert retried.celery_task_id != "writing-attempt-1", retried
+        assert retried.can_retry_paid is False, retried
+
 asyncio.run(main())
 """)

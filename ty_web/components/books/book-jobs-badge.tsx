@@ -1,5 +1,6 @@
 "use client";
 
+import { PaidRetry } from "@/components/paid-retry";
 import * as React from "react";
 import { Loader2, X } from "lucide-react";
 
@@ -10,7 +11,7 @@ import {
     getBookJobs,
     type BookJobRead,
 } from "@/lib/api";
-import { classifyTaskRecovery } from "@/lib/task-recovery";
+import { canRetryPaid, classifyTaskRecovery } from "@/lib/task-recovery";
 
 export interface BookJobsBadgeProps {
     bookId: number;
@@ -113,7 +114,8 @@ export function BookJobsBadge({
     if (visible.length === 0) {
         return null;
     }
-    const shown = active[0] ?? visible[0];
+    const shown =
+        visible.find((job) => canRetryPaid(job)) ?? active[0] ?? visible[0];
     const shownView = jobView(shown);
 
     return (
@@ -134,6 +136,8 @@ export function BookJobsBadge({
                     ? ` (${shown.progress_current}/${shown.progress_total})`
                     : ""}
             </span>
+            <PaidRetry task={shown} path={`/books/${bookId}/jobs/${shown.id}/retry`}
+                refresh={() => reload(true)} />
             {shown.status === "retryable" && (
                 <Button type="button" size="sm" variant="ghost" aria-label="重试任务"
                     disabled={busyId !== null} onClick={() => void changeJob(shown, true)}>
@@ -145,7 +149,7 @@ export function BookJobsBadge({
                     核对
                 </Button>
             )}
-            {shownView.shouldPoll || shownView.state === "pending_reconcile" ? <Button
+            {shownView.shouldPoll || (shownView.state === "pending_reconcile" && shown.status !== "pending_reconcile") ? <Button
                 type="button"
                 size="sm"
                 variant="ghost"

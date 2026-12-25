@@ -25,6 +25,7 @@ from app.db import (
     TranslationJob,
     User,
     get_async_session,
+    has_permission,
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
@@ -59,7 +60,7 @@ from app.services.translation.service import (
 )
 from app.services.translation_job import _collect_pending_work
 from app.users import current_active_user
-from app.utils.rbac import check_permission
+from app.utils.rbac import check_permission, get_user_permissions
 
 logger = logging.getLogger(__name__)
 
@@ -429,9 +430,16 @@ async def list_translation_jobs(
         .limit(limit)
     )
     now = datetime.now(UTC)
+    can_update = config.is_local and has_permission(
+        await get_user_permissions(session, user.id, item.search_space_id),
+        Permission.DOCUMENTS_UPDATE.value,
+    )
     responses: list[TranslationJobRead] = []
     for job in result.scalars().all():
         response = TranslationJobRead.model_validate(job)
+        response.can_retry_paid = (
+            can_update and job.status == "pending_reconcile" and bool(job.celery_task_id)
+        )
         created = job.created_at
         if created is not None and created.tzinfo is None:
             created = created.replace(tzinfo=UTC)

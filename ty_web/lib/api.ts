@@ -461,6 +461,23 @@ export async function saveEditorContent(
     return res.json();
 }
 
+export interface PodcastTask {
+    task_id: string;
+    status: string;
+    can_retry_paid?: boolean;
+}
+
+export async function getActivePodcastTask(space: number, id?: string): Promise<PodcastTask | null> {
+    if (!isLocal()) return null;
+    const path = id ? `task/${encodeURIComponent(id)}/status` : `active-task?search_space_id=${space}`;
+    const response = await fetch(`${BACKEND_URL}/podcasts/${path}`, {
+        headers: getAuthHeaders(), cache: "no-store",
+    });
+    if (!response.ok) throw new Error("无法读取播客任务");
+    const data = await response.json();
+    return id ? { ...data, task_id: id } : data;
+}
+
 export async function getPodcasts(
     searchSpaceId: number,
 ): Promise<Podcast[]> {

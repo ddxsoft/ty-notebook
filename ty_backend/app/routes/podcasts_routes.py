@@ -24,6 +24,7 @@ from app.db import (
     SearchSpaceMembership,
     User,
     get_async_session,
+    has_permission,
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
@@ -43,7 +44,7 @@ from app.services.podcast_activity import (
 )
 from app.services.task_recovery import classify_podcast_receipt
 from app.users import current_active_user
-from app.utils.rbac import check_permission
+from app.utils.rbac import check_permission, get_user_permissions
 
 router = APIRouter()
 
@@ -98,6 +99,29 @@ async def read_podcasts(
         raise HTTPException(
             status_code=500, detail="Database error occurred while fetching podcasts"
         ) from None
+
+
+@router.get("/podcasts/active-task")
+async def active_podcast_task(
+    search_space_id: int,
+    session: AsyncSession = Depends(get_async_session),
+    user: User = Depends(current_active_user),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+):
+    await check_permission(
+        session, user, search_space_id, Permission.PODCASTS_READ.value
+    )
+    if not isinstance(dispatcher, LocalTaskDispatcher):
+        return None
+    task_id = await dispatcher.active_podcast(search_space_id)
+    if not task_id:
+        return None
+    status = await get_podcast_task_status(task_id, session, user, dispatcher)
+    return {
+        "task_id": task_id,
+        "status": status["status"],
+        "can_retry_paid": status.get("can_retry_paid", False),
+    }
 
 
 @router.get("/podcasts/{podcast_id}", response_model=PodcastRead)
@@ -318,6 +342,16 @@ async def get_podcast_task_status(
         return {"status": "cancelled"}
     if decision.state == "failed":
         return {"status": "error", "error": _FAILED_TEXT}
+    if isinstance(dispatcher, LocalTaskDispatcher) and snapshot.state == "PENDING_RECONCILE":
+        allowed = has_permission(
+            await get_user_permissions(session, user.id, search_space_id),
+            Permission.PODCASTS_CREATE.value,
+        )
+        return {
+            "status": "pending_reconcile",
+            "retryable": allowed,
+            "can_retry_paid": allowed,
+        }
     if decision.state in {"pending_reconcile", "retryable"}:
         return {"status": "pending_reconcile", "retryable": True}
     return {"status": "processing", "state": snapshot.state}

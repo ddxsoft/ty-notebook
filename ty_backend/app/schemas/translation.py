@@ -98,6 +98,7 @@ class TranslationJobCreateRequest(BaseModel):
 
 
 class TranslationJobRead(BaseModel):
+    can_retry_paid: bool = False
     model_config = ConfigDict(from_attributes=True)
 
     id: int | None = None

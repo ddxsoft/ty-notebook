@@ -461,6 +461,7 @@ export type BookJobStatus =
     | "cancelled";
 
 export interface BookJobRead {
+    can_retry_paid?: boolean;
     id: number;
     search_space_id: number;
     book_id: number;

@@ -1,5 +1,6 @@
 "use client"
 
+import { PaidRetry } from "@/components/paid-retry"
 import * as React from "react"
 import {
     AlertTriangle,
@@ -16,6 +17,8 @@ import {
     deletePodcast,
     fetchPodcastAudioBlob,
     getPodcasts,
+    getActivePodcastTask,
+    type PodcastTask,
     type Podcast,
 } from "@/lib/api"
 
@@ -29,6 +32,8 @@ function sanitizeFilename(title: string): string {
 }
 
 export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
+    const [task, setTask] = React.useState<PodcastTask | null>(null)
+    const requestId = React.useRef(0)
     const [podcasts, setPodcasts] = React.useState<Podcast[]>([])
     const [activePodcastId, setActivePodcastId] = React.useState<number | null>(null)
     const [loading, setLoading] = React.useState(true)
@@ -42,14 +47,23 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
     const [downloading, setDownloading] = React.useState(false)
 
     const fetchPodcasts = React.useCallback(
-        async (silent = false) => {
+        async (silent = false, newTaskId?: string) => {
+            const current = ++requestId.current
             if (!searchSpaceId) return
             if (!silent) {
                 setLoading(true)
                 setError(null)
             }
             try {
-                const items = await getPodcasts(searchSpaceId)
+                const [items, next] = await Promise.all([
+                    getPodcasts(searchSpaceId),
+                    getActivePodcastTask(searchSpaceId, newTaskId).catch(() => {
+                        if (current === requestId.current) setError("无法读取播客任务，请刷新核对。")
+                        return null
+                    }),
+                ])
+                if (current !== requestId.current) return
+                setTask(next)
                 setPodcasts(items)
                 if (items.length > 0) {
                     setActivePodcastId((prev) =>
@@ -80,6 +94,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
     }, [fetchPodcasts, searchSpaceId])
 
     React.useEffect(() => {
+        setTask(null)
         setPodcasts([])
         setActivePodcastId(null)
         setError(null)
@@ -171,7 +186,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
 
     // Automatically poll while any podcast is still being generated in background.
     React.useEffect(() => {
-        if (!searchSpaceId || pollingCount <= 0) return
+        if (!searchSpaceId || (pollingCount <= 0 && task?.status !== "processing")) return
         const timer = window.setInterval(() => {
             if (
                 typeof document === "undefined" ||
@@ -181,7 +196,7 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
             }
         }, 4000)
         return () => window.clearInterval(timer)
-    }, [fetchPodcasts, pollingCount, searchSpaceId])
+    }, [fetchPodcasts, pollingCount, searchSpaceId, task?.status])
 
     const handleDelete = async (podcastId: number) => {
         const target = podcasts.find((podcast) => podcast.id === podcastId)
@@ -262,6 +277,13 @@ export function PodcastsPanel({ searchSpaceId }: PodcastsPanelProps) {
                 </Button>
             </div>
 
+            {task?.status === "pending_reconcile" && (
+                <div role="status" className="rounded-lg border p-3 text-sm">
+                    播客任务待核对。<PaidRetry task={task}
+                        path={`/podcasts/task/${encodeURIComponent(task.task_id)}/retry`}
+                        refresh={id => fetchPodcasts(false, id)} />
+                </div>
+            )}
             <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-3xl border border-border/70 bg-card/70 p-4 shadow-sm">
                     <p className="text-xs text-muted-foreground">总数</p>

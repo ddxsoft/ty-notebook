@@ -1,5 +1,6 @@
 "use client"
 
+import { PaidRetry } from "@/components/paid-retry"
 import * as React from "react"
 import {
     AlertTriangle,
@@ -301,7 +302,9 @@ export function CompanionTermsTab({
                                 : ""}
                         </p>
                     </div>
-                    {(isCurrent || job.status === "pending_reconcile") && job.id !== null && job.id !== undefined && (
+                    {job.id != null && <PaidRetry task={job}
+                        path={`/reader/translate-jobs/${job.id}/retry`} refresh={loadJobs} />}
+                    {isCurrent && job.id != null && (
                         <button
                             type="button"
                             onClick={() => void handleCancelJob(job)}

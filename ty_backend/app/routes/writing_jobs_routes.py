@@ -22,6 +22,7 @@ from app.db import (
     Permission,
     User,
     get_async_session,
+    has_permission,
 )
 from app.infrastructure.tasks.dispatcher import (
     DispatchUnavailable,
@@ -46,7 +47,7 @@ from app.services.writing.exporter.export_service import (
 )
 from app.services.writing.exporter.models import EXPORT_FORMATS
 from app.users import current_active_user
-from app.utils.rbac import check_permission
+from app.utils.rbac import check_permission, get_user_permissions
 
 _READ_MESSAGE = "You don't have permission to read this book"
 _UPDATE_MESSAGE = "You don't have permission to edit this book"
@@ -390,9 +391,16 @@ async def list_book_jobs(
         .limit(limit)
     )
     now = datetime.now(UTC)
+    can_update = config.is_local and has_permission(
+        await get_user_permissions(session, user.id, book.search_space_id),
+        Permission.DOCUMENTS_UPDATE.value,
+    )
     responses: list[BookJobRead] = []
     for job in result.scalars().all():
         response = BookJobRead.model_validate(job)
+        response.can_retry_paid = (
+            can_update and job.status == "pending_reconcile" and bool(job.celery_task_id)
+        )
         created = job.updated_at or job.created_at
         if created is not None and created.tzinfo is None:
             created = created.replace(tzinfo=UTC)

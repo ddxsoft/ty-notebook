@@ -1,3 +1,10 @@
+export function canRetryPaid(task: {
+    status: string
+    can_retry_paid?: boolean
+}): boolean {
+    return task.status === "pending_reconcile" && task.can_retry_paid === true
+}
+
 export type TaskRecoveryState =
     | "processing"
     | "pending_reconcile"

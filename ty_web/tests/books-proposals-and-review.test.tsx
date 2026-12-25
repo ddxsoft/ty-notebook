@@ -578,6 +578,7 @@ it("offers reconciliation instead of replay when delivery is unknown", async () 
     render(<BookJobsBadge bookId={1} />)
     expect(await screen.findByRole("button", { name: "核对" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "确认后重试" })).toBeNull()
 })
 
 it("retries only a confirmed dispatch failure and refreshes the persisted job", async () => {
@@ -589,4 +590,68 @@ it("retries only a confirmed dispatch failure and refreshes the persisted job", 
     fireEvent.click(await screen.findByRole("button", { name: "重试任务" }))
     await waitFor(() => expect(api.retryBookJob).toHaveBeenCalledWith(1, RUNNING_JOB.id))
     await waitFor(() => expect(screen.queryByRole("button", { name: "重试任务" })).toBeNull())
+})
+
+it("ignores a retry permission field unless the job is actually reconciling", async () => {
+    vi.mocked(api.getBookJobs).mockResolvedValue([
+        {
+            ...RUNNING_JOB,
+            id: 502,
+            job_type: "consistency_check",
+            status: "running",
+            progress_message: "正在体检全书",
+        },
+        {
+            ...RUNNING_JOB,
+            id: 503,
+            job_type: "export_book",
+            status: "queued",
+            progress_message: "普通排队任务",
+            can_retry_paid: true,
+        },
+    ])
+    render(<BookJobsBadge bookId={1} />)
+
+    expect(await screen.findByText(/一致性体检中/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "确认后重试" })).toBeNull()
+})
+
+it("confirms a server-authorized paid retry and refreshes the book jobs", async () => {
+    const pending = {
+        ...RUNNING_JOB,
+        status: "pending_reconcile" as const,
+        celery_task_id: "writing-attempt-1",
+        error_message: "Interrupted task. Verify provider charges before retrying.",
+        can_retry_paid: true,
+    }
+    vi.mocked(api.getBookJobs)
+        .mockResolvedValueOnce([pending])
+        .mockResolvedValueOnce([])
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response(null, { status: 409 }))
+    try {
+        render(<BookJobsBadge bookId={1} />)
+        fireEvent.click(
+            await screen.findByRole("button", { name: "确认后重试" }),
+        )
+
+        await waitFor(() =>
+            expect(api.getBookJobs).toHaveBeenCalledTimes(2),
+        )
+        expect(confirm).toHaveBeenCalledWith(
+            "上次请求可能已计费。请先核对服务商记录，确认后再重试。",
+        )
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+        expect(fetchSpy.mock.calls[0][0]).toBe(
+            "/api/backend/books/1/jobs/501/retry?confirm_duplicate_cost=true",
+        )
+        expect(
+            screen.queryByRole("button", { name: "确认后重试" }),
+        ).toBeNull()
+    } finally {
+        confirm.mockRestore()
+        fetchSpy.mockRestore()
+    }
 })

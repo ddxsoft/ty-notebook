@@ -124,6 +124,7 @@ export interface TranslationStatusResponse {
 }
 
 export interface TranslationJobRead {
+    can_retry_paid?: boolean;
     id: number | null;
     search_space_id: number;
     reader_item_id: number;

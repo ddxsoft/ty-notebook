@@ -1,12 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { PodcastsPanel } from "@/components/podcasts-panel"
 
 const getPodcastsMock = vi.fn()
+const activeTask = vi.fn().mockResolvedValue(null)
 const fetchPodcastAudioBlobMock = vi.fn()
 const deletePodcastMock = vi.fn()
 
 vi.mock("@/lib/api", () => ({
+    getActivePodcastTask: (...args: unknown[]) => activeTask(...args),
     getPodcasts: (...args: unknown[]) => getPodcastsMock(...args),
     fetchPodcastAudioBlob: (...args: unknown[]) =>
         fetchPodcastAudioBlobMock(...args),
@@ -94,4 +96,42 @@ describe("PodcastsPanel authenticated audio playback", () => {
         expect(await screen.findByText("生成结果未能确认，可刷新状态或在对话中重新生成。")).toBeTruthy()
         expect(screen.getAllByText("处理中").length).toBeGreaterThan(0)
     })
+
+    it("shows a reconciliation hint without paid retry when the server denies it", async () => {
+        getPodcastsMock.mockResolvedValue([])
+        activeTask.mockResolvedValueOnce({
+            task_id: "denied-task",
+            status: "pending_reconcile",
+            can_retry_paid: false,
+        })
+
+        render(<PodcastsPanel searchSpaceId={1} />)
+
+        expect(await screen.findByText("播客任务待核对。")).toBeInTheDocument()
+        expect(
+            screen.queryByRole("button", { name: "确认后重试" }),
+        ).toBeNull()
+    })
+})
+
+
+it("confirms only once without a placeholder and rechecks stale podcast state", async () => {
+    getPodcastsMock.mockResolvedValue([])
+    activeTask.mockResolvedValueOnce({task_id:"a",status:"pending_reconcile",can_retry_paid:true})
+    const confirm = vi.spyOn(window,"confirm").mockReturnValueOnce(false).mockReturnValue(true)
+    const post = vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(null,{status:409}))
+    try {
+        render(<PodcastsPanel searchSpaceId={1} />)
+        const retry = await screen.findByRole("button",{name:"确认后重试"})
+        fireEvent.click(retry)
+        expect(post).not.toHaveBeenCalled()
+        fireEvent.click(retry)
+        expect(post).toHaveBeenCalledTimes(1)
+        expect(post.mock.calls[0][0]).toBe("/api/backend/podcasts/task/a/retry?confirm_duplicate_cost=true")
+        await waitFor(() => expect(screen.queryByText("确认后重试")).toBeNull())
+        expect(activeTask).toHaveBeenCalledTimes(2)
+    } finally {
+        confirm.mockRestore()
+        post.mockRestore()
+    }
 })

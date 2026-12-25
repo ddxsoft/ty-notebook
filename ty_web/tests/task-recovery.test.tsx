@@ -5,6 +5,7 @@ import {
     READER_PARSE_STALE_MS,
     RECONCILE_WINDOW_MS,
     classifyTaskRecovery,
+    canRetryPaid,
     podcastRowRecovery,
     readerParseRecovery,
     resumeIncomplete,
@@ -12,6 +13,11 @@ import {
 } from "@/lib/task-recovery"
 
 describe("task recovery state", () => {
+    it("requires explicit server permission for paid replay", () => {
+        expect(canRetryPaid({status:"pending_reconcile"})).toBe(false)
+        expect(canRetryPaid({status:"queued",can_retry_paid:true})).toBe(false)
+        expect(canRetryPaid({status:"pending_reconcile",can_retry_paid:true})).toBe(true)
+    })
     it("separates failed, retryable, reconciling, processing and completed", () => {
         const now = 2_000_000
         expect(
