@@ -60,11 +60,11 @@ async def run_turn():
             }
 
         model = RecallModel(messages=iter(["已记住" if first else "青竹"]))
-        payload = dict(
-            chat_id=thread.id,
-            search_space_id=999,
-            user_query="记住代号青竹" if first else "代号是什么",
-        )
+        payload = {
+            "chat_id": thread.id,
+            "search_space_id": 999,
+            "user_query": "记住代号青竹" if first else "代号是什么",
+        }
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/"
         ) as client:

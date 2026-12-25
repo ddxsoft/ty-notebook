@@ -219,7 +219,9 @@ async def test_translation_dispatch_contract(monkeypatch):
                 {"target_lang": "zh-CN", "style": "standard", **overrides},
             )
             assert response.status_code == 200, response.text
-            job = next(obj for obj in session.objects if isinstance(obj, TranslationJob))
+            job = next(
+                obj for obj in session.objects if isinstance(obj, TranslationJob)
+            )
             assert response.json()["celery_task_id"] == job.celery_task_id
             assert job.celery_task_id
             assert permission.await_count >= 1
@@ -269,7 +271,9 @@ async def test_unauthorized_translation_does_not_dispatch(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_failure_marks_job_failed_without_leaking_credentials(monkeypatch):
+async def test_dispatch_failure_marks_job_failed_without_leaking_credentials(
+    monkeypatch,
+):
     monkeypatch.setattr(config, "TRANSLATION_ENABLED", True)
     secret = "redis://user:top-secret@example.invalid:6379/9"
     dispatcher = _RecordingDispatcher(
@@ -495,9 +499,7 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
     namespace = SimpleNamespace(
         instance_id="instance-a", queue="ty.instance-a", fingerprint="fingerprint-a"
     )
-    dispatcher = celery_dispatcher.CeleryTaskDispatcher(
-        app=App(), namespace=namespace
-    )
+    dispatcher = celery_dispatcher.CeleryTaskDispatcher(app=App(), namespace=namespace)
     execution_id = await dispatcher.submit(
         "translate_reader_item_task", (77,), {}, task_id="execution-77"
     )
@@ -538,17 +540,13 @@ async def test_celery_dispatcher_uses_task_id_and_sanitizes_failures(monkeypatch
     assert caught.value.__cause__ is None
 
     pending = SimpleNamespace(
-        AsyncResult=lambda _task_id: SimpleNamespace(
-            state="PENDING", result=None
-        )
+        AsyncResult=lambda _task_id: SimpleNamespace(state="PENDING", result=None)
     )
     assert (
         await celery_dispatcher.CeleryTaskDispatcher(
             app=pending, namespace=namespace
         ).state("x")
-    ) == (
-        TaskSnapshot(state="PENDING", result=None, error=None)
-    )
+    ) == (TaskSnapshot(state="PENDING", result=None, error=None))
 
 
 def test_default_dispatcher_implements_interface():
@@ -559,20 +557,27 @@ def test_default_dispatcher_implements_interface():
 @pytest.mark.asyncio
 async def test_translation_list_reconciles_only_old_queued_without_receipt(monkeypatch):
     monkeypatch.setattr(config, "TRANSLATION_ENABLED", True)
+
     def make(job_id, *, age, execution_id=None):
         return TranslationJob(
-            id=job_id, search_space_id=SPACE_ID, reader_item_id=10,
-            target_lang="zh-CN", style="standard", status="queued",
-            total_blocks=1, completed_blocks=0, skipped_blocks=0, failed_blocks=0,
-            celery_task_id=execution_id, created_by_id=USER_ID,
+            id=job_id,
+            search_space_id=SPACE_ID,
+            reader_item_id=10,
+            target_lang="zh-CN",
+            style="standard",
+            status="queued",
+            total_blocks=1,
+            completed_blocks=0,
+            skipped_blocks=0,
+            failed_blocks=0,
+            celery_task_id=execution_id,
+            created_by_id=USER_ID,
             created_at=datetime.now(UTC) - age,
         )
 
     old = make(601, age=timedelta(seconds=90))
     recent = make(602, age=timedelta(0))
-    with_receipt = make(
-        603, age=timedelta(hours=1), execution_id="exec-603"
-    )
+    with_receipt = make(603, age=timedelta(hours=1), execution_id="exec-603")
     unconfirmed = make(604, age=timedelta(hours=1), execution_id="exec-604")
     unconfirmed.error_message = "Dispatch confirmation pending"
     session = _Session(
@@ -586,9 +591,7 @@ async def test_translation_list_reconciles_only_old_queued_without_receipt(monke
             transport=ASGITransport(app=_app(session, _RecordingDispatcher())),
             base_url="http://test",
         ) as client:
-            response = await client.get(
-                "/api/v1/reader/items/10/translate-jobs"
-            )
+            response = await client.get("/api/v1/reader/items/10/translate-jobs")
     assert response.status_code == 200, response.text
     statuses = {row["id"]: row["status"] for row in response.json()}
     assert statuses == {
@@ -606,7 +609,8 @@ async def test_timeout_preserves_job_for_reconciliation(monkeypatch):
     dispatcher = _RecordingDispatcher(submit_error=TimeoutError())
     with patch("app.routes.translation_routes.check_permission", new=AsyncMock()):
         response = await _post(
-            _app(session, dispatcher), "/api/v1/reader/items/10/translate-jobs",
+            _app(session, dispatcher),
+            "/api/v1/reader/items/10/translate-jobs",
             {"target_lang": "zh-CN", "style": "standard"},
         )
     assert response.status_code == 200

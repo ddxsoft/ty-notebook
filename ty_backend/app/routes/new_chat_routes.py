@@ -512,10 +512,8 @@ async def append_message(
         raw_body = await request.json()
         role = raw_body.get("role")
         content = raw_body.get("content")
-        if (
-            "_ty_turn" in raw_body
-            or isinstance(content, dict)
-            and "_ty_turn" in content
+        if "_ty_turn" in raw_body or (
+            isinstance(content, dict) and "_ty_turn" in content
         ):
             raise HTTPException(status_code=400, detail="Reserved metadata")
 
@@ -573,9 +571,11 @@ async def append_message(
                         p if isinstance(p, str) else p.get("text", "")
                         for p in content
                         if isinstance(p, str)
-                        or isinstance(p, dict)
-                        and p.get("type") == "text"
-                        and isinstance(p.get("text"), str)
+                        or (
+                            isinstance(p, dict)
+                            and p.get("type") == "text"
+                            and isinstance(p.get("text"), str)
+                        )
                     ),
                     "",
                 )

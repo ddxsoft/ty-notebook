@@ -4,7 +4,10 @@ from datetime import UTC, datetime
 from enum import Enum
 
 from fastapi import Depends
-from fastapi_users_db_sqlalchemy import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
+from fastapi_users_db_sqlalchemy import (
+    SQLAlchemyBaseUserTableUUID,
+    SQLAlchemyUserDatabase,
+)
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -580,7 +583,10 @@ if config.AUTH_TYPE == "GOOGLE":
 
     class User(SQLAlchemyBaseUserTableUUID, Base):
         oauth_accounts: Mapped[list[OAuthAccount]] = relationship(
-            "OAuthAccount", lazy="joined", cascade="all, delete-orphan", passive_deletes=True
+            "OAuthAccount",
+            lazy="joined",
+            cascade="all, delete-orphan",
+            passive_deletes=True,
         )
         search_spaces = relationship("SearchSpace", back_populates="user")
 

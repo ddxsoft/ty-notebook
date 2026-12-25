@@ -445,7 +445,9 @@ async def update_chapter(
         current = await session.get(BookChapter, chapter_id)
         raise VersionConflictError(
             current_version=(
-                int(current.version or 1) if current is not None else current_version + 1
+                int(current.version or 1)
+                if current is not None
+                else current_version + 1
             ),
             current_updated_at=current.updated_at if current is not None else None,
         )

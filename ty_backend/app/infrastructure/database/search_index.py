@@ -136,7 +136,9 @@ async def check_local_index(settings, space_id: int | None) -> tuple[dict, int]:
         await engine.dispose()
 
 
-async def rebuild_local_index(settings, space_id: int | None, *, guard=_maintenance_lock) -> tuple[dict, int]:
+async def rebuild_local_index(
+    settings, space_id: int | None, *, guard=_maintenance_lock
+) -> tuple[dict, int]:
     """Rebuild one space (or explicitly all derived data) under the maintenance lock."""
     settings = _require_local()
     with guard(settings):

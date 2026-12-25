@@ -9,7 +9,7 @@ from app.agents.new_chat.thread_identity import ThreadIdentity
 from app.db import NewChatMessage, NewChatMessageRole, async_session_maker
 
 
-class HistoryConflict(RuntimeError):
+class HistoryConflict(RuntimeError):  # noqa: N818 - existing exception API
     pass
 
 

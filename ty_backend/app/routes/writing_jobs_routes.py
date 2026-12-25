@@ -237,8 +237,13 @@ async def retry_book_job(
         session, user, book_id, Permission.DOCUMENTS_UPDATE, _UPDATE_MESSAGE
     )
     job = await _load_job(session, book, job_id)
-    reconcile = isinstance(dispatcher, LocalTaskDispatcher) and job.status == "pending_reconcile"
-    if not reconcile and (job.status != "failed" or job.error_message != "Failed to enqueue job"):
+    reconcile = (
+        isinstance(dispatcher, LocalTaskDispatcher)
+        and job.status == "pending_reconcile"
+    )
+    if not reconcile and (
+        job.status != "failed" or job.error_message != "Failed to enqueue job"
+    ):
         raise HTTPException(status_code=409, detail="Job is not safe to retry")
     if job.job_type == "export_book":
         await _require_writing_export_enabled()
@@ -250,7 +255,10 @@ async def retry_book_job(
         if not confirm_duplicate_cost or not await dispatcher.retry_job(
             session, job, "writing.run_book_job"
         ):
-            raise HTTPException(status_code=409, detail="Verify task and confirm possible duplicate charges")
+            raise HTTPException(
+                status_code=409,
+                detail="Verify task and confirm possible duplicate charges",
+            )
         return BookJobRead.model_validate(job)
     result = await session.execute(
         update(BookJob)
@@ -281,8 +289,9 @@ async def _dispatch_book_job(session, job, dispatcher):
     if isinstance(dispatcher, LocalTaskDispatcher):
         await session.flush()
         job.error_message = None
-        await dispatcher.enqueue(session, "writing.run_book_job", (job.id,), {},
-                                 task_id=job.celery_task_id)
+        await dispatcher.enqueue(
+            session, "writing.run_book_job", (job.id,), {}, task_id=job.celery_task_id
+        )
         await session.commit()
         await session.refresh(job)
         return BookJobRead.model_validate(job)
@@ -399,7 +408,9 @@ async def list_book_jobs(
     for job in result.scalars().all():
         response = BookJobRead.model_validate(job)
         response.can_retry_paid = (
-            can_update and job.status == "pending_reconcile" and bool(job.celery_task_id)
+            can_update
+            and job.status == "pending_reconcile"
+            and bool(job.celery_task_id)
         )
         created = job.updated_at or job.created_at
         if created is not None and created.tzinfo is None:

@@ -342,7 +342,10 @@ async def get_podcast_task_status(
         return {"status": "cancelled"}
     if decision.state == "failed":
         return {"status": "error", "error": _FAILED_TEXT}
-    if isinstance(dispatcher, LocalTaskDispatcher) and snapshot.state == "PENDING_RECONCILE":
+    if (
+        isinstance(dispatcher, LocalTaskDispatcher)
+        and snapshot.state == "PENDING_RECONCILE"
+    ):
         allowed = has_permission(
             await get_user_permissions(session, user.id, search_space_id),
             Permission.PODCASTS_CREATE.value,
@@ -414,17 +417,23 @@ async def retry_podcast_task(
         age_seconds=_owner_age(owner),
     )
     if decision.state in {"processing", "completed"}:
-        raise HTTPException(status_code=409, detail="Podcast task is active or completed")
+        raise HTTPException(
+            status_code=409, detail="Podcast task is active or completed"
+        )
 
     new_task_id = str(uuid4())
     if isinstance(dispatcher, LocalTaskDispatcher):
         if snapshot.state == "PENDING_RECONCILE" and not confirm_duplicate_cost:
-            raise HTTPException(status_code=409, detail="Confirm possible duplicate charges")
+            raise HTTPException(
+                status_code=409, detail="Confirm possible duplicate charges"
+            )
         try:
             await dispatcher.retry_podcast(session, owner, new_task_id)
         except DispatchUnavailable:
             await session.rollback()
-            raise HTTPException(status_code=409, detail="Podcast cannot be retried") from None
+            raise HTTPException(
+                status_code=409, detail="Podcast cannot be retried"
+            ) from None
         return {"status": "processing", "task_id": new_task_id}
 
     try:

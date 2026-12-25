@@ -1,4 +1,5 @@
 """Shared file import handler."""
+
 import logging
 from contextlib import AsyncExitStack
 
@@ -79,10 +80,7 @@ async def _process_file_upload(
             supplied = Path(file_path)
             if not supplied.is_absolute():
                 supplied = root / supplied
-            if (
-                not staged.is_relative_to(stage_root)
-                or supplied.resolve() != staged
-            ):
+            if not staged.is_relative_to(stage_root) or supplied.resolve() != staged:
                 raise RuntimeError("Local import path does not match its staged record")
             if not await stack.enter_async_context(
                 claim_local_import(session, request_id, instance_id)

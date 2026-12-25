@@ -508,6 +508,7 @@ async def test_podcast_tool_keeps_the_dispatch_payload_for_retry(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(podcast_tool_module, "podcast_activity", stub, raising=False)
+
     class FastDispatcher(_RetryDispatcher):
         async def submit(self, *args, **kwargs):
             assert recorded["payload"]["source_content"] == "source text"
@@ -604,7 +605,8 @@ async def test_finished_podcast_never_retries_without_backend(monkeypatch):
     dispatcher = _RetryDispatcher(error=DispatchUnavailable("unreadable"))
     with pytest.raises(HTTPException) as caught:
         await routes.retry_podcast_task(
-            "pod-task", user=SimpleNamespace(id=uuid4()),
+            "pod-task",
+            user=SimpleNamespace(id=uuid4()),
             session=_Session([_Result(scalar=_podcast(file_location="finished.mp3"))]),
             dispatcher=dispatcher,
         )

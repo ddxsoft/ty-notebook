@@ -41,12 +41,12 @@ async def test_lock_exhaustion_records_wait_rollback_and_retry(tmp_path):
             type(self).closes += 1
             return await super().close()
 
-    maker = async_sessionmaker(
-        engine, class_=TrackingSession, expire_on_commit=False
-    )
+    maker = async_sessionmaker(engine, class_=TrackingSession, expire_on_commit=False)
 
     async def insert(session):
-        await session.execute(text("INSERT INTO writes(value) VALUES (:value)"), {"value": "row"})
+        await session.execute(
+            text("INSERT INTO writes(value) VALUES (:value)"), {"value": "row"}
+        )
         return "inserted"
 
     class Holder:

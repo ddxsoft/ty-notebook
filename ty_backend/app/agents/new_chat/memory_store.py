@@ -31,7 +31,7 @@ DEFAULT_STORE_POOL_MAX_SIZE = int(os.getenv("STORE_POOL_MAX_SIZE", "5"))
 
 
 async def get_memory_store() -> BaseStore | None:
-    """Open only the configured profile’s store when enabled."""
+    """Open only the configured profile's store when enabled."""
     global _store_pool, _store, _store_initialized
 
     if not config.LONG_TERM_MEMORY_ENABLED:

@@ -75,7 +75,11 @@ class FakeSession:
         if getattr(statement, "is_update", False):
             for key, value in statement.compile().params.items():
                 if key in {"status", "celery_task_id", "error_message"}:
-                    setattr(self.job if hasattr(self, "job") else self.objects[0], key, value)
+                    setattr(
+                        self.job if hasattr(self, "job") else self.objects[0],
+                        key,
+                        value,
+                    )
             return SimpleNamespace(rowcount=1)
         if self.results:
             return self.results.popleft()

@@ -127,27 +127,32 @@ def contains_sensitive_key(env: dict[str, str]) -> list[str]:
     for key, value in env.items():
         upper = key.upper()
         # 探测环境显式关闭追踪只允许 false 值，不能带真实追踪密钥/开关。
-        if key in {"LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"} and str(
-            value
-        ).lower() == "false":
+        if (
+            key in {"LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"}
+            and str(value).lower() == "false"
+        ):
             continue
-        if key in _SENSITIVE_NAMES or any(
-            upper.startswith(prefix)
-            for prefix in (
-                "CELERY_",
-                "ZENKB_",
-                "LLM_",
-                "OPENAI_",
-                "ANTHROPIC_",
-                "LANGSMITH_",
-                "LANGCHAIN_",
-                "WRITING_",
-                "TRANSLATION_",
-                "DEV_AUTO_",
-                "GOOGLE_OAUTH_",
-                "DATABASE_",
+        if (
+            key in _SENSITIVE_NAMES
+            or any(
+                upper.startswith(prefix)
+                for prefix in (
+                    "CELERY_",
+                    "ZENKB_",
+                    "LLM_",
+                    "OPENAI_",
+                    "ANTHROPIC_",
+                    "LANGSMITH_",
+                    "LANGCHAIN_",
+                    "WRITING_",
+                    "TRANSLATION_",
+                    "DEV_AUTO_",
+                    "GOOGLE_OAUTH_",
+                    "DATABASE_",
+                )
             )
-        ) or key.lower().endswith(("_token", "_secret", "_password", "_api_key")):
+            or key.lower().endswith(("_token", "_secret", "_password", "_api_key"))
+        ):
             bad.append(key)
     return sorted(bad)
 

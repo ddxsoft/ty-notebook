@@ -181,9 +181,7 @@ def resolve_task_namespace(
 
     file_root = _file_root(values, settings)
     broker_url = _optional_url(values, "CELERY_BROKER_URL", _DEFAULT_BROKER)
-    result_backend = _optional_url(
-        values, "CELERY_RESULT_BACKEND", _DEFAULT_RESULT
-    )
+    result_backend = _optional_url(values, "CELERY_RESULT_BACKEND", _DEFAULT_RESULT)
     queue = f"ty.{instance_id}"
     worker_node = f"ty.{instance_id}@%h"
     celery_dir = file_root / "celery"
@@ -217,9 +215,7 @@ def resolve_task_namespace(
     return namespace
 
 
-def verify_task_target(
-    settings: DatabaseSettings, namespace: TaskNamespace
-) -> None:
+def verify_task_target(settings: DatabaseSettings, namespace: TaskNamespace) -> None:
     """Prove a process's full manifest matches settings and environment."""
     if not isinstance(namespace, TaskNamespace):
         raise TaskNamespaceError("namespace must be a TaskNamespace")
@@ -382,8 +378,12 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Verify or inspect this task instance")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--check", action="store_true", help="verify and print fingerprint")
-    group.add_argument("--json", action="store_true", help="print safe launcher manifest")
+    group.add_argument(
+        "--check", action="store_true", help="verify and print fingerprint"
+    )
+    group.add_argument(
+        "--json", action="store_true", help="print safe launcher manifest"
+    )
     group.add_argument(
         "--field",
         choices=(

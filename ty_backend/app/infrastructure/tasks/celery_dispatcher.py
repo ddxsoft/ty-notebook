@@ -63,9 +63,7 @@ class CeleryTaskDispatcher:
             raise DispatchUnconfirmed(_UNAVAILABLE_MESSAGE) from None
         except Exception as exc:
             # Exception messages from Redis/Celery can contain connection URLs.
-            logger.warning(
-                "Task backend operation failed (%s)", type(exc).__name__
-            )
+            logger.warning("Task backend operation failed (%s)", type(exc).__name__)
             raise DispatchUnavailable(_UNAVAILABLE_MESSAGE) from None
 
     async def submit(

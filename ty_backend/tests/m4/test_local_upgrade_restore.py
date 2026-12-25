@@ -352,4 +352,7 @@ def test_restore_blocks_tampered_backup_and_non_empty_target(
         str(tmp_path / "r2.json"),
     )
     assert res2.returncode == 1
-    assert "篡改" in json.loads((tmp_path / "r2.json").read_text(encoding="utf-8"))["error"]
+    assert (
+        "篡改"
+        in json.loads((tmp_path / "r2.json").read_text(encoding="utf-8"))["error"]
+    )

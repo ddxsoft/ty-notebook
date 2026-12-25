@@ -20,13 +20,12 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.services.local_document_text import projection_text
-
 from app.db import Chunk, Document, DocumentType
 from app.infrastructure.database.local_search import (
     SEARCH_CONTENT_MAP_TABLE,
     search_status,
 )
+from app.services.local_document_text import projection_text
 
 _DOCUMENTS_FTS = Table(
     "documents_fts",

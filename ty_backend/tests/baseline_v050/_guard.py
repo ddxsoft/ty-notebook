@@ -45,9 +45,7 @@ def install_guard(allowed_root: Path, events: list[dict[str, Any]]) -> Path:
     """
     root = allowed_root.resolve()
 
-    def record_blocked(
-        category: str, event: str, target: Any | None = None
-    ) -> None:
+    def record_blocked(category: str, event: str, target: Any | None = None) -> None:
         item = {"kind": "guard_blocked", "category": category, "event": event}
         if isinstance(target, str | bytes | os.PathLike):
             try:

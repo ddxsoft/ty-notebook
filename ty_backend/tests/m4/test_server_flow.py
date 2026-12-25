@@ -30,9 +30,7 @@ def test_server_business_flow(tmp_path):
         PYTHONUTF8="1",
         PYTHONIOENCODING="utf-8",
     )
-    cwd = os.path.dirname(
-        os.path.dirname(os.path.dirname(business_flow.__file__))
-    )
+    cwd = os.path.dirname(os.path.dirname(os.path.dirname(business_flow.__file__)))
     migrated = subprocess.run(
         [sys.executable, "-m", "app.infrastructure.database.migrate", "init"],
         cwd=cwd,
@@ -129,7 +127,9 @@ def test_server_business_flow(tmp_path):
         timeout=180,
         check=False,
     )
-    assert vector_result.returncode == 0, (vector_result.stdout + vector_result.stderr)[-4000:]
+    assert vector_result.returncode == 0, (vector_result.stdout + vector_result.stderr)[
+        -4000:
+    ]
     vector_line = next(
         row
         for row in reversed(vector_result.stdout.splitlines())

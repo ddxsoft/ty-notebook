@@ -108,9 +108,7 @@ def test_namespace_mismatch_stops_before_consume(sandbox, tmp_path):
             "TASK_FILE_ROOT": str(file_root),
             "CELERY_BROKER_URL": "redis://127.0.0.1:6391/0",
             "CELERY_RESULT_BACKEND": "redis://127.0.0.1:6391/1",
-            "OTHER_DATABASE_URL": (
-                f"sqlite+aiosqlite:///{other_database.as_posix()}"
-            ),
+            "OTHER_DATABASE_URL": (f"sqlite+aiosqlite:///{other_database.as_posix()}"),
             "SWAP": "none",
         },
     )
@@ -201,7 +199,9 @@ def test_namespace_isolates_targets_fingerprints_and_secrets(tmp_path, monkeypat
     assert local.result_backend != server.result_backend
     assert len(local.fingerprint) >= 16
     assert local.fingerprint != server.fingerprint
-    rendered = repr(local) + repr(server) + str(local.describe()) + str(server.describe())
+    rendered = (
+        repr(local) + repr(server) + str(local.describe()) + str(server.describe())
+    )
     for secret in (
         "local-broker-secret",
         "local-result-secret",
@@ -211,6 +211,7 @@ def test_namespace_isolates_targets_fingerprints_and_secrets(tmp_path, monkeypat
         "redis://",
     ):
         assert secret not in rendered
+
 
 def test_explicit_namespace_requires_complete_and_matching_local_binding(
     tmp_path, monkeypatch
@@ -335,9 +336,7 @@ def test_legacy_single_pg_url_resolves_deterministically(tmp_path, monkeypatch):
     from app.infrastructure.tasks.namespace import resolve_task_namespace
 
     _clear_task_environment(monkeypatch)
-    values = {
-        "DATABASE_URL": "postgresql+asyncpg://old:credential@old-db:5432/legacy"
-    }
+    values = {"DATABASE_URL": "postgresql+asyncpg://old:credential@old-db:5432/legacy"}
     settings = resolve_profile(values, root=tmp_path, file_values={})
     assert settings.is_server
     first = resolve_task_namespace(settings)

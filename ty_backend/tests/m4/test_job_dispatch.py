@@ -135,9 +135,7 @@ class _Recorder:
         self.state_reads += 1
         if self.state_error is not None:
             raise self.state_error
-        return self.states.get(
-            task_id, TaskSnapshot("PENDING", None, None)
-        )
+        return self.states.get(task_id, TaskSnapshot("PENDING", None, None))
 
 
 @pytest.mark.asyncio
@@ -164,9 +162,7 @@ async def test_cancel_owned_job(monkeypatch):
         ]
     )
     dispatcher = _Recorder()
-    monkeypatch.setattr(
-        "app.routes.writing_jobs_routes.check_permission", AsyncMock()
-    )
+    monkeypatch.setattr("app.routes.writing_jobs_routes.check_permission", AsyncMock())
     session.objects.append(job)
     response = await cancel_book_job(
         1,
@@ -189,9 +185,7 @@ async def test_writing_submit_uses_prestored_execution_id_and_handles_failure(
 
     monkeypatch.setattr(config, "WRITING_ENABLED", True)
     monkeypatch.setattr(config, "WRITING_AI_ENABLED", True)
-    monkeypatch.setattr(
-        "app.routes.writing_jobs_routes.check_permission", AsyncMock()
-    )
+    monkeypatch.setattr("app.routes.writing_jobs_routes.check_permission", AsyncMock())
     book = SimpleNamespace(id=1, search_space_id=5)
     dispatcher = _Recorder()
     session = _Session([_Result(scalar=book)])
@@ -239,9 +233,7 @@ async def test_writing_submit_uses_prestored_execution_id_and_handles_failure(
             dispatcher=failed_dispatcher,
         )
     assert caught.value.status_code == 503
-    failed_job = next(
-        obj for obj in failed_session.objects if isinstance(obj, BookJob)
-    )
+    failed_job = next(obj for obj in failed_session.objects if isinstance(obj, BookJob))
     assert failed_job.status == "failed"
     assert failed_job.celery_task_id == failed_dispatcher.calls[0].task_id
     assert failed_job.error_message
@@ -273,9 +265,17 @@ async def test_writing_progress_and_finish_require_matching_execution_id():
     class _JobSession:
         async def execute(self, statement):
             params = statement.compile().params
-            if params["celery_task_id_1"] == job.celery_task_id and job.status == "running":
+            if (
+                params["celery_task_id_1"] == job.celery_task_id
+                and job.status == "running"
+            ):
                 for key, value in params.items():
-                    if key in {"progress_message", "progress_current", "progress_total", "status"}:
+                    if key in {
+                        "progress_message",
+                        "progress_current",
+                        "progress_total",
+                        "status",
+                    }:
                         setattr(job, key, value)
 
         async def get(self, model, key):
@@ -300,7 +300,9 @@ async def test_writing_progress_and_finish_require_matching_execution_id():
     def maker():
         return _JobSession()
 
-    await _update_progress(maker, 99, 3, 3, "late old progress", task_id="old-execution")
+    await _update_progress(
+        maker, 99, 3, 3, "late old progress", task_id="old-execution"
+    )
     assert job.progress_current == 1
     assert job.progress_message == "working"
     await _finish_job(
@@ -349,9 +351,10 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     assert podcast_activity.acquire_active_podcast(
         "instance-b", 42, "other-instance-task", client=client
     )
-    assert podcast_activity.get_active_podcast_task(
-        "instance-a", 42, client=client
-    ) == "old-task"
+    assert (
+        podcast_activity.get_active_podcast_task("instance-a", 42, client=client)
+        == "old-task"
+    )
     assert not podcast_activity.release_active_podcast(
         "instance-a", 42, "not-owner", client=client
     )
@@ -372,12 +375,14 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     assert not podcast_activity.release_active_podcast(
         "instance-a", 42, "old-task", client=client
     )
-    assert podcast_activity.get_active_podcast_task(
-        "instance-a", 42, client=client
-    ) == "new-task"
-    assert podcast_activity.get_active_podcast_task(
-        "instance-b", 42, client=client
-    ) == "other-instance-task"
+    assert (
+        podcast_activity.get_active_podcast_task("instance-a", 42, client=client)
+        == "new-task"
+    )
+    assert (
+        podcast_activity.get_active_podcast_task("instance-b", 42, client=client)
+        == "other-instance-task"
+    )
 
     podcast_activity.record_podcast_task_owner(
         "instance-a", "new-task", 42, client=client
@@ -393,17 +398,29 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     assert owner["payload"] is None
     assert owner["created_at"] > 0
     assert podcast_activity.claim_podcast("instance-a", 42, "new-task", client=client)
-    assert not podcast_activity.claim_podcast("instance-a", 42, "new-task", client=client)
+    assert not podcast_activity.claim_podcast(
+        "instance-a", 42, "new-task", client=client
+    )
     assert podcast_activity.link_podcast("instance-a", "new-task", 42, 9, client=client)
-    assert not podcast_activity.link_podcast("instance-a", "old-task", 42, 10, client=client)
-    linked = podcast_activity.get_podcast_task_owner("instance-a", "new-task", client=client)
-    assert linked["podcast_id"] == 9 and abs(linked["created_at"] - owner["created_at"]) < 0.001
-    assert podcast_activity.get_podcast_task_owner(
-        "instance-b", "new-task", client=client
-    ) is None
-    assert 0 < client.ttl(
-        podcast_activity.podcast_task_owner_key("instance-a", "new-task")
-    ) <= podcast_activity.PODCAST_TASK_TTL_SECONDS
+    assert not podcast_activity.link_podcast(
+        "instance-a", "old-task", 42, 10, client=client
+    )
+    linked = podcast_activity.get_podcast_task_owner(
+        "instance-a", "new-task", client=client
+    )
+    assert (
+        linked["podcast_id"] == 9
+        and abs(linked["created_at"] - owner["created_at"]) < 0.001
+    )
+    assert (
+        podcast_activity.get_podcast_task_owner("instance-b", "new-task", client=client)
+        is None
+    )
+    assert (
+        0
+        < client.ttl(podcast_activity.podcast_task_owner_key("instance-a", "new-task"))
+        <= podcast_activity.PODCAST_TASK_TTL_SECONDS
+    )
 
     # An unauthorized status query stops before reading the execution backend.
     monkeypatch.setattr(
@@ -423,9 +440,7 @@ async def test_podcast_owner_and_late_cleanup(redis_url, monkeypatch):
     monkeypatch.setattr(
         podcasts_routes,
         "check_permission",
-        AsyncMock(
-            side_effect=HTTPException(status_code=403, detail="not allowed")
-        ),
+        AsyncMock(side_effect=HTTPException(status_code=403, detail="not allowed")),
     )
     dispatcher = _Recorder()
     with pytest.raises(HTTPException) as denied:
@@ -584,9 +599,7 @@ async def test_podcast_tool_occupies_before_submit_and_releases_on_failure(
     from app.infrastructure.tasks import namespace as namespace_module
     from app.services import podcast_activity
 
-    fake_namespace = SimpleNamespace(
-        instance_id="instance-tool", broker_url=redis_url
-    )
+    fake_namespace = SimpleNamespace(instance_id="instance-tool", broker_url=redis_url)
     monkeypatch.setattr(
         namespace_module, "runtime_task_namespace", lambda: fake_namespace
     )
@@ -624,12 +637,16 @@ async def test_podcast_tool_occupies_before_submit_and_releases_on_failure(
     assert dispatcher.calls[0].name == "generate_content_podcast"
     assert dispatcher.calls[0].kwargs["source_content"] == secret_source
     client = redis.Redis.from_url(redis_url, decode_responses=True)
-    assert podcast_activity.get_active_podcast_task(
-        "instance-tool", 42, client=client
-    ) is None
-    assert podcast_activity.get_podcast_task_owner(
-        "instance-tool", attempted_task_id, client=client
-    ) is None
+    assert (
+        podcast_activity.get_active_podcast_task("instance-tool", 42, client=client)
+        is None
+    )
+    assert (
+        podcast_activity.get_podcast_task_owner(
+            "instance-tool", attempted_task_id, client=client
+        )
+        is None
+    )
 
     dispatcher.fail = False
     started = await tool.coroutine(
@@ -639,12 +656,16 @@ async def test_podcast_tool_occupies_before_submit_and_releases_on_failure(
     )
     assert started["status"] == "processing"
     task_id = started["task_id"]
-    assert podcast_activity.get_active_podcast_task(
-        "instance-tool", 42, client=client
-    ) == task_id
-    assert podcast_activity.get_podcast_task_owner(
-        "instance-tool", task_id, client=client
-    )["search_space_id"] == 42
+    assert (
+        podcast_activity.get_active_podcast_task("instance-tool", 42, client=client)
+        == task_id
+    )
+    assert (
+        podcast_activity.get_podcast_task_owner(
+            "instance-tool", task_id, client=client
+        )["search_space_id"]
+        == 42
+    )
 
     duplicate = await tool.coroutine(
         source_content=secret_source,
@@ -664,24 +685,47 @@ async def test_writing_job_list_exposes_retryable_and_reconcile_states(monkeypat
 
     now = datetime.now(UTC)
     old = BookJob(
-        id=701, search_space_id=5, book_id=1, job_type="consistency_check",
-        status="queued", params={}, progress_current=0, progress_total=0,
-        celery_task_id=None, created_at=now - timedelta(seconds=61),
+        id=701,
+        search_space_id=5,
+        book_id=1,
+        job_type="consistency_check",
+        status="queued",
+        params={},
+        progress_current=0,
+        progress_total=0,
+        celery_task_id=None,
+        created_at=now - timedelta(seconds=61),
     )
     recent = BookJob(
-        id=702, search_space_id=5, book_id=1, job_type="consistency_check",
-        status="queued", params={}, progress_current=0, progress_total=0,
-        celery_task_id=None, created_at=now,
+        id=702,
+        search_space_id=5,
+        book_id=1,
+        job_type="consistency_check",
+        status="queued",
+        params={},
+        progress_current=0,
+        progress_total=0,
+        celery_task_id=None,
+        created_at=now,
     )
     retryable = BookJob(
-        id=703, search_space_id=5, book_id=1, job_type="consistency_check",
-        status="failed", params={}, progress_current=0, progress_total=0,
-        celery_task_id="exec-703", error_message="Failed to enqueue job",
+        id=703,
+        search_space_id=5,
+        book_id=1,
+        job_type="consistency_check",
+        status="failed",
+        params={},
+        progress_current=0,
+        progress_total=0,
+        celery_task_id="exec-703",
+        error_message="Failed to enqueue job",
         created_at=now,
     )
     session = _Session(
-        [_Result(scalar=SimpleNamespace(id=1, search_space_id=5)),
-         _Result(scalar=[old, recent, retryable])]
+        [
+            _Result(scalar=SimpleNamespace(id=1, search_space_id=5)),
+            _Result(scalar=[old, recent, retryable]),
+        ]
     )
     monkeypatch.setattr("app.routes.writing_jobs_routes.check_permission", AsyncMock())
     rows = await list_book_jobs(
@@ -698,12 +742,25 @@ async def test_writing_job_list_exposes_retryable_and_reconcile_states(monkeypat
 async def test_retry_only_failed_enqueue_rotates_execution(monkeypatch):
     from app.routes import writing_jobs_routes as routes
 
-    job = BookJob(id=47, search_space_id=5, book_id=1, job_type="consistency_check",
-                  params={}, status="failed", error_message="Failed to enqueue job",
-                  celery_task_id="old", progress_current=0, progress_total=0)
+    job = BookJob(
+        id=47,
+        search_space_id=5,
+        book_id=1,
+        job_type="consistency_check",
+        params={},
+        status="failed",
+        error_message="Failed to enqueue job",
+        celery_task_id="old",
+        progress_current=0,
+        progress_total=0,
+    )
     session = _Session()
     session.objects.append(job)
-    monkeypatch.setattr(routes, "_load_book_with_permission", AsyncMock(return_value=SimpleNamespace(id=1)))
+    monkeypatch.setattr(
+        routes,
+        "_load_book_with_permission",
+        AsyncMock(return_value=SimpleNamespace(id=1)),
+    )
     monkeypatch.setattr(routes, "_load_job", AsyncMock(return_value=job))
     monkeypatch.setattr(routes, "_require_writing_ai_enabled", AsyncMock())
     dispatcher = _Recorder()

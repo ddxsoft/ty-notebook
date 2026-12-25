@@ -54,16 +54,31 @@ def create_generate_podcast_tool():
             dispatcher = get_task_dispatcher()
             if isinstance(dispatcher, LocalTaskDispatcher):
                 try:
-                    await dispatcher.submit("generate_content_podcast", (), {
-                        "source_content": source_content, "search_space_id": search_space_id,
-                        "podcast_title": podcast_title, "user_prompt": user_prompt,
-                    }, task_id=task_id)
+                    await dispatcher.submit(
+                        "generate_content_podcast",
+                        (),
+                        {
+                            "source_content": source_content,
+                            "search_space_id": search_space_id,
+                            "podcast_title": podcast_title,
+                            "user_prompt": user_prompt,
+                        },
+                        task_id=task_id,
+                    )
                 except DispatchUnavailable:
                     active = await dispatcher.active_podcast(search_space_id)
                     if active is None:
                         raise
-                    return {"status": "already_generating", "task_id": active, "title": podcast_title}
-                return {"status": "processing", "task_id": task_id, "title": podcast_title}
+                    return {
+                        "status": "already_generating",
+                        "task_id": active,
+                        "title": podcast_title,
+                    }
+                return {
+                    "status": "processing",
+                    "task_id": task_id,
+                    "title": podcast_title,
+                }
             try:
                 occupied = podcast_activity.acquire_active_podcast(
                     instance_id, search_space_id, task_id

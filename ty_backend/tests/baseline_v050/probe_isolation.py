@@ -50,7 +50,9 @@ def main() -> int:
         "cwd": os.getcwd(),
         "allowed_root": str(allowed_root.resolve()),
     }
-    Path(opts.result).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    Path(opts.result).write_text(
+        json.dumps(result, ensure_ascii=False), encoding="utf-8"
+    )
     return 0
 
 

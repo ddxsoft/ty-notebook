@@ -389,10 +389,9 @@ async def _run_translation_job(
                 *(guarded_translate(block) for block in batch),
                 return_exceptions=True,
             )
-            if task_id is not None:
-                # Lock the owned row only while storing this batch.
-                if not await transition("running", "running"):
-                    return False
+            # Lock the owned row only while storing this batch.
+            if task_id is not None and not await transition("running", "running"):
+                return False
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     logger.warning(

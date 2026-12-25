@@ -7,10 +7,10 @@ def offline(event, args):
 
 
 sys.addaudithook(offline)
-from app.bootstrap import bootstrap
+from app.bootstrap import bootstrap  # noqa: E402 - install offline guard first
 
 settings = bootstrap()
 assert settings.is_local
 
 
-from seed_data import seed as seed
+from seed_data import seed as seed  # noqa: E402 - bootstrap before database imports

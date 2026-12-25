@@ -9,7 +9,7 @@ These schemas follow the assistant-ui ThreadHistoryAdapter pattern:
 from datetime import datetime
 from typing import Any
 
-from pydantic import field_validator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db import NewChatMessageRole
 

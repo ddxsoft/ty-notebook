@@ -157,9 +157,12 @@ async def revalidate_local_import(
             raise StaleLocalImportError("Local import lease expired")
         if execution_id := session.info.get("local_execution_id"):
             # Commit the terminal state with the document, so late cancellation loses.
-            saved = await session.execute(text("""UPDATE local_executions
+            saved = await session.execute(
+                text("""UPDATE local_executions
                 SET state='completed' WHERE task_id=:id AND instance_id=:instance
-                AND state='running'"""), {"id":execution_id,"instance":instance_id})
+                AND state='running'"""),
+                {"id": execution_id, "instance": instance_id},
+            )
             if not saved.rowcount:
                 raise StaleLocalImportError("Local delivery was cancelled")
     if await current_instance_id(session) != instance_id:
@@ -179,9 +182,7 @@ async def finish_local_import_job(
     if owner["request"] != request_id or owner["instance"] != instance_id:
         raise StaleLocalImportError("Local import owner changed")
     stored = await session.scalar(
-        text(
-            "SELECT staged_path FROM local_import_jobs WHERE " + _OWNED_JOB
-        ),
+        text("SELECT staged_path FROM local_import_jobs WHERE " + _OWNED_JOB),
         owner,
     )
     if stored is None:

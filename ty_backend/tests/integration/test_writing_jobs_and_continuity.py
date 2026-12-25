@@ -273,9 +273,7 @@ async def test_cancel_job_sets_cancelled_and_stops_worker_gracefully(session_mak
 
     async with session_maker() as session:
         app = _app(session, dispatcher)
-        conflict = await _request(
-            app, "POST", f"/api/v1/books/1/jobs/{done_id}/cancel"
-        )
+        conflict = await _request(app, "POST", f"/api/v1/books/1/jobs/{done_id}/cancel")
         assert conflict.status_code == 409
 
     async with session_maker() as session:

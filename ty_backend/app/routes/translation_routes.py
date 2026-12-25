@@ -377,8 +377,13 @@ async def create_translation_job(
         }
     if local:
         job.error_message = None
-        await dispatcher.enqueue(session, "translate_reader_item_task", (job.id,),
-                                 dispatch_kwargs, task_id=task_id)
+        await dispatcher.enqueue(
+            session,
+            "translate_reader_item_task",
+            (job.id,),
+            dispatch_kwargs,
+            task_id=task_id,
+        )
         await session.commit()
         await session.refresh(job)
         response = TranslationJobRead.model_validate(job)
@@ -398,8 +403,12 @@ async def create_translation_job(
         await session.refresh(job)
     except Exception as exc:
         logger.warning("Dispatch failed for job %s (%s)", job.id, type(exc).__name__)
-        if await settle_dispatch(session, job, failure="Could not enqueue translation job"):
-            raise HTTPException(status_code=503, detail="Could not enqueue translation job") from None
+        if await settle_dispatch(
+            session, job, failure="Could not enqueue translation job"
+        ):
+            raise HTTPException(
+                status_code=503, detail="Could not enqueue translation job"
+            ) from None
     else:
         await settle_dispatch(session, job)
     response = TranslationJobRead.model_validate(job)
@@ -438,7 +447,9 @@ async def list_translation_jobs(
     for job in result.scalars().all():
         response = TranslationJobRead.model_validate(job)
         response.can_retry_paid = (
-            can_update and job.status == "pending_reconcile" and bool(job.celery_task_id)
+            can_update
+            and job.status == "pending_reconcile"
+            and bool(job.celery_task_id)
         )
         created = job.created_at
         if created is not None and created.tzinfo is None:
@@ -477,12 +488,19 @@ async def retry_local_translation(
     job = await session.get(TranslationJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Translation job not found")
-    await check_permission(session, user, job.search_space_id,
-                           Permission.DOCUMENTS_UPDATE.value, _UPDATE_MESSAGE)
+    await check_permission(
+        session,
+        user,
+        job.search_space_id,
+        Permission.DOCUMENTS_UPDATE.value,
+        _UPDATE_MESSAGE,
+    )
     if not confirm_duplicate_cost or not await dispatcher.retry_job(
         session, job, "translate_reader_item_task"
     ):
-        raise HTTPException(status_code=409, detail="Verify task and confirm possible duplicate charges")
+        raise HTTPException(
+            status_code=409, detail="Verify task and confirm possible duplicate charges"
+        )
     return TranslationJobRead.model_validate(job)
 
 

@@ -50,10 +50,7 @@ async def _validated_local_parse_path(
     state = metadata.get("_local_parse")
     if not isinstance(state, dict):
         raise RuntimeError("Reader parse staging record is missing")
-    if (
-        state.get("instance_id") != instance_id
-        or state.get("request_id") != request_id
-    ):
+    if state.get("instance_id") != instance_id or state.get("request_id") != request_id:
         raise RuntimeError("Reader parse ownership changed")
     root = namespace.file_root
     allowed = (root / "reader-imports").resolve()
@@ -128,7 +125,9 @@ async def _parse_reader_item_async(
             local_path: Path | None = None
             local_state: dict | None = None
             if is_local:
-                metadata = item.item_metadata if isinstance(item.item_metadata, dict) else {}
+                metadata = (
+                    item.item_metadata if isinstance(item.item_metadata, dict) else {}
+                )
                 if not metadata.get("_local_parse") and item.parse_status == "ready":
                     # A duplicate delivery after successful cleanup is harmless.
                     return True
@@ -154,9 +153,9 @@ async def _parse_reader_item_async(
                 parsed.metadata = {**base_metadata, **dict(parsed.metadata or {})}
                 await persist_parsed_book(session, item, parsed)
                 if is_local and local_path is not None and local_state is not None:
-                    latest = (
-                        (item.item_metadata or {}).get("_local_parse") or local_state
-                    )
+                    latest = (item.item_metadata or {}).get(
+                        "_local_parse"
+                    ) or local_state
                     local_state = {**dict(latest), "status": "completed"}
                     _set_parse_state(item, local_state)
                     await session.commit()

@@ -131,7 +131,6 @@ async def test_export_job_respects_writing_export_enabled_independently_of_ai_en
                 AsyncMock(),
             ),
         ):
-
             monkeypatch.setattr(config, "WRITING_AI_ENABLED", False)
             monkeypatch.setattr(config, "WRITING_EXPORT_ENABLED", True)
             export = await _request(

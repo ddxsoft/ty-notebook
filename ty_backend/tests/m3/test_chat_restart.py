@@ -73,7 +73,7 @@ async def ask():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.post("/api/v1/new_chat", headers=headers, json={
                     "chat_id":thread.id, "search_space_id":thread.search_space_id,
-                    "user_query":"古琴谱的代号是什么？",
+                    "user_query":"古琴谱的代号是什么\uff1f",
                 })
         assert response.status_code == 200, response.text
         lines = [line for line in response.text.splitlines() if line.startswith("data: ")]

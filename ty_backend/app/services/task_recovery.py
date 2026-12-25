@@ -24,12 +24,14 @@ async def settle_dispatch(session, job, *, failure: str | None = None) -> bool:
 
     model = type(job)
     result = await session.execute(
-        update(model).where(
+        update(model)
+        .where(
             model.id == job.id,
             model.celery_task_id == job.celery_task_id,
             model.status == "queued",
             model.error_message == PENDING_RECEIPT,
-        ).values(status="failed" if failure else "queued", error_message=failure)
+        )
+        .values(status="failed" if failure else "queued", error_message=failure)
         .execution_options(synchronize_session="fetch")
     )
     await session.commit()

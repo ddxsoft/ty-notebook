@@ -79,9 +79,7 @@ async def _prepare(
     db_path = settings.database_path.resolve()
     checkpoint_path = settings.checkpoint_path.resolve()
     if data_dir is not None and data_dir.resolve() != db_path.parent:
-        raise LocalDatabaseError(
-            "配置冲突：DATABASE_URL 所在目录与 --data-dir 不一致"
-        )
+        raise LocalDatabaseError("配置冲突：DATABASE_URL 所在目录与 --data-dir 不一致")
 
     db_exists = db_path.is_file()
     cp_exists = checkpoint_path.is_file()
@@ -97,7 +95,9 @@ async def _prepare(
                 "目标数据目录非空且缺少有效 Local 数据库，禁止默建空库"
             )
         if not allow_init:
-            raise LocalDatabaseError("目标目录尚未初始化，请使用 --allow-init 初始化新库")
+            raise LocalDatabaseError(
+                "目标目录尚未初始化，请使用 --allow-init 初始化新库"
+            )
         init_result = await init_local(settings, rebuild=False)
         created = bool(init_result.get("created"))
     else:

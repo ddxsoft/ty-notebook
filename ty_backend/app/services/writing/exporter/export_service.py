@@ -129,7 +129,9 @@ async def _dispatch(
 
 def _compiled_digest(compiled: CompiledBook) -> str:
     digest = hashlib.sha256()
-    digest.update(f"{compiled.book_id}\0{compiled.title}\0{compiled.language}\0".encode())
+    digest.update(
+        f"{compiled.book_id}\0{compiled.title}\0{compiled.language}\0".encode()
+    )
     digest.update(repr(compiled.options).encode("utf-8"))
     for chapter in compiled.chapters:
         digest.update(
@@ -217,9 +219,7 @@ async def run_book_export(
     receipt = _receipt_path(stable_target)
     reused = _verified_artifact(stable_target, receipt)
     if not reused:
-        temporary = directory / (
-            f".{stable_target.name}.{uuid4().hex}.tmp{extension}"
-        )
+        temporary = directory / (f".{stable_target.name}.{uuid4().hex}.tmp{extension}")
         try:
             await _dispatch(compiled, export_format, temporary, export_options)
             artifact_digest = _file_digest(temporary)
@@ -235,9 +235,7 @@ async def run_book_export(
                     )
             if not reused:
                 receipt = _receipt_path(target)
-                receipt_tmp = receipt.with_name(
-                    f".{receipt.name}.{uuid4().hex}.tmp"
-                )
+                receipt_tmp = receipt.with_name(f".{receipt.name}.{uuid4().hex}.tmp")
                 receipt_tmp.write_text(artifact_digest, encoding="ascii")
                 os.replace(receipt_tmp, receipt)
                 os.replace(temporary, target)
@@ -245,9 +243,7 @@ async def run_book_export(
                     for chapter in compiled.chapters:
                         if chapter.chapter_id is None:
                             continue
-                        row = await session.get(
-                            BookChapter, int(chapter.chapter_id)
-                        )
+                        row = await session.get(BookChapter, int(chapter.chapter_id))
                         if row is None:
                             continue
                         await create_chapter_snapshot(

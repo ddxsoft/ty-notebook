@@ -1,6 +1,7 @@
 """Bind a Local owner only in the business database."""
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision = "0005_local_owner"

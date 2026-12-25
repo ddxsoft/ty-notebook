@@ -1277,7 +1277,11 @@ async def _index_reader_content(
     return await _record_reader_index_state(session, item, result)
 
 
-@router.post("/import/file", dependencies=[Depends(file_write_guard)], response_model=ReaderOpenResponse)
+@router.post(
+    "/import/file",
+    dependencies=[Depends(file_write_guard)],
+    response_model=ReaderOpenResponse,
+)
 async def import_reader_file(
     file: UploadFile = File(...),
     search_space_id: int = Form(...),
@@ -1404,7 +1408,11 @@ async def import_reader_file(
                 if not local_queue:
                     await session.commit()
                 try:
-                    submit = partial(dispatcher.enqueue, session) if local_queue else dispatcher.submit
+                    submit = (
+                        partial(dispatcher.enqueue, session)
+                        if local_queue
+                        else dispatcher.submit
+                    )
                     await submit(
                         "parse_reader_item_task",
                         (existing.id, relative_path, format_value),
@@ -1443,9 +1451,7 @@ async def import_reader_file(
                 return _open_response(existing)
 
             owned_path = temp_path
-            index_content = (
-                Path(owned_path).read_bytes() if also_index_to_kb else b""
-            )
+            index_content = Path(owned_path).read_bytes() if also_index_to_kb else b""
             try:
                 await dispatcher.submit(
                     "parse_reader_item_task",
