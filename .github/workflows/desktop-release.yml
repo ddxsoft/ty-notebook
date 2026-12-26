@@ -39,7 +39,7 @@ jobs:
 
       - name: Install Linux tray build libraries
         if: matrix.platform == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
 
       - name: Run Rust launcher tests
         run: cargo test --manifest-path desktop/launcher/Cargo.toml
@@ -53,7 +53,7 @@ jobs:
 
       - name: Run desktop build gate unit tests
         working-directory: ty_backend
-        run: uv run --locked pytest tests/m4/test_desktop_build_checks.py -v
+        run: uv run --locked pytest --noconftest tests/m4/test_desktop_build_checks.py -v
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@v4
