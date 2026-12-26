@@ -92,7 +92,7 @@ pub fn run_tray_app(
     let caps = menu_capabilities_for_mode(resolved.mode);
     let menu = Menu::new();
     let status_item = MenuItem::new(format_status_label(TrayStatus::Running(instance.web_port)), false, None);
-    let open_item = MenuItem::new("打开太乙笔记", true, None);
+    let open_item = MenuItem::new("打开太夷智库", true, None);
     let open_data_item = MenuItem::new("打开数据目录", true, None);
     let open_backups_item = MenuItem::new("打开备份目录", true, None);
     let open_logs_item = MenuItem::new("查看运行日志", true, None);
@@ -114,7 +114,7 @@ pub fn run_tray_app(
         "开机自动启动（便携模式不可用）"
     };
     let autostart_item = CheckMenuItem::new(autostart_label, caps.autostart_enabled, initial_autostart, None);
-    let about_item = MenuItem::new("关于太乙笔记", true, None);
+    let about_item = MenuItem::new("关于太夷智库", true, None);
     let exit_item = MenuItem::new("安全退出", true, None);
 
     let _ = menu.append(&status_item);
@@ -135,7 +135,7 @@ pub fn run_tray_app(
     let icon = load_embedded_tray_icon()?;
     let _tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip(format!("太乙笔记 v{} - 运行中", bundle.version))
+        .with_tooltip(format!("太夷智库 v{} - 运行中", bundle.version))
         .with_icon(icon)
         .build()
         .map_err(|e| format!("初始化系统托盘失败: {e}"))?;
@@ -212,7 +212,7 @@ pub fn run_tray_app(
                 let _ = std::fs::create_dir_all(&logs);
                 let _ = open::that(logs);
             } else if menu_ev.id == switch_dir_id && caps.switch_dir_enabled {
-                if let Some(chosen) = dialogs::pick_directory("选择新的太乙笔记数据目录", Some(&resolved.data_dir)) {
+                if let Some(chosen) = dialogs::pick_directory("选择新的太夷智库数据目录", Some(&resolved.data_dir)) {
                     if let Err(err) = validate_switch_data_dir(&chosen, &exe_dir, &resolved.data_dir) {
                         dialogs::show_error("无法切换数据目录", &err);
                     } else {
@@ -291,9 +291,9 @@ pub fn run_tray_app(
                     LaunchMode::Portable => "便携模式（portable.flag）",
                 };
                 dialogs::show_info(
-                    "关于太乙笔记",
+                    "关于太夷智库",
                     &format!(
-                        "太乙笔记（Taiyi Notebook）v{}\n运行形态：{}\n数据目录：{}",
+                        "太夷智库（Taiyi Notebook）v{}\n运行形态：{}\n数据目录：{}",
                         bundle.version,
                         mode_str,
                         resolved.data_dir.display()
@@ -362,7 +362,7 @@ pub fn run_tray_app(
                 }
                 UserEvent::ChildExited(reason) => {
                     status_item.set_text(format_status_label(TrayStatus::Degraded));
-                    dialogs::show_error("太乙笔记后台服务异常", &reason);
+                    dialogs::show_error("太夷智库后台服务异常", &reason);
                 }
             }
         }

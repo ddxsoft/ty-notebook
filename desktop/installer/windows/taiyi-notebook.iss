@@ -10,11 +10,11 @@
 
 [Setup]
 AppId={{8C2E1B7F-9A40-4E3E-9F6A-2D1A5B7C8E90}
-AppName=太乙笔记 (Taiyi Notebook)
+AppName=太夷智库 (Taiyi Notebook)
 AppVersion={#MyAppVersion}
 AppPublisher=Taiyi Soft
 DefaultDirName={localappdata}\Programs\TaiyiNotebook
-DefaultGroupName=太乙笔记
+DefaultGroupName=太夷智库
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -39,12 +39,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a desktop sh
 Source: "{#MyStageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\太乙笔记"; Filename: "{app}\TaiyiNotebook.exe"
-Name: "{group}\卸载太乙笔记"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\太乙笔记"; Filename: "{app}\TaiyiNotebook.exe"; Tasks: desktopicon
+Name: "{group}\太夷智库"; Filename: "{app}\TaiyiNotebook.exe"
+Name: "{group}\卸载太夷智库"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\太夷智库"; Filename: "{app}\TaiyiNotebook.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\TaiyiNotebook.exe"; Description: "立即启动太乙笔记 (Launch Taiyi Notebook)"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TaiyiNotebook.exe"; Description: "立即启动太夷智库 (Launch Taiyi Notebook)"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; Strictly delete ONLY application runtime files inside {app}.

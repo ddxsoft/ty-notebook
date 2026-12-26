@@ -21,7 +21,7 @@ mkdir -p "${DESKTOP_DIR}"
 cat > "${DESKTOP_DIR}/taiyi-notebook.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Taiyi Notebook (太乙笔记)
+Name=Taiyi Notebook (太夷智库)
 Comment=Local-first AI Research & Writing Notebook
 Exec="${APP_DIR}/taiyi-notebook"
 Terminal=false

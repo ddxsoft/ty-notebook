@@ -201,7 +201,7 @@ fn main() -> ExitCode {
     match run_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            report_error(headless, "太乙笔记启动失败", &err);
+            report_error(headless, "太夷智库启动失败", &err);
             ExitCode::from(1)
         }
     }

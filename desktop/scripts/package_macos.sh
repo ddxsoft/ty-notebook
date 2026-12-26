@@ -31,7 +31,7 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <key>CFBundleName</key>
   <string>TaiyiNotebook</string>
   <key>CFBundleDisplayName</key>
-  <string>太乙笔记</string>
+  <string>太夷智库</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

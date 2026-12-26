@@ -28,7 +28,7 @@ pub fn confirm_safe_upgrade(from_rev: &str, to_rev: &str) -> bool {
     matches!(
         MessageDialog::new()
             .set_level(MessageLevel::Warning)
-            .set_title("太乙笔记 - 数据库安全升级")
+            .set_title("太夷智库 - 数据库安全升级")
             .set_description(desc)
             .set_buttons(MessageButtons::OkCancelCustom("备份并升级".to_string(), "取消".to_string()))
             .show(),
@@ -39,12 +39,12 @@ pub fn confirm_safe_upgrade(from_rev: &str, to_rev: &str) -> bool {
 pub fn confirm_exit_with_active_task(task_name: &str) -> bool {
     let desc = format!(
         "当前有后台任务正在执行（{task_name}）。\n\n\
-         立即退出将中断该任务（未完成的付费任务下次启动后将冻结等待手动核对）。确定要退出太乙笔记吗？"
+         立即退出将中断该任务（未完成的付费任务下次启动后将冻结等待手动核对）。确定要退出太夷智库吗？"
     );
     matches!(
         MessageDialog::new()
             .set_level(MessageLevel::Warning)
-            .set_title("太乙笔记 - 确认安全退出")
+            .set_title("太夷智库 - 确认安全退出")
             .set_description(desc)
             .set_buttons(MessageButtons::YesNo)
             .show(),

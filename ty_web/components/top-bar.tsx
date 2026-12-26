@@ -96,7 +96,7 @@ export function TopBar({
                                     Taiyi Notebook
                                 </p>
                                 <h1 className="whitespace-nowrap font-display text-lg text-foreground sm:text-xl">
-                                    戊真 @太一智库
+                                    戊真 @太夷智库
                                 </h1>
                             </div>
                         </div>

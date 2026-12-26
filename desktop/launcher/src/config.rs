@@ -260,7 +260,7 @@ pub fn validate_restore_paths(
     exe_dir: &Path,
 ) -> Result<(), String> {
     if !backup_dir.is_dir() || !backup_dir.join("manifest.json").is_file() {
-        return Err("所选备份目录无效：缺少 manifest.json，请选择有效的太乙笔记备份目录。".to_string());
+        return Err("所选备份目录无效：缺少 manifest.json，请选择有效的太夷智库备份目录。".to_string());
     }
     if paths_overlap(target_dir, exe_dir) {
         return Err("恢复目标目录不能位于程序安装目录内部。".to_string());
