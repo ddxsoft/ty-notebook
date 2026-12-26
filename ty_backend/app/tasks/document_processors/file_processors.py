@@ -2,6 +2,7 @@
 File document processors for different ETL services (Unstructured, LlamaCloud, Docling).
 """
 
+import asyncio
 import contextlib
 import logging
 import warnings
@@ -527,6 +528,64 @@ async def add_received_file_document_using_docling(
         await session.rollback()
         raise RuntimeError(
             f"Failed to process file document using Docling: {e!s}"
+        ) from e
+
+
+async def add_received_file_document_using_local_parser(
+    session: AsyncSession,
+    file_name: str,
+    local_markdown_document: str,
+    search_space_id: int,
+    user_id: str,
+    expected_generation: str | None = None,
+    instance_id: str | None = None,
+) -> Document | None:
+    """Process and store document content parsed by the built-in local parser."""
+    try:
+        file_in_markdown = local_markdown_document
+
+        if app_config.is_local:
+            from app.services.local_document_write import (
+                persist_local_import,
+                revalidate_local_import,
+            )
+
+            await revalidate_local_import(
+                session, user_id, search_space_id, instance_id
+            )
+
+            return await persist_local_import(
+                session,
+                title=file_name,
+                body=file_in_markdown,
+                search_space_id=search_space_id,
+                metadata={
+                    "FILE_NAME": file_name,
+                    "ETL_SERVICE": "LOCAL",
+                },
+                content_hash=generate_content_hash(file_in_markdown, search_space_id),
+                unique_identifier_hash=generate_unique_identifier_hash(
+                    DocumentType.FILE, file_name, search_space_id
+                ),
+                expected_generation=expected_generation,
+            )
+
+        return await add_received_markdown_file_document(
+            session,
+            file_name,
+            file_in_markdown,
+            search_space_id,
+            user_id,
+            expected_generation=expected_generation,
+            instance_id=instance_id,
+        )
+    except SQLAlchemyError as db_error:
+        await session.rollback()
+        raise db_error
+    except Exception as e:
+        await session.rollback()
+        raise RuntimeError(
+            f"Failed to process file document using local parser: {e!s}"
         ) from e
 
 
@@ -1133,6 +1192,89 @@ async def process_file_in_background(
                             "etl_service": "DOCLING",
                         },
                     )
+
+            elif not app_config.ETL_SERVICE:
+                await task_logger.log_task_progress(
+                    log_entry,
+                    f"Processing file with built-in local parser: {filename}",
+                    {
+                        "file_type": "document",
+                        "etl_service": "LOCAL",
+                        "processing_stage": "parsing",
+                    },
+                )
+
+                from app.services.local_file_parser import (
+                    parse_local_document_to_markdown,
+                )
+
+                markdown_content = await asyncio.to_thread(
+                    parse_local_document_to_markdown, file_path, filename
+                )
+
+                import os
+
+                try:
+                    if not app_config.is_local:
+                        os.unlink(file_path)
+                except Exception as e:
+                    print("Error deleting temp file", e)
+                    pass
+
+                await task_logger.log_task_progress(
+                    log_entry,
+                    f"Local parsing completed, creating document: {filename}",
+                    {
+                        "processing_stage": "parsing_complete",
+                        "content_length": len(markdown_content),
+                    },
+                )
+
+                actual_pages = page_limit_service.estimate_pages_from_content_length(
+                    len(markdown_content)
+                )
+                final_page_count = max(estimated_pages_before, actual_pages)
+
+                doc_result = await add_received_file_document_using_local_parser(
+                    session,
+                    filename,
+                    local_markdown_document=markdown_content,
+                    search_space_id=search_space_id,
+                    user_id=user_id,
+                    expected_generation=expected_generation,
+                    instance_id=instance_id,
+                )
+
+                if doc_result:
+                    await page_limit_service.update_page_usage(
+                        user_id, final_page_count, allow_exceed=True
+                    )
+                    await task_logger.log_task_success(
+                        log_entry,
+                        f"Successfully processed file with built-in local parser: {filename}",
+                        {
+                            "document_id": doc_result.id,
+                            "content_hash": doc_result.content_hash,
+                            "file_type": "document",
+                            "etl_service": "LOCAL",
+                            "pages_processed": final_page_count,
+                        },
+                    )
+                else:
+                    await task_logger.log_task_success(
+                        log_entry,
+                        f"Document already exists (duplicate): {filename}",
+                        {
+                            "duplicate_detected": True,
+                            "file_type": "document",
+                            "etl_service": "LOCAL",
+                        },
+                    )
+
+            else:
+                raise ValueError(
+                    f"Unsupported ETL_SERVICE configured: {app_config.ETL_SERVICE}"
+                )
     except Exception as e:
         await session.rollback()
 
